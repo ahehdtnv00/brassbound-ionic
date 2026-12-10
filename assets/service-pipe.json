@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "sourceRect": [
+    143,
+    58,
+    1231,
+    928
+  ],
+  "mouthY": 0.1853448275862069,
+  "frontY": 0.2963362068965517,
+  "designSize": [
+    104,
+    71
+  ],
+  "sourceSize": [
+    1531,
+    1027
+  ],
+  "notes": "sourceRect uses alpha>=8 bounds plus a two-pixel margin. mouthY is the standing plane through source y=230; frontY is the near inner-lip edge at source y=333. The source PNG is unchanged RGBA."
+}
