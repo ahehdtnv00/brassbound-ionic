@@ -33,6 +33,7 @@ export class BossEncounter {
     this.arena = { left: 100, right: (world.level.width || 1800) - 100, floorY: 620, ...definition.arena };
     this.baseFloorY = this.arena.floorY; this.combatFloorY = this.baseFloorY; this.arenaMode = 'hall';
     this.arenaBlocks = []; this.arenaLifts = []; this.originalFloor = null; this.arenaStarted = world.time;
+    this.fractureSlabs = []; this.fractureStarted = false;
     this.core = { id: definition.core?.id || 'engine-core', x: this.x, y: this.y, r: 44, open: false, pullProgress: 0 };
     this.coreBody = this.M.Bodies.circle(this.x, this.y, this.core.r, { isStatic: true, isSensor: true });
     this.M.Composite.add(world.world, this.coreBody);
@@ -140,6 +141,8 @@ export class BossEncounter {
     (lift ? this.arenaLifts : this.arenaBlocks).push(item); return item;
   }
   _fractureArena() {
+    if (this.fractureStarted) return;
+    this.fractureStarted = true;
     const floor = this.world.bodyById.get('engine-floor') || this.world.bodies.find(body => body.isStatic && (body.plugin.brassbound?.w || 0) >= (this.world.level.width || 1800) - 10 && Math.abs(body.bounds.min.y - this.baseFloorY) < 3);
     if (floor) { this.originalFloor = floor; this._removeMaterial(floor); }
     for (const lock of this.feedLocks) { this._removeMaterial(lock.body); lock.active = false; }
@@ -148,6 +151,7 @@ export class BossEncounter {
     this._block('right-apron', 1550, this.baseFloorY, 500, 100, 'apron');
     this._block('catch-floor', this.shellX, this.baseFloorY + 100, 800, 90, 'lower-floor');
     this.centralDeck = this._block('central-deck', this.shellX, this.baseFloorY, 320, 30, 'relay-deck');
+    if (this.stage === 'hatching') this.fractureSlabs = [620, 1180].map((x, index) => this._block(`falling-deck-${index}`, x, this.baseFloorY, 240, 40, 'falling-floor'));
     for (const x of [this.shellX - 275, this.shellX + 275]) this._block(`lift-${x}`, x, this.baseFloorY, 190, 24, 'relay-lift', true);
     const id = `${this.id}-counterweight`, homeY = this.baseFloorY - 300;
     const body = this.M.Bodies.rectangle(this.shellX, homeY, 46, 52, { isSensor: true, frictionAir: .035 });
@@ -195,19 +199,29 @@ export class BossEncounter {
   _moveArena(dt) {
     if (this.arenaMode === 'hall' || this.defeated) return;
     if (this.arenaMode === 'fractured' && this.centralDeck) {
-      const u = clamp((this.world.time - this.arenaStarted) / 2);
+      const u = this.stage === 'hatching' ? clamp((this.transitionProgress - .38) / .58) : 1;
       this._moveBlock(this.centralDeck, this.baseFloorY - 100 * (u * u * (3 - 2 * u)) + this.centralDeck.h / 2, dt);
+    }
+    for (const slab of [...this.fractureSlabs]) {
+      const u = clamp((this.transitionProgress - .38) / .5);
+      this._moveBlock(slab, this.baseFloorY + 140 * u * u + slab.h / 2, dt);
+      if (u >= 1 || this.stage !== 'hatching') {
+        this._removeMaterial(slab.body);
+        this.arenaBlocks.splice(this.arenaBlocks.indexOf(slab), 1);
+        this.fractureSlabs.splice(this.fractureSlabs.indexOf(slab), 1);
+      }
     }
     if (this.arenaMode === 'rooftop' && this.centralDeck) {
       const u = this.stage === 'ascending' ? this.transitionProgress : 1;
       this._moveBlock(this.centralDeck, this.baseFloorY - 100 - 130 * (u * u * (3 - 2 * u)) + this.centralDeck.h / 2, dt);
     }
     for (const lift of this.arenaLifts) {
-      const height = this.arenaMode === 'rooftop' ? 230 : 120;
+      const height = this.arenaMode === 'rooftop' ? 230 : 220;
       const phase = (this.world.time - this.arenaStarted) / (this.arenaMode === 'rooftop' ? 6.4 : 5.4);
       const progress = .5 - .5 * Math.cos(phase * Math.PI * 2);
       lift.progress = progress;
-      this._moveBlock(lift, this.baseFloorY - height * progress + lift.h / 2, dt);
+      const top = this.arenaMode === 'fractured' ? this.stage === 'hatching' ? this.baseFloorY + 100 * clamp((this.transitionProgress - .38) / .5) : this.baseFloorY + 100 - height * progress : this.baseFloorY - height * progress;
+      this._moveBlock(lift, top + lift.h / 2, dt);
     }
     for (const plate of this.conductors) {
       const y = (this.centralDeck?.body.position.y || this.combatFloorY + 15) - 15 + 5;
@@ -293,6 +307,7 @@ export class BossEncounter {
     this.core.open = !!open && this._unshielded() && this.damageThisPattern < (this.phase === 3 ? 2 : 3) && !this.inputLocked && !this.defeated;
   }
   _expose(beats = 4) {
+    beats *= this.world.difficulty.exposureMultiplier;
     this.exposureUntil = this.timeAtBeat(Math.max(0, this.beatIndex + this.beatPhase) + beats);
     this.recoverUntil = this.exposureUntil; this.damageThisPattern = 0; this.exposureSerial++; this.exposurePattern = this.patternBeat;
     this._setOpen(true);
@@ -505,6 +520,7 @@ export class BossEncounter {
     if (seek && !this.inputLocked && !this.defeated) { this._clearAttacks(); this._setOpen(false); this.exposureUntil = 0; this.nextPatternBeat = clock.index + 2; this.attackState = 'waiting'; }
     if (this.inputLocked) {
       this.transitionProgress = clamp((this.world.time - this.transitionStart) / this.transitionDuration);
+      if (this.stage === 'hatching' && this.transitionProgress >= .38) this._fractureArena();
       if (this.stage === 'destroying') this._updateDestruction();
       if (this.stage === 'intro' && this.transitionProgress >= 1) this._beginShell();
       else if (this.stage !== 'intro' && this.transitionProgress >= 1 && this.musicTime >= this.transitionMusicEnd) {
@@ -673,9 +689,12 @@ export class BossEncounter {
   }
   _transition(stage, minimumSeconds, beats) {
     this.stage = stage; this.attackState = 'transition'; this._setOpen(false); this._clearAttacks(); this.world.releaseGrapple();
+    this.world.combat.attack = null; this.world.combat.dashRemaining = 0;
+    this.M.Body.setVelocity(this.world.player, { x: 0, y: Math.min(0, this.world.player.velocity.y) });
     this.transitionStart = this.world.time; this.transitionDuration = minimumSeconds; this.transitionProgress = 0;
     const next = Math.ceil(Math.max(0, this.beatIndex + this.beatPhase));
     this.transitionMusicEnd = Math.max(this.musicTime + minimumSeconds, this.timeAtBeat(next + beats));
+    this.transitionDuration = this.transitionMusicEnd - this.musicTime;
     this.exposureUntil = 0; this.damageThisPattern = 0;
   }
   _hatch() {
@@ -691,6 +710,13 @@ export class BossEncounter {
     this.M.Body.setMass(this.heartBody, 18); this.M.Body.setInertia(this.heartBody, Infinity); this.M.Composite.add(this.world.world, this.heartBody); this.coreBody = this.heartBody;
     this.world.combat.addTarget({ id: this.core.id, body: this.heartBody, onHit: (damage, hit) => this._receiveHit(damage, hit) });
     this.heartTarget = { x: this.shellX, y: 300 }; this._fractureArena();
+    // Finish any moving debris before returning control. The surviving deck
+    // has already risen during hatching; do not replay its ascent now.
+    for (const slab of this.fractureSlabs) { this._removeMaterial(slab.body); this.arenaBlocks.splice(this.arenaBlocks.indexOf(slab), 1); }
+    this.fractureSlabs = [];
+    this.arenaStarted = this.world.time;
+    if (this.centralDeck) this._moveBlock(this.centralDeck, this.combatFloorY + this.centralDeck.h / 2, 1 / 120);
+    this.world.combat.grantInvulnerability(1.2);
     this._emit('bossPhase', { phase: 2, stage: this.stage, x: this.shellX, y: this.shellY, hp: this.hp, maxHp: this.maxHp, name: this.name, subtitle: this.subtitle });
   }
   _ascend() {
@@ -703,6 +729,29 @@ export class BossEncounter {
     this.patternIndex = -1; this.pattern = 'debris'; this.attackState = 'waiting'; this.nextPatternBeat = beat + 3; this.transitionProgress = 1;
     this._emit('bossPhase', { phase: 3, stage: this.stage, x: this.x, y: this.y, hp: this.hp, maxHp: this.maxHp, name: this.name, subtitle: this.subtitle });
   }
+  resumePhase(phase) {
+    if (phase < 2) return;
+    this._clearAttacks();
+    this.shellHp = 0;
+    this._releaseHeart(0);
+    if (phase >= 3) {
+      this.heartHp = 0;
+      this._raiseArena();
+      this._releaseCrown(0);
+      if (this.centralDeck) this._moveBlock(this.centralDeck, this.combatFloorY + this.centralDeck.h / 2, 1 / 120);
+    }
+    const spawn = phase >= 3 ? { x: this.shellX, y: this.combatFloorY - 30 } : { x: 250, y: this.baseFloorY - 30 };
+    this.M.Body.setPosition(this.world.player, spawn);
+    this.M.Body.setVelocity(this.world.player, { x: 0, y: 0 });
+    this.x = this.shellX; this.y = this.combatFloorY - 170;
+    this.M.Body.setPosition(this.heartBody, { x: this.x, y: this.y });
+    this.M.Body.setVelocity(this.heartBody, { x: 0, y: 0 });
+    this.heartTarget = { x: this.x, y: this.y };
+    this.core.x = this.x; this.core.y = this.y;
+    this.transitionProgress = 1; this.lastPosition = null; this.nextPatternBeat = 4;
+    this.world.combat.grantInvulnerability(1.4);
+    this._emit('bossResume', { phase: this.phase, name: this.name });
+  }
   _finishReady() {
     this.stage = 'finisher'; this.attackState = 'disabled'; this._setOpen(false); this._clearAttacks(); this.world.releaseGrapple();
     this.heartTarget = { x: this.shellX, y: this.combatFloorY - 130 }; this.breaker.active = true;
@@ -711,6 +760,12 @@ export class BossEncounter {
   }
   interactNear() {
     if (this.stage === 'intro') { this._beginShell(); return true; }
+    if (['hatching', 'ascending'].includes(this.stage) && this.transitionProgress >= .15) {
+      this.transitionProgress = 1;
+      if (this.stage === 'hatching') this._releaseHeart(this.beatIndex);
+      else { this._moveArena(1 / 120); this._releaseCrown(this.beatIndex); }
+      return true;
+    }
     if (this.stage !== 'finisher' || Math.hypot(this.world.player.position.x - this.breaker.x, this.world.player.position.y - this.breaker.y) > 105) return false;
     this.breaker.charged = true; this.breaker.active = false; this._transition('destroying', 3.2, 5);
     this.destructionPulse = 0; this.collapseEmitted = false;
@@ -733,7 +788,8 @@ export class BossEncounter {
     const invulnerableFor = Math.max(0, this.world.combat.invulnerableUntil - this.world.time);
     const labels = { intro: '봉인의 문턱', shell: '유압 봉인', hatching: '외피 붕괴', heart: '끊어진 중계회로', ascending: '상부 회랑 상승', crown: '최종명령', finisher: '마지막 차단기', destroying: '명령망 붕괴', defeated: '다시 흐르는 시간' };
     const objective = this.stage === 'intro' ? '유압 공급선 두 곳을 확인하세요' : this.stage === 'shell' ? this._unshielded() ? '노출된 코어에 렌치·반사' : `공급잠금 ${this.feedLocks.filter(lock => lock.charged).length}/2 · 낙하 유도` : this.stage === 'hatching' ? '외피가 무너집니다' : this.stage === 'heart' ? !this.counterweight?.latched ? '도체 추를 갈고리로 내려 고정' : !this.relay?.charged ? '톱니탄을 반사해 중계기 충전' : '이동하는 심장에 렌치·반사' : this.stage === 'ascending' ? '상부 회랑이 올라갑니다' : this.stage === 'crown' ? this.core.open ? '접지 완료 · 심장에 반격' : `${this.nextConductor ? '오른쪽' : '왼쪽'} 접지판 위에서 충전` : this.stage === 'finisher' ? '중앙 차단기에서 F' : this.stage === 'destroying' ? '최종명령을 끊었습니다' : '오른쪽 출구로 이동';
-    const interaction = this.stage === 'intro' ? { id: `${this.id}-intro`, x: this.world.player.position.x, y: this.world.player.position.y, label: '소개 건너뛰기', inRange: true } : this.stage === 'finisher' ? { id: this.breaker.id, x: this.breaker.x, y: this.breaker.y, label: '최종명령 차단', inRange: Math.hypot(this.world.player.position.x - this.breaker.x, this.world.player.position.y - this.breaker.y) <= 105 } : null;
+    const transitionSkip = ['hatching', 'ascending'].includes(this.stage) && this.transitionProgress >= .15;
+    const interaction = this.stage === 'intro' || transitionSkip ? { id: `${this.id}-intro`, x: this.world.player.position.x, y: this.world.player.position.y, label: transitionSkip ? '전환 건너뛰기' : '소개 건너뛰기', inRange: true } : this.stage === 'finisher' ? { id: this.breaker.id, x: this.breaker.x, y: this.breaker.y, label: '최종명령 차단', inRange: Math.hypot(this.world.player.position.x - this.breaker.x, this.world.player.position.y - this.breaker.y) <= 105 } : null;
     const material = item => ({ id: item.id, x: item.body.position.x, y: item.body.position.y, w: item.w, h: item.h, kind: 'bossArena', role: item.role, active: item.active, angle: item.body.angle, velocity: { ...item.velocity }, progress: item.progress || 0 });
     const mechanisms = [...this.feedLocks, ...(this.counterweight ? [this.counterweight] : []), ...(this.relay ? [this.relay] : []), ...this.conductors, this.breaker].map(item => ({ id: item.id, kind: item.kind, x: item.body?.position.x ?? item.x, y: item.body?.position.y ?? item.y, w: item.w, h: item.h, active: !!item.active, charged: !!item.charged, latched: !!item.latched, progress: finite(item.progress), required: !!item.required, interactable: item.kind === 'breaker' && this.stage === 'finisher', homeY: item.homeY, latchY: item.latchY, hint: item.kind === 'feedLock' ? item.charged ? '공급 차단' : '피스톤 유도' : item.kind === 'counterweight' ? item.latched ? '도체 고정' : '갈고리로 내려 고정' : item.kind === 'relay' ? item.charged ? '중계 충전' : '톱니탄 반사' : item.kind === 'conductor' ? item.required ? '여기서 접지' : '다음 접지판' : 'F · 최종명령 차단' }));
     return {
@@ -743,6 +799,7 @@ export class BossEncounter {
       hp: this.hp, maxHp: this.maxHp, shellHp: this.shellHp, shellMaxHp: this.shellMaxHp, heartHp: this.heartHp, heartMaxHp: this.heartMaxHp, crownHp: this.crownHp, crownMaxHp: this.crownMaxHp,
       playerHp: this.world.combat.hp, playerMaxHp: this.world.combat.maxHp, invulnerable: invulnerableFor > 0 || this.inputLocked, invulnerableFor,
       defeated: this.defeated, waiting: this.waiting, inputLocked: this.inputLocked, transitionProgress: this.transitionProgress, transitionDuration: this.transitionDuration, interaction,
+      transition: { kind: this.inputLocked ? this.stage : null, progress: this.transitionProgress, fracture: this.stage === 'hatching' ? clamp((this.transitionProgress - .38) / .5) : this.fractureStarted ? 1 : 0, shellSplit: this.stage === 'hatching' ? clamp((this.transitionProgress - .12) / .6) : this.phase > 1 ? 1 : 0, reveal: this.stage === 'hatching' ? clamp((this.transitionProgress - .6) / .36) : this.phase > 1 ? 1 : 0 },
       musicTime: this.musicTime, beatIndex: this.beatIndex, beatPhase: this.beatPhase, cycleIndex: this.cycleIndex, cycleBeat: this.cycleBeat, beatAccent: this.beatAccent, musicEnergy: this.musicEnergy,
       pattern: this.pattern, attackName: PATTERNS[this.pattern]?.name || '', attackState: this.attackState, hint: this.inputLocked || this.stage === 'finisher' || !this._unshielded() ? objective : this.core.open ? '노출된 코어를 렌치로 치거나 톱니탄을 반사하세요.' : PATTERNS[this.pattern]?.hint || objective,
       core: { ...this.core }, vulnerability: { open: this.core.open, remaining: this.core.open ? Math.max(0, this.exposureUntil - this.musicTime) : 0, reason: this.core.open ? 'mechanism' : 'shielded' }, shielded: !this.core.open,
