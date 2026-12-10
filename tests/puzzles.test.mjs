@@ -8,6 +8,7 @@ function run(world, frames, input = () => ({}), until = () => false) {
   let state = world.getState();
   const events = [];
   for (let frame = 0; frame < frames && !state.dead && !state.won && !until(state); frame++) {
+    if (state.cinematic) world.skipCinematic();
     state = world.update(1 / 60, input(state, frame));
     events.push(...state.events);
   }
@@ -29,6 +30,25 @@ test('the authored keeper releases a real weight, but defeating it alone does no
     assert.ok(result.state.plates[0].weight >= 10);
     result = run(world, 40);
     assert.equal(result.state.doors[0].open, true);
+  } finally { world.destroy(); }
+});
+
+test('the foundry receiving tray cannot be powered by the repairer and remains escapable after a missed jump', () => {
+  const authored = LEVELS.find(level => level.id === 'foundry');
+  // A controlled start isolates the new 90-unit-deep tray. The full route
+  // separately starts at the authored entrance and transports the real casting.
+  const world = new PhysicsWorld(Matter, { ...authored, spawn: { x: 1220, y: 360 }, enemies: [] });
+  try {
+    run(world, 30);
+    let result = run(world, 150, () => ({ move: 1 }), state => state.player.x > 1360);
+    result = run(world, 80);
+    assert.equal(result.state.dead, false);
+    assert.ok(result.state.player.y > 420, 'ordinary walking falls into the actual lower tray');
+    assert.equal(result.state.plates[0].active, false, 'the repairer alone cannot substitute for the casting');
+    world.update(1 / 60, { move: 1, jump: true });
+    result = run(world, 150, () => ({ move: 1 }), state => state.player.x > 1480 && state.player.grounded);
+    assert.equal(result.state.dead, false);
+    assert.ok(result.state.player.x > 1480 && result.state.player.y < 390, 'one normal jump reaches the upper route again');
   } finally { world.destroy(); }
 });
 
@@ -94,4 +114,42 @@ test('a checkpoint beyond a solved combat circuit preserves the defeated defende
     assert.equal(result.state.combat.hp, 5);
     assert.equal(result.state.combat.projectiles.length, 0, 'a cleared turret cannot fire into the retry spawn');
   } finally { world.destroy(); }
+});
+
+test('the final allocation is not solved by one heavy crate on each scale or by idle play', () => {
+  const authored = LEVELS.find(level => level.id === 'heart');
+  const untouched = new PhysicsWorld(Matter, authored);
+  try {
+    const state = run(untouched, 600).state;
+    assert.equal(state.plates[0].active, false, 'the three authored weights begin without a complete first circuit');
+    assert.equal(state.doors[0].open, false);
+  } finally { untouched.destroy(); }
+  const misplaced = new PhysicsWorld(Matter, {
+    ...authored,
+    props: authored.props.map((prop, i) => ({ ...prop, x: [2850, 3030, 2710][i] })),
+    levers: authored.levers.map(lever => ({ ...lever, initial: true })),
+  });
+  try {
+    const state = run(misplaced, 120).state;
+    assert.equal(state.plates[0].active, false);
+    assert.equal(state.plates[1].active, true);
+    assert.equal(state.doors[0].open, false, 'power and one crate per scale are insufficient; weights must be allocated');
+  } finally { misplaced.destroy(); }
+});
+
+test('both sufficient physical weight allocations open the final circuit without a scripted answer', () => {
+  const authored = LEVELS.find(level => level.id === 'heart');
+  for (const positions of [[2805, 2875, 3030], [2805, 3030, 2875]]) {
+    const world = new PhysicsWorld(Matter, {
+      ...authored,
+      props: authored.props.map((prop, i) => ({ ...prop, x: positions[i] })),
+      levers: authored.levers.map(lever => ({ ...lever, initial: true })),
+    });
+    try {
+      const state = run(world, 120).state;
+      assert.ok(state.plates.every(plate => plate.active));
+      assert.equal(state.doors[0].open, true, `allocation ${positions} must be accepted by actual resting mass`);
+      assert.equal(state.combat.hp, 5);
+    } finally { world.destroy(); }
+  }
 });

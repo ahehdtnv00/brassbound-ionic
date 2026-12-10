@@ -64,6 +64,19 @@ test('planted running feet stay fixed against the floor during the stance half-c
   assert.ok(Math.max(...positions.map(p=>p.y))-Math.min(...positions.map(p=>p.y))<.1);
 });
 
+test('idle legs stand near full length and a whole stride keeps the material sole on the ground',()=>{
+  const idle=getPlayerPose({...base,vx:0});
+  for(const limb of idle.legs) assert.ok(gap(limb.start,limb.end)>31*.98,'the resting character must not sit in a permanent crouch');
+  for(const facing of [-1,1])for(const speed of [0,60,120,180,240])for(let distance=0;distance<=56;distance+=.5) {
+    const pose=getPlayerPose({...base,facing,vx:speed*facing},{distance});
+    assert.ok(pose.hip.y<-7,'the walking pelvis remains above the old crouched stance');
+    for(const foot of pose.feet) {
+      assert.ok(foot.point.y+PLAYER_BOOT.sole<=PLAYER_SOLE_OFFSET+1e-8,'a raised pelvis cannot stretch a boot through the floor');
+    }
+    assert.ok(pose.feet.some(foot=>Math.abs(foot.point.y+PLAYER_BOOT.sole-PLAYER_SOLE_OFFSET)<1e-6),'one foot remains planted throughout the walk cycle');
+  }
+});
+
 test('aerial striking uses a downward arc and collapse changes the whole skeleton',()=>{
   const attack={combo:1,facing:1,progress:.44,airborne:true};
   const strike=getPlayerStrike(base,attack);

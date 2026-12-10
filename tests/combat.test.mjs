@@ -79,14 +79,14 @@ test('an air dodge cannot be chained into repeated flight before landing',()=>{
  }finally{world.destroy();}
 });
 
-test('shared health has hit immunity; a lantern saves current HP without healing, and a retry restores that snapshot',()=>{
+test('shared health has hit immunity; a lantern saves without healing and manual retry cannot undo later damage',()=>{
  const world=new PhysicsWorld(Matter,level({checkpoints:[{id:'lamp',x:500,y:565,w:70,h:110}]}));try{
   advance(world,.5);assert.equal(world.combat.damagePlayer({x:300,source:'fixture'}),true);
   assert.equal(world.combat.damagePlayer({x:300,source:'fixture'}),false);assert.equal(world.combat.hp,4);
   for(let frame=0;frame<5*120&&!world.checkpoint&&!world.dead;frame++)world.update(1/120,{move:1});
   assert.equal(world.checkpoint?.id,'lamp');assert.equal(world.combat.hp,4);
   advance(world,.9);world.combat.damagePlayer({x:800,source:'fixture'});assert.equal(world.combat.hp,3);
-  const reset=world.reset({checkpoint:true});assert.equal(reset.combat.hp,4);assert.equal(reset.player.hp,4);assert.ok(Math.abs(reset.player.x-500)<.001);
+  const reset=world.reset({checkpoint:true});assert.equal(reset.combat.hp,3);assert.equal(reset.player.hp,3);assert.ok(Math.abs(reset.player.x-500)<.001);
  }finally{world.destroy();}
 });
 

@@ -20,7 +20,8 @@ test('every authored fatal pit produces one death, zero health and a disabled ca
       assert.equal(s.combat.attack,null);assert.equal(s.rope,null);
       const reset=w.reset({checkpoint:true});
       assert.equal(reset.dead,false);assert.equal(reset.death,null);
-      assert.equal(reset.combat.hp,4,'retry restores entry resources, not free full health');
+      assert.equal(reset.combat.hp,2.5,'lethal retry restores exactly half of max HP, including half hearts');
+      assert.equal(reset.player.x,level.spawn.x,'death ignores every lantern and returns to this map entry');
     } finally {w.destroy();}
   }
 });

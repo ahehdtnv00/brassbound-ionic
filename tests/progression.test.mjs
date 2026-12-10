@@ -64,7 +64,7 @@ test('a locked reward cannot be collected through its cage; solving the physical
   } finally { world.destroy(); }
 });
 
-test('checkpoint death rolls resources and reward claims back together so retry cannot duplicate items', () => {
+test('manual checkpoint retry preserves consumed rewards and their claims, so revisiting cannot mint another kit', () => {
   const definition = level({ checkpoints: [{ id: 'lamp', x: 100, y: 565 }], rewardPickups: [{ id: 'later-kit', x: 600, y: 590, kind: 'repair' }] });
   const world = new PhysicsWorld(Matter, definition, { runState: { hp: 2 } });
   try {
@@ -73,8 +73,8 @@ test('checkpoint death rolls resources and reward claims back together so retry 
     assert.equal(world.combat.inventory.repairKits, 1); assert.ok(world.claimedRewards.has('later-kit'));
     world.combat.useRepairKit(); assert.equal(world.combat.hp, 4);
     world.reset({ checkpoint: true });
-    assert.equal(world.combat.hp, 2); assert.equal(world.combat.inventory.repairKits, 0);
-    assert.equal(world.claimedRewards.has('later-kit'), false);
+    assert.equal(world.combat.hp, 4); assert.equal(world.combat.inventory.repairKits, 0);
+    assert.equal(world.claimedRewards.has('later-kit'), true);
     const json = JSON.parse(JSON.stringify(world.exportCheckpoint()));
     const resumed = new PhysicsWorld(Matter, definition, { runState: world.entryRunState });
     try { resumed.restoreCheckpoint(json); assert.deepEqual(resumed.exportRunState(), world.exportRunState()); } finally { resumed.destroy(); }
@@ -117,20 +117,24 @@ test('returning a maintenance reward commits at the existing lantern and survive
     advance(main, 1); main.combat.damagePlayer({ damage: 100 });
     assert.equal(main.dead, true);
     main.reset({ checkpoint: true });
-    assert.deepEqual(main.exportRunState(), committed.runState, 'death restores earned inventory and its claims atomically');
-    assert.deepEqual(main.checkpoint, lamp);
-    assert.equal(main.player.position.x, lamp.x);
-    assert.equal(main.levers[0].active, true);
-    assert.equal(main.sequenceLocks[0].complete, true);
-    assert.equal(main.enemies.getState()[0].defeated, true);
+    assert.equal(main.combat.hp, 2.5, 'death starts at exactly half health');
+    assert.equal(main.combat.inventory.repairKits, 0, 'the already used kit stays consumed');
+    assert.equal(main.combat.inventory.capacitors, 0, 'the already broken shield stays consumed');
+    assert.deepEqual([...main.claimedRewards], committed.runState.claimedRewards);
+    assert.equal(main.checkpoint, null);
+    assert.equal(main.player.position.x, definition.spawn.x);
+    assert.equal(main.levers[0].active, false);
+    assert.equal(main.sequenceLocks[0].complete, false);
+    assert.equal(main.enemies.getState()[0].defeated, false);
     assert.deepEqual([...main.collected], ['main-core']);
+    const afterDeath = main.exportRunState();
     main.reset({ checkpoint: true });
-    assert.deepEqual(main.exportRunState(), committed.runState, 'repeated R cannot add another copy');
+    assert.deepEqual(main.exportRunState(), afterDeath, 'repeated R cannot add another copy');
     annex.destroy();
     annex = new PhysicsWorld(Matter, annexDefinition, { runState: main.exportRunState() });
     advance(annex, .6);
-    assert.equal(annex.combat.inventory.repairKits, 1, 'rebuilding the annex cannot claim the same reward again');
-    assert.equal(annex.combat.useRepairKit(), true);
+    assert.equal(annex.combat.inventory.repairKits, 0, 'rebuilding the annex cannot claim the same reward again');
+    assert.equal(annex.combat.useRepairKit(), false);
     main.applyRunState(annex.exportRunState());
     const spent = main.commitReturnProgress();
     main.reset({ checkpoint: true });
@@ -157,8 +161,9 @@ test('a return before the first lantern restores at authored entry, ignores save
     assert.equal(committed.checkpoint, null);
     assert.equal(world.getState().checkpoint, null, 'the entry fallback does not invent a visible lantern');
     world.combat.useRepairKit();
+    const consumed = world.exportRunState();
     world.reset({ checkpoint: true });
-    assert.deepEqual(world.exportRunState(), committed.runState);
+    assert.deepEqual(world.exportRunState(), consumed, 'entry retry retains the heal and the consumed kit');
     assert.deepEqual(world.spawn, definition.spawn);
     assert.deepEqual(world.player.position, entryPosition);
     assert.equal(world.levers[0].active, true);
@@ -225,8 +230,10 @@ test('a pipe freezes before a nearby lantern and returning saves the carried rew
     assert.equal(snapshot.runState.repairKits, 1);
     assert.deepEqual(snapshot.runState.claimedRewards, ['sd-repair-kit']);
     world.combat.useRepairKit();
+    const consumed = world.exportRunState();
     world.reset({ checkpoint: true });
-    assert.deepEqual(world.exportRunState(), snapshot.runState, 'retry restores the reward and its claim together');
+    assert.deepEqual(world.exportRunState(), consumed, 'retry cannot restore a consumed kit from the lantern snapshot');
+    assert.deepEqual(world.exportRunState().claimedRewards, snapshot.runState.claimedRewards);
   } finally { world.destroy(); }
 });
 
