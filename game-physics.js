@@ -1,6 +1,6 @@
 // BRASSBOUND physics. Matter handles contact, mass, friction and hinges;
 // the controller supplies a limited walking force and a unilateral cable.
-import { BossEncounter } from './game-boss.js?v=5.1.0';
+import { BossEncounter } from './game-boss.js?v=5.1.2';
 import { CombatSystem } from './game-combat.js?v=5.1.0';
 import { EnemyDirector } from './game-enemies.js?v=5.1.0';
 import { normaliseRunState } from './game-run.js?v=5.1.0';
