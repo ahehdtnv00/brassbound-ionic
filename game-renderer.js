@@ -1,7 +1,7 @@
 // BRASSBOUND — a canvas stage built from the project's generated pixel atlases.
 // The renderer never modifies physics state. All object centres, angles and
 // cable endpoints come directly from PhysicsWorld.getState().
-import { getPlayerPose, PLAYER_BOOT, PLAYER_SOLE_OFFSET } from './game-player-motion.js?v=4.4.0';
+import { getPlayerPose, PLAYER_BOOT, PLAYER_SOLE_OFFSET } from './game-player-motion.js?v=5.0.0';
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const TAU = Math.PI * 2;
 const GOLD = '#d7b778';
@@ -195,6 +195,8 @@ export class GameRenderer {
     this.guidanceCue = null;
     this.learned = new Set();
     this.snapAfterIntro = false;
+    this.arrivalSeen = new Set();
+    this.arrival = null;
     this.resize();
   }
 
@@ -238,6 +240,9 @@ export class GameRenderer {
     this.guidance.lastRope = null;
     this.guidanceCue = null;
     this.snapAfterIntro = false;
+    const firstArrival = !this.arrivalSeen.has(guidanceKey);
+    this.arrivalSeen.add(guidanceKey);
+    this.arrival = firstArrival && !level?.boss ? { age: 0, name: level.name || '', objective: level.arrival || level.objective || '' } : null;
     const spawn = level?.spawn || { x: 130, y: 564 };
     this.camera.x = spawn.x - this.width * .34;
     this.camera.y = level?.boss ? 0 : spawn.y - 540;
@@ -250,6 +255,11 @@ export class GameRenderer {
     this.camera.x = target.x;
     this.camera.y = target.y;
     this._clampCamera();
+  }
+
+  resetPresentation() {
+    this.arrivalSeen.clear();
+    this.arrival = null;
   }
 
   _newGuidance() {
@@ -305,6 +315,7 @@ export class GameRenderer {
     this.deathClock = state.dead ? this.deathClock + step : 0;
     this._updateGuidance(state, options);
     this.clock += animationStep;
+    if (this.arrival) this.arrival.age += animationStep;
     this.runDistance += Math.abs(state.player.vx) * animationStep;
     this._bossEffects(state.boss, animationStep);
     this._combatEffects(state, animationStep);
@@ -374,13 +385,15 @@ export class GameRenderer {
     }
     this._projectiles(state.combat?.projectiles || []);
     this._enemyWarnings(state.enemies || []);
+    this._enemyWeakPoints(state.enemies || []);
     this._bossWarnings(state.boss);
     this._guidedHints(state, playing);
     this._particles(animationStep);
     if (playing && options.pointer) this._aim(options.pointer, state, options.aimTarget);
     ctx.restore();
-    this._encounterName(state);
     this._atmosphere();
+    this._chapterArrival(state);
+    this._encounterName(state);
     if (pipeTransit) this._pipeFade(pipeTransit);
   }
 
@@ -423,7 +436,9 @@ export class GameRenderer {
 
   _follow(player, dt) {
     const target = this._cameraTarget(player);
-    if (this.snapAfterIntro) { this.camera.x = target.x; this.camera.y = target.y; this.snapAfterIntro = false; }
+    // Finish a reveal by following back to the player, never by cutting the
+    // camera to a new position on the first playable frame.
+    if (this.snapAfterIntro) this.snapAfterIntro = false;
     const easeX = 1 - Math.exp(-5.6 * dt);
     const easeY = 1 - Math.exp(-3.8 * dt);
     this.camera.x += (target.x - this.camera.x) * easeX;
@@ -586,6 +601,7 @@ export class GameRenderer {
   _combatEffects(state, dt) {
     this.playerMotion.land *= Math.exp(-15 * dt);
     this.playerMotion.recoil *= Math.exp(-18 * dt);
+    this.playerMotion.flight = state.player?.grounded ? 0 : Math.min(1, (this.playerMotion.flight || 0) + dt / .11);
     const lean = clamp((state.player?.vx || 0) / 300, -1, 1) * .05;
     this.playerMotion.lean += (lean - this.playerMotion.lean) * (1 - Math.exp(-12 * dt));
     if (state.boss?.defeated) this.victoryTime += dt;
@@ -1210,21 +1226,81 @@ export class GameRenderer {
     ctx.restore();
   }
 
+  _displayScale() {
+    return clamp(this.height / Math.max(1, this.canvasRect?.height || this.height), 1, 2.4);
+  }
+
+  _chapterArrival(state) {
+    const arrival = this.arrival;
+    if (!arrival?.name || arrival.age > 3.6 || state.dead || state.inputLocked || state.boss || (state.enemies || []).some(enemy => enemy.intro?.active)) return;
+    const ctx = this.ctx, age = arrival.age, scale = this._displayScale();
+    const alpha = Math.min(1, age / .45, (3.6 - age) / .75) * .94;
+    if (alpha <= 0) return;
+    const x = 28 * scale, y = (this.touchControls ? 118 : 94) * scale;
+    const shift = this.reducedMotion ? 0 : (1 - Math.min(1, age / .65)) * 12;
+    ctx.save(); ctx.globalAlpha = alpha; ctx.translate(-shift, 0);
+    ctx.fillStyle = '#0b1922de'; ctx.fillRect(x - 10, y - 15 * scale, Math.min(this.width - x * 2, 370 * scale), 69 * scale);
+    ctx.fillStyle = '#bea16d'; ctx.fillRect(x - 10, y - 15 * scale, 2, 69 * scale);
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.font = `600 ${22 * scale}px "Noto Sans CJK KR", "Noto Sans KR", "Malgun Gothic", sans-serif`;
+    ctx.fillStyle = '#e6ddc9'; ctx.fillText(arrival.name, x + 4 * scale, y + 3 * scale, this.width - x * 2 - 18 * scale);
+    if (arrival.objective) {
+      ctx.font = `${12 * scale}px "Noto Sans CJK KR", "Noto Sans KR", "Malgun Gothic", sans-serif`;
+      ctx.fillStyle = '#b6c3bb'; ctx.fillText(arrival.objective, x + 4 * scale, y + 32 * scale, this.width - x * 2 - 18 * scale);
+    }
+    ctx.restore();
+  }
+
   _encounterName(state) {
     const boss = state.boss, guardian = (state.enemies || []).find(enemy => enemy.intro?.active);
-    let name = null, progress = 0;
-    if (guardian) { name = guardian.intro.headline || guardian.label; progress = guardian.intro.progress || 0; }
-    else if (boss && ['intro', 'hatching', 'ascending'].includes(boss.stage)) {
+    let name = null, detail = '', progress = 0;
+    if (guardian) {
+      name = guardian.intro.headline || guardian.label;
+      detail = guardian.intro.mechanic || '';
+      progress = guardian.intro.progress || 0;
+    } else if (boss && ['intro', 'hatching', 'ascending'].includes(boss.stage)) {
       name = boss.stage === 'intro' ? boss.name || '봉인기관' : boss.stage === 'ascending' ? '초침 · 최종명령' : '초침';
-      progress = clamp((boss.transitionProgress || 0) * Math.max(1, (boss.transitionDuration || 2.4) / 2), 0, 1);
+      const actual = boss.transitionProgress || 0;
+      progress = boss.stage === 'hatching' ? (actual - .60) / .40 : boss.stage === 'ascending' ? (actual - .4) / .6 : actual;
+      detail = boss.stage === 'intro' ? '유압 봉인을 끊어라' : boss.stage === 'hatching' ? '외피 안에서 깨어난 통제핵' : '탑의 마지막 명령';
     }
-    if (!name || progress >= 1) return;
-    const ctx = this.ctx, alpha = Math.min(1, (progress + .04) * 7, (1 - progress) * 5);
-    ctx.save(); ctx.globalAlpha = alpha; ctx.fillStyle = '#bda06d';
-    ctx.fillRect(28, this.height - 61, 40, 2); ctx.fillRect(73, this.height - 61, 3, 2);
-    ctx.font = '600 19px "Noto Sans CJK KR", "Noto Sans KR", "Malgun Gothic", sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-    ctx.shadowColor = '#071117'; ctx.shadowBlur = 5; ctx.fillStyle = '#e3d5b0';
-    ctx.fillText(String(name).slice(0, 24), 28, this.height - 38, this.width - 56); ctx.restore();
+    if (!name || progress <= 0 || progress >= 1) return;
+    const ctx = this.ctx, scale = this._displayScale();
+    const alpha = Math.min(1, progress * 8, (1 - progress) * 6);
+    const margin = 28 * scale, y = this.height - (this.touchControls ? 132 : 74) * scale;
+    const panelWidth = Math.min(this.width - margin * 2, 560 * scale);
+    const sweep = this.reducedMotion ? 1 : Math.min(1, progress / .24);
+    ctx.save(); ctx.globalAlpha = alpha;
+    ctx.fillStyle = '#071219e8'; ctx.fillRect(margin - 12 * scale, y - 46 * scale, panelWidth, 91 * scale);
+    ctx.fillStyle = '#bda06d'; ctx.fillRect(margin, y - 40 * scale, Math.min(panelWidth - 30 * scale, 160 * scale) * sweep, 2);
+    ctx.font = `600 ${31 * scale}px "Noto Sans CJK KR", "Noto Sans KR", "Malgun Gothic", sans-serif`;
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#e8ddc2'; ctx.fillText(String(name), margin, y - 12 * scale, panelWidth - 26 * scale);
+    if (detail) {
+      ctx.font = `${13 * scale}px "Noto Sans CJK KR", "Noto Sans KR", "Malgun Gothic", sans-serif`;
+      ctx.fillStyle = '#c0c9bd'; ctx.fillText(detail, margin, y + 22 * scale, panelWidth - 26 * scale);
+    }
+    ctx.restore();
+  }
+
+  _enemyWeakPoints(enemies) {
+    const ctx = this.ctx;
+    for (const enemy of enemies) {
+      if (!enemy.miniboss || enemy.defeated || !enemy.active || enemy.intro?.active || !enemy.vulnerable) continue;
+      const target = enemy.cue?.weakPoint || { x: enemy.x, y: enemy.y, r: enemy.kind === 'warden' ? 22 : 25 };
+      if (!this._visible(target.x, target.y, 100, 120)) continue;
+      const radius = clamp(target.r || 23, 16, 42), remaining = clamp(enemy.cue?.progress ?? (1 - (enemy.stateProgress || 0)), 0, 1);
+      ctx.save();
+      ctx.strokeStyle = '#102d2c'; ctx.lineWidth = 5;
+      ctx.beginPath(); ctx.arc(target.x, target.y, radius + 6, -.5 * Math.PI, 1.5 * Math.PI); ctx.stroke();
+      ctx.strokeStyle = '#b9e6c4'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(target.x, target.y, radius + 6, -.5 * Math.PI, -.5 * Math.PI + remaining * TAU); ctx.stroke();
+      for (const side of [-1, 1]) {
+        this._glyph(side < 0 ? 'right' : 'left', target.x + side * (radius + 17), target.y, 10, '#d4edd0');
+      }
+      this._keyCue(enemy.kind === 'warden' ? '장갑 열림' : '핵 노출', target.x, target.y - radius - 22, 77);
+      ctx.restore();
+    }
   }
 
   _updateGuidance(state, options = {}) {
@@ -1372,14 +1448,19 @@ export class GameRenderer {
         });
         if (!order.length) continue;
         const width = Math.max(90, order.length * 34 + 22);
-        this._cluePanel(clue.x, clue.y, width, 48, lock?.failed ? 'error' : lock?.complete ? 'ready' : '');
+        this._cluePanel(clue.x, clue.y, width, clue.concealOrder ? 28 : 48, lock?.failed ? 'error' : lock?.complete ? 'ready' : '');
         const start = clue.x - (order.length - 1) * 17;
         for (let i = 0; i < order.length; i++) {
-          this._glyph(order[i], start + i * 34, clue.y - 2, 15, lock?.failed ? '#dba080' : '#ddcca3');
-          if (i < order.length - 1) this._glyph('right', start + i * 34 + 17, clue.y - 2, 9, '#877d59');
-          this.ctx.fillStyle = i < (lock?.progress || 0) || lock?.complete ? '#abd9b8' : '#49564b';
-          this.ctx.fillRect(start + i * 34 - 3, clue.y + 12, 6, 3);
+          if (!clue.concealOrder) {
+            this._glyph(order[i], start + i * 34, clue.y - 2, 15, lock?.failed ? '#dba080' : '#ddcca3');
+            if (i < order.length - 1) this._glyph('right', start + i * 34 + 17, clue.y - 2, 9, '#877d59');
+          }
+          this.ctx.fillStyle = i < (lock?.progress || 0) || lock?.complete ? '#abd9b8' : lock?.failed ? '#b87358' : '#49564b';
+          this.ctx.fillRect(start + i * 34 - 4, clue.y + (clue.concealOrder ? -2 : 12), 8, 4);
         }
+      } else if (clue.kind === 'pressure') {
+        const circuit = (state.pressureCircuits || []).find(item => item.id === clue.pressureId);
+        if (circuit) this._pressureControl(clue, circuit, state);
       } else if (clue.kind === 'direction') {
         const belt = (state.conveyors || []).find(item => item.leverId === clue.leverId || item.id === clue.conveyorId);
         this._cluePanel(clue.x, clue.y, 94, 39);
@@ -1391,10 +1472,15 @@ export class GameRenderer {
         const linked = clue.plateId ? (state.plates || []).filter(item => item.id === clue.plateId) : clue.plateIds ? (state.plates || []).filter(item => clue.plateIds.includes(item.id)) : (state.plates || []);
         if (linked.some(item => item.balanceBeamId)) {
           this._balanceSign(clue.x, clue.y, linked.some(item => item.active));
+          this._clueCaption(clue, state);
           continue;
         }
         const filled = linked.length === 1 ? Math.floor(clamp(linked[0].weight / linked[0].minMass, 0, 1) * count + .001) : linked.filter(item => item.active).length;
         this._weightSign(clue.x, clue.y, count, filled, true);
+        if (clue.requirements?.length) {
+          const goals = linked.map((item, i) => `${Math.round((item.weight || 0) * 10) / 10} / ${clue.requirements[i] ?? item.minMass}`);
+          this._worldCaption(goals.join('     ·     '), clue.x, clue.y + 37, { color: linked.every(item => item.active) ? '#b9dfc0' : '#dbc69a', force: true });
+        }
       } else if (clue.kind === 'story' || clue.kind === 'combat') {
         const members = (state.enemies || []).filter(enemy => clue.groupId ? enemy.groupId === clue.groupId : true);
         const restored = !!state.boss?.defeated || members.length > 0 && members.every(enemy => enemy.defeated);
@@ -1409,7 +1495,85 @@ export class GameRenderer {
         ctx.beginPath(); ctx.moveTo(clue.x, clue.y + 29); ctx.lineTo(clue.x, clue.y + 45); ctx.lineTo(clue.x + 28, clue.y + 45); ctx.stroke();
         ctx.strokeStyle = restored ? '#9cbd92' : '#795f42'; ctx.lineWidth = 1; ctx.stroke();
       }
+      this._clueCaption(clue, state);
     }
+  }
+
+  _clueCaption(clue, state) {
+    const text = clue.prompt || clue.text;
+    if (!text || !state.player || Math.abs(state.player.x - clue.x) > (['sequence', 'pressure'].includes(clue.kind) ? 430 : 260) || Math.abs(state.player.y - clue.y) > 300) return;
+    // On short displays this duplicate paragraph would be clamped over the
+    // gauge. The panel itself already names the current fault and next action.
+    if (clue.kind === 'pressure' && this._displayScale() > 1.5) return;
+    // Only the nearest written notice speaks. Nearby props retain their small
+    // symbols so a workshop never turns into a stack of floating paragraphs.
+    const nearest = (this.level.puzzleClues || []).filter(item => item.prompt || item.text).sort((a, b) => Math.abs(a.x - state.player.x) - Math.abs(b.x - state.player.x))[0];
+    if (nearest && nearest !== clue) return;
+    this._worldCaption(text, clue.x, clue.y - (clue.kind === 'pressure' ? 84 * this._displayScale() : clue.concealOrder ? 38 : 48), { color: '#e3d8bc' });
+  }
+
+  _pressureControl(clue, circuit, state) {
+    const ctx = this.ctx, scale = this._displayScale();
+    const width = Math.min(302 * scale, this.width - 32 * scale), height = 76 * scale;
+    const x = clamp(clue.x, this.camera.x + width / 2 + 12 * scale, this.camera.x + this.width - width / 2 - 12 * scale), y = clue.y - (scale - 1) * 24;
+    // Visible pipes tie each valve and the gate to the same measured tank.
+    ctx.save();
+    for (const [id, live] of [[circuit.inletId, circuit.inletOpen], [circuit.exhaustId, circuit.exhaustOpen], [circuit.powerId, circuit.delivering || circuit.complete]]) {
+      const valve = (state.levers || []).find(item => item.id === id);
+      if (!valve) continue;
+      ctx.beginPath(); ctx.moveTo(x, y + height / 2); ctx.lineTo(x, y + height / 2 + 16);
+      ctx.lineTo(valve.x, y + height / 2 + 16); ctx.lineTo(valve.x, valve.y - 26);
+      ctx.strokeStyle = '#172a2e'; ctx.lineWidth = 7; ctx.stroke();
+      ctx.strokeStyle = live ? '#9cceb5' : '#756647'; ctx.lineWidth = 2; ctx.stroke();
+    }
+    const gate = (state.doors || []).find(item => item.pressureCircuitId === circuit.id);
+    if (gate) {
+      ctx.beginPath(); ctx.moveTo(x + width / 2, y); ctx.lineTo(gate.x, y); ctx.lineTo(gate.x, gate.y - gate.h / 2);
+      ctx.strokeStyle = '#172a2e'; ctx.lineWidth = 7; ctx.stroke();
+      ctx.strokeStyle = circuit.complete ? '#a9dabb' : circuit.delivering ? '#dcc88b' : '#756647'; ctx.lineWidth = 2; ctx.stroke();
+    }
+    this._cluePanel(x, y, width, height, circuit.complete ? 'ready' : circuit.status === 'high' ? 'error' : '');
+    const left = x - width / 2 + 20 * scale, barWidth = width - 40 * scale;
+    ctx.fillStyle = '#513f35'; ctx.fillRect(left, y - 3 * scale, barWidth, 10 * scale);
+    ctx.fillStyle = '#557d65'; ctx.fillRect(left + barWidth * circuit.safeMin / 100, y - 3 * scale, barWidth * (circuit.safeMax - circuit.safeMin) / 100, 10 * scale);
+    const needle = left + barWidth * clamp(circuit.pressure / 100, 0, 1);
+    ctx.fillStyle = circuit.safe ? '#d2ecd5' : '#efbe88'; ctx.fillRect(needle - scale, y - 8 * scale, 2 * scale, 20 * scale);
+    ctx.font = `600 ${12 * scale}px "Noto Sans CJK KR", "Noto Sans KR", "Malgun Gothic", sans-serif`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = '#e4d8b9';
+    ctx.fillText(`압력 ${Math.round(circuit.pressure)} / 100  ·  안전 ${circuit.safeMin}~${circuit.safeMax}`, x, y - 23 * scale, width - 24 * scale);
+    const messages = {
+      high: '압력이 높아요 · 배기를 열어 낮추세요', low: '압력이 낮아요 · 유입을 열어 채우세요',
+      venting: circuit.powerOpen ? '배기로 새고 있어요 · 배기를 닫으세요' : '압력이 내려갑니다 · 계기를 보세요',
+      ready: '안전 구간 · 동력을 열어 보내세요', powering: '관문에 동력을 보내고 있습니다', complete: '관문 동력 연결 · 통과하세요',
+    };
+    ctx.font = `${11 * scale}px "Noto Sans CJK KR", "Noto Sans KR", "Malgun Gothic", sans-serif`;
+    ctx.fillStyle = circuit.complete ? '#b9e4c5' : '#e0cba5';
+    ctx.fillText(messages[circuit.status] || '', x, y + 22 * scale, width - 22 * scale);
+    ctx.fillStyle = '#293f3b'; ctx.fillRect(left, y + height / 2 - 5 * scale, barWidth, 3 * scale);
+    ctx.fillStyle = '#b9ddad'; ctx.fillRect(left, y + height / 2 - 5 * scale, barWidth * (circuit.progress || 0), 3 * scale);
+    ctx.restore();
+  }
+
+  _worldCaption(text, x, y, { color = '#e3d8bc', force = false } = {}) {
+    const ctx = this.ctx, scale = this._displayScale(), font = 12 * scale;
+    const available = Math.min(this.width - 36 * scale, 470 * scale);
+    if (available <= 0) return;
+    ctx.save(); ctx.font = `${font}px "Noto Sans CJK KR", "Noto Sans KR", "Malgun Gothic", sans-serif`;
+    const measure = value => ctx.measureText(value)?.width ?? String(value).length * font * .65;
+    const words = String(text).split(/\s+/), lines = []; let line = '';
+    for (const word of words) {
+      const next = line ? `${line} ${word}` : word;
+      if (line && measure(next) > available - 24 * scale) { lines.push(line); line = word; } else line = next;
+    }
+    if (line) lines.push(line);
+    const shown = lines.slice(0, 3), width = Math.min(available, Math.max(...shown.map(measure), 20 * scale) + 24 * scale), height = shown.length * 18 * scale + 12 * scale;
+    x = clamp(x, this.camera.x + width / 2 + 14 * scale, this.camera.x + this.width - width / 2 - 14 * scale);
+    y = clamp(y, this.camera.y + (this.touchControls ? 132 : 100) * scale + height / 2, this.camera.y + this.height - (this.touchControls ? 140 : 70) * scale - height / 2);
+    ctx.fillStyle = '#0b1b22eb'; ctx.fillRect(x - width / 2, y - height / 2, width, height);
+    ctx.fillStyle = force ? '#7b9d85' : '#8e7d56'; ctx.fillRect(x - width / 2, y - height / 2, 2, height);
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = color;
+    for (let i = 0; i < shown.length; i++) ctx.fillText(shown[i], x + 1, y + (i - (shown.length - 1) / 2) * 18 * scale, width - 20 * scale);
+    ctx.restore();
   }
 
   _weightSign(x, y, count, filled, mounted = false, footY = null) {
@@ -1483,13 +1647,20 @@ export class GameRenderer {
     else this._object(9, valve.x, centerY, 47, 47, angle);
     ctx.fillStyle = '#203039'; ctx.beginPath(); ctx.arc(valve.x, centerY, 6, 0, TAU); ctx.fill();
     ctx.fillStyle = color; ctx.fillRect(valve.x - 2, centerY - 2, 4, 4);
-    this._cluePanel(valve.x, valve.y - 42, 31, 23, failed ? 'error' : completed ? 'ready' : '');
-    this._glyph(valve.glyph || valve.label || '?', valve.x, valve.y - 42, 12, color);
+    if (valve.pressureRole) {
+      const scale = this._displayScale(), labelY = valve.y - 31 - 16 * scale;
+      this._cluePanel(valve.x, labelY, 50 * scale, 32 * scale, completed ? 'ready' : '');
+      this._glyph(valve.label, valve.x, labelY - 7 * scale, 12 * scale, color);
+      this._glyph(valve.active ? '열림' : '닫힘', valve.x, labelY + 7.5 * scale, 10 * scale, color);
+    } else {
+      this._cluePanel(valve.x, valve.y - 42, 31, 23, failed ? 'error' : completed ? 'ready' : '');
+      this._glyph(valve.glyph || valve.label || '?', valve.x, valve.y - 42, 12, color);
+    }
     if (next && enabled) this._glyph('down', valve.x, valve.y - 61, 9, '#c5e5c9');
     if (completed) {
       ctx.fillStyle = '#b8e0bd'; ctx.fillRect(valve.x - 8, valve.y + 27, 16, 3);
     }
-    if (playing && enabled && !this.guidanceCue && Math.hypot(player.x - valve.x, player.y - valve.y) <= (valve.radius || 95)) {
+    if (playing && enabled && !this.guidanceCue && (!valve.pressureRole || this._displayScale() <= 1.5) && Math.hypot(player.x - valve.x, player.y - valve.y) <= (valve.radius || 95)) {
       this._keyCue(this.touchControls ? '조작' : 'F', valve.x, valve.y - 84, this.touchControls ? 42 : 28);
     }
   }
@@ -1528,6 +1699,7 @@ export class GameRenderer {
   _bossArena(boss) {
     if (!boss?.arena) return;
     const ctx = this.ctx, arena = boss.arena;
+    this._arenaTransformation(boss);
     for (const lift of arena.lifts || []) {
       if (!lift.active || !this._visible(lift.x, lift.y, lift.w + 50, 620)) continue;
       const ceiling = arena.combatFloorY - 170, floor = arena.baseFloorY + 40;
@@ -1562,6 +1734,29 @@ export class GameRenderer {
         }
       }
     }
+  }
+
+  _arenaTransformation(boss) {
+    if (boss.stage !== 'hatching') return;
+    const ctx = this.ctx, p = clamp(boss.transition?.fracture ?? ((boss.transitionProgress || 0) - .28) / .62, 0, 1);
+    if (p <= 0) return;
+    const floor = boss.arena.baseFloorY || 620, center = boss.shellX || 900;
+    const visible = this.reducedMotion ? Math.min(1, p * 3) : p;
+    ctx.save();
+    for (const side of [-1, 1]) {
+      const root = center + side * 165;
+      ctx.strokeStyle = '#0c1419'; ctx.lineWidth = 5;
+      ctx.beginPath(); ctx.moveTo(root, floor - 2); ctx.lineTo(root + side * 29, floor - 13); ctx.lineTo(root + side * 55, floor + 4); ctx.lineTo(root + side * (55 + 140 * visible), floor - 4); ctx.stroke();
+      ctx.strokeStyle = '#bcaf75'; ctx.lineWidth = 1; ctx.stroke();
+      if (p > .18) for (let i = 0; i < 4; i++) {
+        const t = clamp((p - .18 - i * .08) / .55, 0, 1);
+        const x = root + side * (38 + i * 43 + (this.reducedMotion ? 0 : t * 18));
+        const y = floor + (this.reducedMotion ? t * 24 : t * t * (105 + i * 17));
+        ctx.globalAlpha = 1 - t * .75;
+        this._bossSprite(7, x, y, 28 + i * 5, 23 + i * 3, this.reducedMotion ? 0 : side * t * (.4 + i * .15));
+      }
+    }
+    ctx.restore();
   }
 
   _bossMechanisms(boss) {
@@ -1730,7 +1925,7 @@ export class GameRenderer {
     const ctx = this.ctx, progress = clamp(boss.transitionProgress || 0, 0, 1);
     const sx = boss.shellX ?? boss.x, sy = boss.shellY ?? boss.y;
     const shell = this.shellSnapshot || { ...boss, x: sx, y: sy, w: boss.shellW || 560, h: boss.shellH || 540 };
-    const opened = clamp((progress - .18) / .70, 0, 1), eased = opened * opened * (3 - 2 * opened);
+    const opened = clamp(boss.transition?.shellSplit ?? (progress - .16) / .62, 0, 1), eased = opened * opened * (3 - 2 * opened);
     this._glow(sx, sy, 240, `rgba(204,228,181,${Math.sin(progress * Math.PI) * .19})`);
     for (const side of [-1, 1]) {
       ctx.save();
@@ -1741,9 +1936,11 @@ export class GameRenderer {
       this._shellBody({ ...shell, hp: 0, defeated: false, core: { ...shell.core, x: sx, y: sy, open: false } });
       ctx.restore();
     }
-    if (progress > .35) {
-      ctx.save(); ctx.globalAlpha = clamp((progress - .35) / .40, 0, 1);
-      this._heartBody({ ...boss, stage: 'heart', x: sx, y: sy, w: 112, h: 220, visualW: 370, visualH: 280, pattern: 'recover', attackState: 'waiting', bodyAngle: 0, core: { ...boss.core, x: sx, y: sy + 8, open: false } });
+    if (progress > .60) {
+      const reveal = clamp(boss.transition?.reveal ?? (progress - .60) / .40, 0, 1);
+      const lift = this.reducedMotion ? 0 : (1 - reveal) ** 2 * 68;
+      ctx.save(); ctx.globalAlpha = Math.min(1, reveal * 2.5);
+      this._heartBody({ ...boss, stage: 'heart', x: sx, y: sy + lift, w: 112, h: 220, visualW: 370, visualH: 280, pattern: 'recover', attackState: 'waiting', bodyAngle: 0, core: { ...boss.core, x: sx, y: sy + 8 + lift, open: false } });
       ctx.restore();
     }
     if (progress > .78) { ctx.save(); ctx.globalAlpha = clamp((progress - .78) / .22, 0, 1); this._shellWreck(boss); ctx.restore(); }
@@ -2193,7 +2390,7 @@ export class GameRenderer {
     const lock = (state?.sequenceLocks || []).find(item => item.levers?.includes(lever.id));
     if (lever.kind === 'valve' || lock) {
       this._valve(lever, player, playing, {
-        completed: !!lock?.complete || (lock?.levers || []).slice(0, lock?.progress || 0).includes(lever.id),
+        completed: lever.pressureRole ? !!lever.active : !!lock?.complete || (lock?.levers || []).slice(0, lock?.progress || 0).includes(lever.id),
         failed: !!lock?.failed, enabled: lever.enabled !== false,
       });
       return;
@@ -2718,6 +2915,7 @@ export class GameRenderer {
   _playerJointPose(player, rope, attack = this.lastState?.combat?.attack) {
     return getPlayerPose(player, { rope, attack, dash: this.lastState?.combat?.dash, time: this.clock,
       distance: this.runDistance, land: this.reducedMotion ? 0 : this.playerMotion.land, recoil: this.reducedMotion ? 0 : this.playerMotion.recoil,
+      airborneBlend: this.reducedMotion ? 1 : this.playerMotion.flight,
       deathProgress: this.lastState?.dead ? clamp(this.deathClock / .48, 0, 1) : 0 });
   }
 
