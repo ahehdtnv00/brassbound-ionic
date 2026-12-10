@@ -1,7 +1,7 @@
 // BRASSBOUND — a canvas stage built from the project's generated pixel atlases.
 // The renderer never modifies physics state. All object centres, angles and
 // cable endpoints come directly from PhysicsWorld.getState().
-import { getPlayerPose, PLAYER_BOOT, PLAYER_SOLE_OFFSET } from './game-player-motion.js?v=5.0.0';
+import { getPlayerPose, solveLimb, PLAYER_BOOT, PLAYER_SOLE_OFFSET } from './game-player-motion.js?v=5.1.0';
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const TAU = Math.PI * 2;
 const GOLD = '#d7b778';
@@ -11,6 +11,50 @@ const hash = (a, b = 0) => {
   return n - Math.floor(n);
 };
 const ready = image => !!image && (image.naturalWidth || image.width) > 0;
+const smooth = value => { const p = clamp(value, 0, 1); return p * p * (3 - 2 * p); };
+const mix = (a, b, t) => a + (b - a) * t;
+
+// A cinematic never changes the simulation. Arrival offsets end at the exact
+// physical centre before dialogue can advance, and every articulated part
+// receives the same staged actor rather than moving a loose sprite alone.
+export function getCinematicActor(actor, cinematic, player, reducedMotion = false) {
+  if (!actor || !cinematic || actor.id !== cinematic.actorId) return actor;
+  const p = Number.isFinite(cinematic.arrivalProgress) ? clamp(cinematic.arrivalProgress, 0, 1)
+    : cinematic.stage === 'arrival' ? clamp(cinematic.progress || 0, 0, 1) : 1;
+  const arriving = cinematic.stage === 'arrival' || cinematic.stage === 'release' && p < 1;
+  const release = cinematic.stage === 'release' ? 1 - smooth(cinematic.progress || 0) : 1;
+  const facing = Math.sign((player?.x ?? actor.x - 1) - actor.x) || actor.facing || -1;
+  const kind = actor.kind || actor.type;
+  const travel = reducedMotion ? 0 : kind === 'warden' ? 54 : kind === 'observer' ? 26 : 0;
+  const approach = smooth(p), drop = kind === 'observer' && !reducedMotion ? -72 * (1 - approach) : 0;
+  return { ...actor, facing,
+    x: actor.x - facing * travel * (1 - approach), y: actor.y + drop,
+    vx: arriving && kind === 'warden' && !reducedMotion ? facing * travel * 6 * p * (1 - p) : 0,
+    cinematicPose: { arrival: p, attention: release, distance: travel * approach,
+      moving: arriving && p > 0 && p < 1, reducedMotion } };
+}
+
+// Frame the real silhouettes, leaving the lower quarter for the accessible
+// DOM dialogue. Portrait shots widen only as much as the two actors require.
+export function getCinematicFraming(state, width, height, level = {}) {
+  const scene = state?.cinematic, player = state?.player;
+  if (!scene || !player) return null;
+  const actor = state.boss?.id === scene.actorId ? state.boss : (state.enemies || []).find(enemy => enemy.id === scene.actorId);
+  const focus = actor || scene.focus || player;
+  const shell = actor === state.boss && ['intro', 'shell'].includes(actor?.stage);
+  const actorW = shell ? (actor.w || 560) + 350 : actor?.visualW || actor?.w || 100;
+  const actorH = shell ? actor.h || 540 : actor?.visualH || actor?.h || 100;
+  const playerFloor = player.y + PLAYER_SOLE_OFFSET;
+  const bottom = Math.max(playerFloor, focus.y + actorH / 2);
+  const top = Math.min(player.y - 49, focus.y - actorH / 2 - 16);
+  const left = Math.min(player.x - 37, focus.x - actorW / 2 - 32);
+  const right = Math.max(player.x + 37, focus.x + actorW / 2 + 32);
+  const zoom = clamp(Math.min(width * .84 / Math.max(180, right - left), height * .57 / Math.max(160, bottom - top), 1.16), .26, 1.16);
+  const viewWidth = width / zoom;
+  const x = clamp((left + right) / 2 - viewWidth / 2, 0, Math.max(0, (level.width || 2400) - viewWidth));
+  return { x, y: bottom - height * .68 / zoom, zoom,
+    focus: { x: (player.x + focus.x) / 2, y: (top + bottom) / 2 }, actorId: actor?.id || null };
+}
 
 // Defender frames share a source registration for each machine. The physical
 // surface, feet and projectile origin stay fixed while its own painted parts
@@ -22,6 +66,7 @@ export function getDefenderPose(enemy, motion = {}, atlas = {}) {
   const w = enemy.w || defaultW, h = enemy.h || defaultH;
   const facing = enemy.facing < 0 ? -1 : 1, dead = !!enemy.defeated;
   const flying = kind === 'drone' || kind === 'observer', reduced = !!motion.reducedMotion;
+  const cinematic = motion.cinematic;
   const recovering = enemy.state === 'recover' || enemy.state === 'stunned';
   const progress = clamp(enemy.stateProgress || 0, 0, 1);
   const smooth = value => { const p = clamp(value, 0, 1); return p * p * (3 - 2 * p); };
@@ -85,6 +130,10 @@ export function getDefenderPose(enemy, motion = {}, atlas = {}) {
     else if (enemy.state === 'dive') angle = part.side * (.8 + Math.sin(progress * Math.PI) * .1);
     else if (front && (enemy.state === 'fire' || Number.isFinite(shotAge) && shotAge < .18)) angle = aimAngle - recoil * .09;
     else if (recovering && front && attackKind === 'shot') angle = aimAngle + (rest - aimAngle) * smooth(progress);
+    if (cinematic && !dead && !reduced) {
+      angle = mix(part.side * 1.05, rest, smooth(cinematic.arrival ?? 1));
+      angle += part.side * (cinematic.gesture || 0) * .075 * (cinematic.attention ?? 1);
+    }
     if (!reduced && !dead) angle += part.side * hit * .045;
     const tipAt = { x: mount.x + (tip.x * Math.cos(angle) - tip.y * Math.sin(angle)) * partScale, y: mount.y + (tip.x * Math.sin(angle) + tip.y * Math.cos(angle)) * partScale };
     return { part, point: mount, angle, scale: partScale, tip: tipAt, front };
@@ -112,6 +161,7 @@ export function getWardenPose(enemy, motion = {}, rig = {}) {
   const torsoScaleX = torsoScale * (design.torsoWidthScale || 1);
   const torsoX = (design.torsoOffsetX || 0) * unit;
   const progress = clamp(enemy.stateProgress || 0, 0, 1), reduced = !!motion.reducedMotion;
+  const cinematic = motion.cinematic;
   const offline = Math.max(0, enemy.offlineTime || 0), dead = !!enemy.defeated;
   const smooth = value => { const p = clamp(value, 0, 1); return p * p * (3 - 2 * p); };
   const collapse = dead ? smooth(offline / .28) : 0;
@@ -132,10 +182,20 @@ export function getWardenPose(enemy, motion = {}, rig = {}) {
   const legs = hips.map((hip, index) => {
     const side = index ? 1 : -1, step = phase + (index ? 0 : Math.PI);
     const stride = (enemy.state === 'charge' ? 8 : 5) * unit * moving;
-    const lift = Math.max(0, Math.sin(step)) * 4.5 * unit * moving;
+    let lift = Math.max(0, Math.sin(step)) * 4.5 * unit * moving;
     const stance = design.stance?.[index] ?? side * 2;
-    const foot = { x: hip.x + (stance + side * (chargeBrace * 5 + collapse * 4)) * unit + Math.cos(step) * stride, y: -lift };
-    const angle = lift > .05 ? Math.cos(step) * .13 : 0;
+    let footTravel = Math.cos(step) * stride, footAngle = Math.cos(step) * .13;
+    if (cinematic?.moving && !reduced) {
+      // An 18px stance advances 18px through the world. The planted boot
+      // therefore stays on its floor while the other one takes a real step.
+      const cycle = (((cinematic.distance || 0) / (36 * unit) + (index ? .5 : 0)) % 1 + 1) % 1;
+      const swing = cycle >= .5, t = swing ? (cycle - .5) * 2 : cycle * 2;
+      footTravel = (swing ? mix(-9, 9, smooth(t)) : mix(9, -9, t)) * unit * moving;
+      lift = swing ? Math.sin(Math.PI * t) * 5.5 * unit * moving : 0;
+      footAngle = swing ? -.11 * Math.sin(Math.PI * t) : 0;
+    }
+    const foot = { x: hip.x + (stance + side * (chargeBrace * 5 + collapse * 4)) * unit + footTravel, y: -lift };
+    const angle = lift > .05 ? footAngle : 0;
     const c = Math.cos(angle), s = Math.sin(angle);
     const knee = { x: foot.x + kneeVector.x * c - kneeVector.y * s, y: foot.y + kneeVector.x * s + kneeVector.y * c };
     return { hip, knee, foot, angle, lowerScale, widthScale: legWidthScale, planted: lift <= .05, rear: index === 0 };
@@ -144,7 +204,9 @@ export function getWardenPose(enemy, motion = {}, rig = {}) {
   const recoil = reduced || !Number.isFinite(shotAge) || shotAge >= .19 ? 0 : Math.sin(shotAge / .19 * Math.PI);
   const muzzle = { x: w / 2 + 8, y: -h / 2 - 8 };
   const recovering = enemy.state === 'recover' ? 1 - smooth(progress) : 0;
-  const armAngle = chargeBrace * .14 - shotBrace * .18 - recoil * .15 + recovering * .08 + (enemy.vulnerable && enemy.state !== 'fire' ? .18 : 0) + collapse * .24;
+  const attention = cinematic && !reduced ? cinematic.attention ?? 1 : 0;
+  const greeting = attention * (-.16 - (1 - smooth(cinematic?.arrival ?? 1)) * .26 + (cinematic?.gesture || 0) * .12);
+  const armAngle = chargeBrace * .14 - shotBrace * .18 - recoil * .15 + recovering * .08 + (enemy.vulnerable && enemy.state !== 'fire' ? .18 : 0) + collapse * .24 + greeting;
   const armRest = { x: muzzle.x, y: muzzle.y + collapse * 15 * unit };
   const armVector = { x: armRest.x - shoulder.x, y: armRest.y - shoulder.y };
   // Cocking and kickback rotate the complete arm; its artwork never shrinks
@@ -166,7 +228,7 @@ export class GameRenderer {
     this.ctx = canvas.getContext('2d', { alpha: false });
     if (!this.ctx) throw new Error('This browser does not provide a 2D canvas.');
     this.assets = assets;
-    this.camera = { x: 0, y: 0 };
+    this.camera = { x: 0, y: 0, zoom: 1 };
     this.width = 1280;
     this.height = 720;
     this.level = null;
@@ -197,6 +259,7 @@ export class GameRenderer {
     this.snapAfterIntro = false;
     this.arrivalSeen = new Set();
     this.arrival = null;
+    this.cinematicShot = null;
     this.resize();
   }
 
@@ -243,6 +306,8 @@ export class GameRenderer {
     const firstArrival = !this.arrivalSeen.has(guidanceKey);
     this.arrivalSeen.add(guidanceKey);
     this.arrival = firstArrival && !level?.boss ? { age: 0, name: level.name || '', objective: level.arrival || level.objective || '' } : null;
+    this.cinematicShot = null;
+    this.camera.zoom = 1;
     const spawn = level?.spawn || { x: 130, y: 564 };
     this.camera.x = spawn.x - this.width * .34;
     this.camera.y = level?.boss ? 0 : spawn.y - 540;
@@ -254,12 +319,15 @@ export class GameRenderer {
     const target = this._cameraTarget(player);
     this.camera.x = target.x;
     this.camera.y = target.y;
+    this.camera.zoom = 1;
     this._clampCamera();
   }
 
   resetPresentation() {
     this.arrivalSeen.clear();
     this.arrival = null;
+    this.cinematicShot = null;
+    this.camera.zoom = 1;
   }
 
   _newGuidance() {
@@ -279,9 +347,10 @@ export class GameRenderer {
 
   toWorld(clientX, clientY) {
     const rect = this.canvasRect;
+    const zoom = this.camera.zoom || 1;
     return {
-      x: (clientX - rect.left) * this.width / Math.max(1, rect.width) + this.camera.x,
-      y: (clientY - rect.top) * this.height / Math.max(1, rect.height) + this.camera.y,
+      x: (clientX - rect.left) * this.width / Math.max(1, rect.width) / zoom + this.camera.x,
+      y: (clientY - rect.top) * this.height / Math.max(1, rect.height) / zoom + this.camera.y,
     };
   }
 
@@ -320,8 +389,10 @@ export class GameRenderer {
     this._bossEffects(state.boss, animationStep);
     this._combatEffects(state, animationStep);
     this._follow(state.player, step);
+    const cinematic = this._stagedCinematic();
+    const boss = this._cinematicBoss(state.boss);
     this.shakeAmount *= Math.exp(-18 * step);
-    const shaken = this.reducedMotion ? 0 : this.shakeAmount;
+    const shaken = this.reducedMotion || cinematic ? 0 : this.shakeAmount;
     const shakeX = Math.sin(this.clock * 93) * shaken;
     const shakeY = Math.cos(this.clock * 71) * shaken * .55;
     const ctx = this.ctx;
@@ -333,11 +404,13 @@ export class GameRenderer {
     this._background();
 
     ctx.save();
-    ctx.translate(-Math.round(this.camera.x) + shakeX, -Math.round(this.camera.y) + shakeY);
+    ctx.translate(shakeX, shakeY);
+    ctx.scale(this.camera.zoom || 1, this.camera.zoom || 1);
+    ctx.translate(-Math.round(this.camera.x), -Math.round(this.camera.y));
     this._scenery(state);
     this._pitDepth();
     for (const portal of state.portals || []) this._portalFacility(portal, state);
-    this._bossBody(state.boss);
+    this._bossBody(boss);
     for (const lift of state.lifts || []) this._liftRails(lift);
     const steamJets = [...(state.steamJets || []), ...(state.boss?.steamJets || []).map(jet => ({ ...jet, danger: true }))];
     for (const jet of steamJets) this._steamSupply(jet);
@@ -349,7 +422,7 @@ export class GameRenderer {
     for (const body of state.bodies || []) {
       if (body.isStatic && body.kind !== 'door' && body.kind !== 'plate' && body.kind !== 'pipe' && !body.id.startsWith('wall-')) this._body(body);
     }
-    this._bossArena(state.boss);
+    this._bossArena(boss);
     for (const conveyor of state.conveyors || []) this._conveyor(conveyor);
     for (const lift of state.lifts || []) this._lift(lift);
     for (const fragile of state.fragiles || []) this._fragile(fragile);
@@ -361,15 +434,15 @@ export class GameRenderer {
     for (const checkpoint of this.level.checkpoints || []) this._checkpoint(checkpoint, state);
     for (const plate of state.plates || []) this._plate(plate);
     for (const body of state.bodies || []) if (!body.isStatic) this._body(body);
-    this._bossPistons(state.boss);
-    this._bossDebris(state.boss);
-    this._bossMechanisms(state.boss);
-    for (const enemy of state.enemies || []) this._enemy(enemy);
+    this._bossPistons(boss);
+    this._bossDebris(boss);
+    this._bossMechanisms(boss);
+    for (const enemy of state.enemies || []) this._enemy(getCinematicActor(enemy, cinematic, state.player, this.reducedMotion));
     for (const portal of state.portals || []) this._portal(portal, playing);
     for (const reward of state.rewardPickups || []) this._reward(reward);
-    this._puzzleClues(state);
-    for (const lever of state.levers || []) if (lever.kind !== 'bossValve') this._lever(lever, state.player, playing, state);
-    this._bossNodes(state.boss);
+    if (!cinematic) this._puzzleClues(state);
+    for (const lever of state.levers || []) if (lever.kind !== 'bossValve') this._lever(lever, state.player, playing && !cinematic, state);
+    this._bossNodes(boss);
     for (const jet of steamJets) this._steamJet(jet, animationStep);
     for (const anchor of state.anchors || []) if (anchor.kind !== 'bossCore' && anchor.kind !== 'bossMechanism') this._anchor(anchor, state);
     for (const core of state.collectibles || []) if (!core.collected) this._core(core);
@@ -379,26 +452,35 @@ export class GameRenderer {
       this._rope(state.rope);
       this._dashAfterimages();
       const falling = state.dead && ['pit', 'fall'].includes(state.death?.source);
-      const traveller = falling ? { ...state.player, y: state.player.y + Math.min(180, this.deathClock * this.deathClock * 350), vy: 400, grounded: false } : state.player;
+      const focus = cinematic?.focus;
+      const traveller = falling ? { ...state.player, y: state.player.y + Math.min(180, this.deathClock * this.deathClock * 350), vy: 400, grounded: false }
+        : cinematic && focus ? { ...state.player, facing: Math.sign(focus.x - state.player.x) || state.player.facing, vx: 0 } : state.player;
       this._player(traveller, state.rope, state.dead);
-      if (!state.dead) this._wrench(state.player, state.combat?.attack);
+      if (!state.dead && !cinematic) this._wrench(state.player, state.combat?.attack);
     }
     this._projectiles(state.combat?.projectiles || []);
-    this._enemyWarnings(state.enemies || []);
-    this._enemyWeakPoints(state.enemies || []);
-    this._bossWarnings(state.boss);
-    this._guidedHints(state, playing);
+    if (!cinematic) {
+      this._enemyWarnings(state.enemies || []);
+      this._enemyWeakPoints(state.enemies || []);
+      this._bossWarnings(state.boss);
+      this._guidedHints(state, playing);
+    }
     this._particles(animationStep);
-    if (playing && options.pointer) this._aim(options.pointer, state, options.aimTarget);
+    if (playing && !cinematic && options.pointer) this._aim(options.pointer, state, options.aimTarget);
     ctx.restore();
     this._atmosphere();
     this._chapterArrival(state);
     this._encounterName(state);
+    this._cinematicFrame();
     if (pipeTransit) this._pipeFade(pipeTransit);
   }
 
   _clampCamera() {
-    this.camera.x = clamp(this.camera.x, 0, Math.max(0, (this.level?.width || 2400) - this.width));
+    const zoom = this.camera.zoom || 1;
+    this.camera.x = clamp(this.camera.x, 0, Math.max(0, (this.level?.width || 2400) - this.width / zoom));
+    // The portrait establishing shot can see above the authored room. The
+    // painted distant tower remains behind it, with dialogue over the floor.
+    if (this.cinematicShot) return;
     this.camera.y = clamp(this.camera.y, 0, Math.min(180, Math.max(0, (this.level?.height || 900) - this.height)));
   }
 
@@ -406,7 +488,7 @@ export class GameRenderer {
     const maxX = Math.max(0, this.level.width - this.width);
     if (this.level.boss) {
       const boss = this.lastState?.boss || this.level.boss;
-      if (boss.stage === 'intro' && this.width < 900 && !this.reducedMotion) {
+      if (boss.stage === 'intro' && !this.lastState?.cinematic && this.width < 900 && !this.reducedMotion) {
         const p = clamp(((boss.transitionProgress || 0) - .04) / .76, 0, 1);
         const reveal = Math.pow(Math.sin(Math.PI * p), 1.2);
         const home = player.x - this.width * .34, focus = (boss.camera?.x || boss.x) - this.width / 2;
@@ -426,7 +508,7 @@ export class GameRenderer {
     }
     let x = player.x - this.width * .34 + (player.vx || 0) * .1;
     const reveal = (this.lastState?.enemies || []).find(enemy => enemy.intro?.active) || (this.lastState?.enemies || []).find(enemy => enemy.miniboss && enemy.active && !enemy.defeated && Math.abs(enemy.x - player.x) < 600);
-    if (reveal) {
+    if (reveal && !this.lastState?.cinematic) {
       const strength = this.reducedMotion ? .25 : reveal.intro?.active ? Math.sin(Math.PI * clamp(reveal.intro.progress, 0, 1)) * .9 : this.width < 850 ? .8 : .35;
       x += ((reveal.x + player.x) * .5 - this.width / 2 - x) * strength;
       x = clamp(x, player.x - this.width * .84, player.x - this.width * .16);
@@ -436,6 +518,56 @@ export class GameRenderer {
 
   _follow(player, dt) {
     const target = this._cameraTarget(player);
+    const scene = this.lastState?.cinematic;
+    if (scene) {
+      if (this.cinematicShot?.id !== scene.id) {
+        this.cinematicShot = { id: scene.id, entry: { ...this.camera }, stage: scene.stage,
+          lineIndex: scene.lineIndex, lineAge: 0, weight: 0, returning: false,
+          arrivalProgress: scene.stage === 'arrival' ? scene.progress || 0 : 1 };
+      }
+      const shot = this.cinematicShot, framing = getCinematicFraming(this.lastState, this.width, this.height, this.level);
+      const previousLineAge = shot.lineAge;
+      if (shot.lineIndex !== scene.lineIndex || shot.stage !== scene.stage) shot.lineAge = 0;
+      else shot.lineAge += dt;
+      if (scene.stage === 'release' && shot.stage !== 'release') {
+        shot.releaseFrom = { ...this.camera }; shot.releaseWeight = shot.weight;
+        shot.releaseArrival = shot.arrivalProgress;
+        shot.releaseGesture = shot.stage === 'dialogue' ? Math.sin(Math.PI * clamp(previousLineAge / 1.05, 0, 1)) : 0;
+      }
+      shot.stage = scene.stage; shot.lineIndex = scene.lineIndex; shot.framing = framing;
+      const p = smooth(scene.progress || 0);
+      shot.weight = scene.stage === 'arrival' ? p : scene.stage === 'release' ? (shot.releaseWeight || 0) * (1 - p) : 1;
+      shot.arrivalProgress = scene.stage === 'arrival' ? clamp(scene.progress || 0, 0, 1)
+        : scene.stage === 'release' ? mix(shot.releaseArrival ?? 1, 1, p) : 1;
+      const from = scene.stage === 'arrival' ? shot.entry : shot.releaseFrom || this.camera;
+      const to = scene.stage === 'release' ? { ...target, zoom: 1 } : framing;
+      const blend = scene.stage === 'dialogue' ? 1 : p;
+      if (this.reducedMotion) {
+        // A stable wide shot replaces animated camera travel. One cut back is
+        // less disorienting than zooming the whole room for reduced motion.
+        const stable = scene.stage === 'release' && p >= 1 ? to : framing;
+        this.camera.x = stable.x; this.camera.y = stable.y; this.camera.zoom = stable.zoom || 1;
+      } else {
+        this.camera.x = mix(from.x, to.x, blend);
+        this.camera.y = mix(from.y, to.y, blend);
+        this.camera.zoom = mix(from.zoom || 1, to.zoom || 1, blend);
+      }
+      this._clampCamera();
+      return;
+    }
+    if (this.cinematicShot) {
+      const shot = this.cinematicShot;
+      if (!shot.returning) { shot.returning = true; shot.returnAge = 0; shot.returnFrom = { ...this.camera }; shot.returnWeight = shot.weight; }
+      shot.returnAge += dt;
+      const p = this.reducedMotion ? 1 : smooth(shot.returnAge / .45);
+      this.camera.x = mix(shot.returnFrom.x, target.x, p);
+      this.camera.y = mix(shot.returnFrom.y, target.y, p);
+      this.camera.zoom = mix(shot.returnFrom.zoom || 1, 1, p);
+      shot.weight = (shot.returnWeight || 0) * (1 - p);
+      if (p >= 1) this.cinematicShot = null;
+      this._clampCamera();
+      return;
+    }
     // Finish a reveal by following back to the player, never by cutting the
     // camera to a new position on the first playable frame.
     if (this.snapAfterIntro) this.snapAfterIntro = false;
@@ -447,8 +579,35 @@ export class GameRenderer {
   }
 
   _visible(x, y, w = 80, h = 80) {
-    return x + w / 2 >= this.camera.x - 80 && x - w / 2 <= this.camera.x + this.width + 80 &&
-      y + h / 2 >= this.camera.y - 80 && y - h / 2 <= this.camera.y + this.height + 80;
+    const zoom = this.camera.zoom || 1;
+    return x + w / 2 >= this.camera.x - 80 && x - w / 2 <= this.camera.x + this.width / zoom + 80 &&
+      y + h / 2 >= this.camera.y - 80 && y - h / 2 <= this.camera.y + this.height / zoom + 80;
+  }
+
+  _cinematicBoss(boss) {
+    const scene = this.lastState?.cinematic;
+    if (!boss || !scene || scene.actorId !== boss.id) return boss;
+    const p = smooth(this.cinematicShot?.arrivalProgress ?? (scene.stage === 'arrival' ? scene.progress || 0 : 1));
+    const lift = scene.kind === 'bossIntro' && !this.reducedMotion ? (1 - p) * 68 : 0;
+    return { ...boss, cinematicActivation: p,
+      // The hammer, wrist and hydraulic links share this same arrival pose.
+      // The huge floor-mounted housing stays bolted to its real support.
+      pistons: (boss.pistons || []).map(piston => lift ? { ...piston, y: piston.y - lift } : piston) };
+  }
+
+  _cinematicActorMotion(actor) {
+    const scene = this.lastState?.cinematic;
+    if (!scene || scene.actorId !== actor.id) return null;
+    const speaking = scene.speaker !== '수리공';
+    const lineAge = this.cinematicShot?.lineAge || 0;
+    const gesture = this.reducedMotion || !speaking ? 0 : scene.stage === 'dialogue' ? Math.sin(Math.PI * clamp(lineAge / 1.05, 0, 1))
+      : scene.stage === 'release' ? this.cinematicShot?.releaseGesture || 0 : 0;
+    return { ...actor.cinematicPose, gesture, speaking };
+  }
+
+  _stagedCinematic() {
+    const scene = this.lastState?.cinematic;
+    return scene ? { ...scene, arrivalProgress: this.cinematicShot?.arrivalProgress ?? 1 } : null;
   }
 
   _background() {
@@ -695,7 +854,8 @@ export class GameRenderer {
     }
     const shotAge = Number.isFinite(memory?.shotTime) ? (this.lastState?.time ?? this.clock) - memory.shotTime : Infinity;
     const pose = getDefenderPose(enemy, { floorY, distance: memory?.distance || 0, shotAge, time: this.lastState?.time ?? this.clock,
-      hitRecoil: memory?.recoil || 0, impactDirection: memory?.direction || 0, reducedMotion: this.reducedMotion }, meta);
+      hitRecoil: memory?.recoil || 0, impactDirection: memory?.direction || 0, reducedMotion: this.reducedMotion,
+      cinematic: this._cinematicActorMotion(enemy) }, meta);
     ctx.save();
     ctx.translate(pose.origin.x, pose.origin.y); ctx.scale(pose.facing, 1);
     if (!pose.flying || pose.dead) {
@@ -834,7 +994,8 @@ export class GameRenderer {
   _warden(enemy) {
     const ctx = this.ctx, meta = this.assets.wardenMeta, memory = this.enemyMemory.get(enemy.id);
     const shotAge = Number.isFinite(memory?.shotTime) ? (this.lastState?.time ?? this.clock) - memory.shotTime : Infinity;
-    const pose = getWardenPose(enemy, { distance: memory?.distance || 0, shotAge, reducedMotion: this.reducedMotion }, meta);
+    const pose = getWardenPose(enemy, { distance: memory?.distance || 0, shotAge, reducedMotion: this.reducedMotion,
+      cinematic: this._cinematicActorMotion(enemy) }, meta);
     ctx.save(); ctx.translate(pose.origin.x, pose.origin.y); ctx.scale(pose.facing, 1);
     ctx.fillStyle = '#030b104f'; ctx.beginPath(); ctx.ellipse(0, 1, pose.w * .43, 3, 0, 0, TAU); ctx.fill();
     if (!ready(this.assets.warden) || !meta?.parts) {
@@ -1232,7 +1393,7 @@ export class GameRenderer {
 
   _chapterArrival(state) {
     const arrival = this.arrival;
-    if (!arrival?.name || arrival.age > 3.6 || state.dead || state.inputLocked || state.boss || (state.enemies || []).some(enemy => enemy.intro?.active)) return;
+    if (state.cinematic || !arrival?.name || arrival.age > 3.6 || state.dead || state.inputLocked || state.boss || (state.enemies || []).some(enemy => enemy.intro?.active)) return;
     const ctx = this.ctx, age = arrival.age, scale = this._displayScale();
     const alpha = Math.min(1, age / .45, (3.6 - age) / .75) * .94;
     if (alpha <= 0) return;
@@ -1252,6 +1413,7 @@ export class GameRenderer {
   }
 
   _encounterName(state) {
+    if (state.cinematic || this.level?.cinematics) return;
     const boss = state.boss, guardian = (state.enemies || []).find(enemy => enemy.intro?.active);
     let name = null, detail = '', progress = 0;
     if (guardian) {
@@ -1280,6 +1442,29 @@ export class GameRenderer {
       ctx.font = `${13 * scale}px "Noto Sans CJK KR", "Noto Sans KR", "Malgun Gothic", sans-serif`;
       ctx.fillStyle = '#c0c9bd'; ctx.fillText(detail, margin, y + 22 * scale, panelWidth - 26 * scale);
     }
+    ctx.restore();
+  }
+
+  _cinematicFrame() {
+    const shot = this.cinematicShot, weight = clamp(shot?.weight || 0, 0, 1);
+    if (weight <= 0) return;
+    const ctx = this.ctx, zoom = this.camera.zoom || 1;
+    const focus = shot.framing?.focus || { x: this.camera.x + this.width / (2 * zoom), y: this.camera.y + this.height / (2 * zoom) };
+    const x = (focus.x - this.camera.x) * zoom, y = (focus.y - this.camera.y) * zoom;
+    ctx.save(); ctx.globalAlpha = weight;
+    // Light falls away from the actors; no new magical aura or particles are
+    // attached to the machines. The text itself belongs to the DOM layer.
+    const edge = ctx.createRadialGradient(x, y, this.height * .15, x, y, Math.max(this.width * .65, this.height * .68));
+    edge.addColorStop(0, 'rgba(2,8,13,0)'); edge.addColorStop(1, 'rgba(2,8,13,.27)');
+    ctx.fillStyle = edge; ctx.fillRect(0, 0, this.width, this.height);
+    const lower = ctx.createLinearGradient(0, this.height * .59, 0, this.height);
+    lower.addColorStop(0, 'rgba(4,10,15,0)');
+    lower.addColorStop(.52, 'rgba(4,10,15,.78)');
+    lower.addColorStop(1, 'rgba(4,10,15,.97)');
+    ctx.fillStyle = lower; ctx.fillRect(0, this.height * .59, this.width, this.height * .41);
+    ctx.fillStyle = '#040a0f';
+    ctx.fillRect(0, 0, this.width, Math.round(this.height * .04));
+    ctx.fillRect(0, this.height - 10, this.width, 10);
     ctx.restore();
   }
 
@@ -1555,6 +1740,7 @@ export class GameRenderer {
   }
 
   _worldCaption(text, x, y, { color = '#e3d8bc', force = false } = {}) {
+    if (this.lastState?.cinematic) return;
     const ctx = this.ctx, scale = this._displayScale(), font = 12 * scale;
     const available = Math.min(this.width - 36 * scale, 470 * scale);
     if (available <= 0) return;
@@ -1986,7 +2172,7 @@ export class GameRenderer {
     const accent = clamp(Number.isFinite(boss.beatAccent) ? boss.beatAccent : .5, 0, 1);
     const beat = Math.pow(1 - clamp(boss.beatPhase || 0, 0, 1), 3);
     // Only small lamps react to the analysed track; world exposure stays fixed.
-    return energy * .55 + accent * beat * .45;
+    return (energy * .55 + accent * beat * .45) * (.18 + (boss.cinematicActivation ?? 1) * .82);
   }
 
   _heartBody(boss, details = true) {
@@ -2020,7 +2206,9 @@ export class GameRenderer {
   _heartArticulated(boss) {
     const ctx = this.ctx, image = this.assets.heart, core = boss.core || boss;
     if (!ready(image)) return;
-    const spread = this.heartArt.spread, exposed = !!core.open;
+    const scene = this.lastState?.cinematic;
+    const deploy = scene?.actorId === boss.id && scene.kind === 'bossPhase2' && !this.reducedMotion ? smooth(this.cinematicShot?.arrivalProgress ?? 1) : 1;
+    const spread = mix(.12, this.heartArt.spread, deploy), exposed = !!core.open;
     const beat = this._bossMusicLight(boss);
     const shake = this.reducedMotion ? 0 : this.bossHitFlash * Math.sin(this.clock * 75) * .025;
     const flap = this.reducedMotion ? 0 : Math.sin(this.clock * (boss.attackState === 'warning' ? 6 : 3.1)) * .045;
@@ -2913,10 +3101,27 @@ export class GameRenderer {
   }
 
   _playerJointPose(player, rope, attack = this.lastState?.combat?.attack) {
-    return getPlayerPose(player, { rope, attack, dash: this.lastState?.combat?.dash, time: this.clock,
+    const pose = getPlayerPose(player, { rope, attack, dash: this.lastState?.combat?.dash, time: this.clock,
       distance: this.runDistance, land: this.reducedMotion ? 0 : this.playerMotion.land, recoil: this.reducedMotion ? 0 : this.playerMotion.recoil,
       airborneBlend: this.reducedMotion ? 1 : this.playerMotion.flight,
       deathProgress: this.lastState?.dead ? clamp(this.deathClock / .48, 0, 1) : 0 });
+    const scene = this.lastState?.cinematic;
+    if (scene && !attack && !rope && player.grounded && !this.reducedMotion) {
+      const weight = this.cinematicShot?.weight || 0;
+      const reply = scene.speaker === '수리공';
+      const handoff = scene.stage === 'dialogue' ? Math.sin(Math.PI * clamp((this.cinematicShot?.lineAge || 0) / 1.05, 0, 1))
+        : scene.stage === 'release' ? this.cinematicShot?.releaseGesture || 0 : 0;
+      const gesture = reply ? handoff * weight : 0;
+      const focus = scene.focus || player;
+      const look = clamp((focus.y - player.y + 26) / Math.max(100, Math.abs(focus.x - player.x)) * .12, -.12, .06);
+      pose.headAngle = pose.lean * .35 + look * weight + gesture * .065;
+      // Only the two free hands act during a line. The upright pelvis, knees
+      // and soles keep their normal grounded geometry throughout the shot.
+      const rear = pose.arms[0], front = pose.arms[1];
+      pose.arms[0] = solveLimb(rear.start, { x: mix(rear.end.x, -12, gesture), y: mix(rear.end.y, -14, gesture) }, 15, 15, 1);
+      pose.arms[1] = solveLimb(front.start, { x: mix(front.end.x, 13, gesture), y: mix(front.end.y, -3, gesture) }, 15, 15, 1);
+    }
+    return pose;
   }
 
   _repairerMeshBottom(pose) {
@@ -2937,7 +3142,7 @@ export class GameRenderer {
       include('upperArm', arm.start, arm.joint); include('forearm', arm.joint, arm.end);
     }
     include('torso', pose.hip, pose.neck);
-    include('helmet', { x: pose.head.x, y: pose.head.y + 9 }, null, { height: 23, angle: pose.lean * .35 });
+    include('helmet', { x: pose.head.x, y: pose.head.y + 9 }, null, { height: 23, angle: pose.headAngle ?? pose.lean * .35 });
     include('scarf', pose.neck, { x: pose.neck.x - 23 * Math.cos(pose.scarfAngle), y: pose.neck.y + 23 * Math.sin(pose.scarfAngle) });
     return bottom;
   }
@@ -2968,7 +3173,7 @@ export class GameRenderer {
     arm(pose.arms[0], true); leg(pose.legs[0], true);
     this._repairerPart('torso', pose.hip, pose.neck);
     leg(pose.legs[1], false);
-    this._repairerPart('helmet', { x: pose.head.x, y: pose.head.y + 9 }, null, { height: 23, angle: pose.lean * .35 });
+    this._repairerPart('helmet', { x: pose.head.x, y: pose.head.y + 9 }, null, { height: 23, angle: pose.headAngle ?? pose.lean * .35 });
     arm(pose.arms[1], false);
     if (pose.launcher) {
       const launcher = pose.launcher;
@@ -3205,6 +3410,8 @@ export class GameRenderer {
     this.heartAfterimages.length = 0;
     this.enemyMemory.clear();
     this.shellSnapshot = null;
+    this.cinematicShot = null;
+    this.camera.zoom = 1;
   }
 }
 
