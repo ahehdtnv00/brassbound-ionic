@@ -168,8 +168,8 @@ export class BossEncounter {
     } else if (this.pattern === 'orbit') {
       const direction = this.heartBody.position.x < this.shellX ? 1 : -1;
       this.orbitDirection = direction;
-      this.heartTarget = { x: direction > 0 ? 260 : (this.world.level.width || 1800) - 260, y: 430 };
-      this._telegraph('orbit', beat, 2, { x: this.shellX, y: 460, w: (this.world.level.width || 1800) - 400, h: 220, direction });
+      this.heartTarget = { x: direction > 0 ? 260 : (this.world.level.width || 1800) - 260, y: this.arena.floorY - 120 };
+      this._telegraph('orbit', beat, 2, { x: this.shellX, y: this.arena.floorY - 120, w: (this.world.level.width || 1800) - 400, h: 220, direction });
     }
   }
 
@@ -194,7 +194,7 @@ export class BossEncounter {
         this.attackState = 'active'; this.heartMotion = { from: { ...this.heartBody.position }, to: this.pendingDive.to, start: this.musicTime, end: this.timeAtBeat(beat + 1) };
       }
       if (this.pattern === 'orbit' && local === 2) {
-        this.attackState = 'active'; this.heartMotion = { from: { ...this.heartBody.position }, to: { x: this.orbitDirection > 0 ? (this.world.level.width || 1800) - 260 : 260, y: 460 }, start: this.musicTime, end: this.timeAtBeat(beat + 1) };
+        this.attackState = 'active'; this.heartMotion = { from: { ...this.heartBody.position }, to: { x: this.orbitDirection > 0 ? (this.world.level.width || 1800) - 260 : 260, y: this.arena.floorY - 120 }, start: this.musicTime, end: this.timeAtBeat(beat + 1) };
       }
       if (local === 3) this._recover(this.patternBeat + 6);
     }
@@ -360,7 +360,7 @@ export class BossEncounter {
   }
   _releaseHeart(beat) {
     this.stage = 'heart'; this.phase = 2; this.hp = this.heartHp; this.maxHp = this.heartMaxHp; this.w = 112; this.h = 220;
-    this.transitionProgress = 1; this.patternIndex = -1; this.nextPatternBeat = beat + 1; this.damageThisPattern = 0; this.attackState = 'waiting';
+    this.transitionProgress = 1; this.patternIndex = -1; this.pattern = 'dive'; this.nextPatternBeat = beat + 1; this.damageThisPattern = 0; this.attackState = 'waiting';
     this.M.Composite.remove(this.world.world, this.coreBody);
     this.heartBody = this.M.Bodies.rectangle(this.shellX, this.shellY, this.w, this.h, { chamfer: { radius: 28 }, isSensor: true, frictionAir: .008 });
     this.M.Body.setMass(this.heartBody, 18); this.M.Body.setInertia(this.heartBody, Infinity); this.M.Composite.add(this.world.world, this.heartBody);
@@ -387,7 +387,7 @@ export class BossEncounter {
       defeated: this.defeated, waiting: this.waiting, transitionProgress: this.transitionProgress,
       musicTime: this.musicTime, beatIndex: this.beatIndex, beatPhase: this.beatPhase, cycleIndex: this.cycleIndex, cycleBeat: this.cycleBeat, beatAccent: this.beatAccent, musicEnergy: this.musicEnergy,
       pattern: this.pattern, attackName: PATTERNS[this.pattern]?.name || '', attackState: this.attackState,
-      hint: this.stage === 'hatching' ? '봉인 안에서 무언가 깨어납니다.' : this.defeated ? '오른쪽 출구로 이동하세요.' : this.core.open ? '노출된 코어 · 렌치로 치거나 갈고리로 당기세요.' : PATTERNS[this.pattern]?.hint || '',
+      hint: this.stage === 'hatching' ? '봉인 안에서 무언가 깨어납니다.' : this.defeated ? '오른쪽 출구로 이동하세요.' : this.stage === 'heart' && this.attackState === 'waiting' ? '초침의 궤적을 살피세요. 돌진 뒤 반격할 수 있습니다.' : this.core.open ? '노출된 코어 · 렌치로 치거나 갈고리로 당기세요.' : PATTERNS[this.pattern]?.hint || '',
       core: { ...this.core }, vulnerability: { open: this.core.open, remaining: Math.max(0, this.recoverUntil - this.musicTime), reason: this.core.open ? 'recovery' : 'armored' },
       hurtFlash: clamp((this.hurtFlash - this.world.time) / .18), telegraphs: this.telegraphs.map(item => ({ ...item })),
       pistons: this.pistons.map(({ body, ...piston }) => ({ ...piston, x: body.position.x, y: body.position.y, angle: body.angle })),

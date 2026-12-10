@@ -1,6 +1,6 @@
 {
   "name": "brassbound-ionic",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "private": true,
   "type": "module",
   "description": "BRASSBOUND: a clockwork physics action game with grappling, parries, cargo puzzles and a two-form boss.",

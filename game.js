@@ -1,8 +1,8 @@
-import { PhysicsWorld, PHYSICS } from './game-physics.js?v=3.0.0';
-import { GameRenderer } from './game-renderer.js?v=3.0.0';
-import { GameAudio } from './game-audio.js?v=3.0.0';
-import { GameMusic, MUSIC_SCENES } from './game-music.js?v=3.0.0';
-import { LEVELS } from './levels.js?v=3.0.0';
+import { PhysicsWorld, PHYSICS } from './game-physics.js?v=3.0.1';
+import { GameRenderer } from './game-renderer.js?v=3.0.1';
+import { GameAudio } from './game-audio.js?v=3.0.1';
+import { GameMusic, MUSIC_SCENES } from './game-music.js?v=3.0.1';
+import { LEVELS } from './levels.js?v=3.0.1';
 
 const $ = id => document.getElementById(id);
 const canvas = $('game');
