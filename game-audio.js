@@ -1,22 +1,46 @@
-// Small, original mechanical sounds. No external recordings and no autoplay.
+// Kenney CC0 material recordings, with original short mechanical layers.
+// Source attribution and unmodified licence: ./sfx/attribution.json.
+// Audio is only unlocked by a user gesture; six ambience beds + 24 transient
+// voices are the hard upper bound, independent of the number of world objects.
 const clamp = (value, low = 0, high = 1) => Math.max(low, Math.min(high, Number.isFinite(value) ? value : low));
+export const FOLEY_SAMPLES = Object.freeze({
+  stone: ['stone-step-1', 'stone-step-2', 'stone-step-3'],
+  wood: ['wood-step-1', 'wood-step-2', 'wood-step-3'],
+  metalStep: ['metal-step-1', 'metal-step-2'], metal: ['metal-hit-1', 'metal-hit-2'],
+  heavy: ['metal-heavy-1', 'metal-heavy-2'], plate: ['plate-hit'],
+  plateHeavy: ['plate-heavy'], latch: ['tin-latch'], timber: ['wood-hit'],
+  glass: ['glass-ping'], bell: ['bell'],
+});
 
 export class GameAudio {
-  constructor({ muted = false, volume = .36 } = {}) {
+  constructor({ muted = false, volume = .36, samples = FOLEY_SAMPLES } = {}) {
     this.muted = muted;
     this.volume = clamp(volume);
     this.context = null;
     this.master = null;
     this.noise = null;
     this.sources = new Set();
+    this.voiceNodes = new Map();
+    this.loops = new Map();
+    this.sampleManifest = samples;
+    this.sampleBuffers = new Map();
+    this.sampleCursor = new Map();
+    this.sampleReady = null;
+    this.sampleAbort = null;
+    this.listener = { x: 0, y: 0, width: 1280 };
+    this.emitter = null;
+    this.lastPlayer = null;
+    this.lastStateTime = null;
+    this.stepDistance = 0;
+    this.stepCount = 0;
+    this.groundKind = 'stone';
     this.cooldowns = new Map();
     this.unlocked = false;
     this.paused = false;
     this.destroyed = false;
     this._visibility = () => {
       if (!this.context) return;
-      if (document.hidden) this.context.suspend().catch(() => {});
-      else if (this.unlocked && !this.muted && !this.paused) this.context.resume().catch(() => {});
+      this._syncPlayback();
     };
     if (typeof document !== 'undefined') document.addEventListener('visibilitychange', this._visibility);
   }
@@ -30,18 +54,19 @@ export class GameAudio {
         this.context = new AudioContextClass();
         this.master = this.context.createGain();
         this.master.gain.value = this.muted ? 0 : this.volume;
-        this.master.connect(this.context.destination);
+        if (this.context.createDynamicsCompressor) {
+          this.limiter = this.context.createDynamicsCompressor();
+          this.limiter.threshold.value = -13; this.limiter.knee.value = 12;
+          this.limiter.ratio.value = 4; this.limiter.attack.value = .003; this.limiter.release.value = .18;
+          this.master.connect(this.limiter); this.limiter.connect(this.context.destination);
+        } else this.master.connect(this.context.destination);
         this.noise = this.makeNoise();
-        this.wind = this.loopNoise(155, .7, 'lowpass');
-        this.motor = this.loopNoise(410, 1.3, 'bandpass');
-        this.wind.gain.gain.value = 0;
-        this.motor.gain.gain.value = 0;
+        for (const [key, hz, q, type] of [['wind', 155, .7, 'lowpass'], ['rope', 410, 1.3, 'bandpass'], ['lift', 195, 2.2, 'bandpass'], ['belt', 280, 1.5, 'bandpass'], ['steam', 1350, .7, 'highpass'], ['scrape', 740, 1.1, 'bandpass']]) this.loops.set(key, this.loopNoise(hz, q, type));
+        this.wind = this.loops.get('wind'); this.motor = this.loops.get('rope');
+        this.sampleReady = this.loadSamples();
       }
       this.unlocked = true;
-      if (!this.muted && !this.paused) {
-        await this.context.resume();
-        this.wind.gain.gain.setTargetAtTime(.016, this.context.currentTime, .7);
-      }
+      await this._syncPlayback();
       return true;
     } catch { return false; }
   }
@@ -70,38 +95,72 @@ export class GameAudio {
     filter.frequency.value = frequency;
     filter.Q.value = q;
     gain.gain.value = 0;
-    source.connect(filter); filter.connect(gain); gain.connect(this.master);
+    const panner = this.context.createStereoPanner?.();
+    source.connect(filter); filter.connect(gain);
+    if (panner) { gain.connect(panner); panner.connect(this.master); } else gain.connect(this.master);
     source.start();
-    return { source, filter, gain };
+    return { source, filter, gain, panner };
+  }
+
+  async loadSamples() {
+    const ctx = this.context;
+    if (!ctx || !this.sampleManifest || typeof fetch !== 'function') return 0;
+    this.sampleAbort = new AbortController();
+    const names = [...new Set(Object.values(this.sampleManifest).flat())];
+    await Promise.allSettled(names.map(async name => {
+      const response = await fetch(new URL(`./sfx/${name}.wav`, import.meta.url), { signal: this.sampleAbort.signal });
+      if (!response.ok) return;
+      const buffer = await ctx.decodeAudioData(await response.arrayBuffer());
+      if (!this.destroyed && ctx === this.context) this.sampleBuffers.set(name, buffer);
+    }));
+    return this.sampleBuffers.size;
+  }
+
+  _syncPlayback() {
+    const ctx = this.context;
+    if (!ctx || this.destroyed) return Promise.resolve();
+    const silent = this.muted || this.paused || !!globalThis.document?.hidden || !this.unlocked;
+    const now = ctx.currentTime;
+    this.master.gain.cancelScheduledValues(now);
+    this.master.gain.setValueAtTime(silent ? 0 : this.volume, now);
+    if (silent) {
+      this.stopShots();
+      for (const loop of this.loops.values()) { loop.gain.gain.cancelScheduledValues(now); loop.gain.gain.setValueAtTime(0, now); }
+      this.stepDistance = 0; this.lastPlayer = null;
+      return Promise.resolve(ctx.suspend()).catch(() => {});
+    }
+    return Promise.resolve(ctx.resume()).catch(() => {});
+  }
+
+  setEmitter(position = null) {
+    this.emitter = Number.isFinite(position?.x) ? { x: position.x, y: Number.isFinite(position.y) ? position.y : this.listener.y } : null;
+  }
+
+  spatial(position = this.emitter) {
+    if (!position) return { gain: 1, pan: 0 };
+    const dx = position.x - this.listener.x, dy = (position.y - this.listener.y) * .55;
+    const distance = Math.hypot(dx, dy);
+    return { gain: distance > 1800 ? 0 : 1 / (1 + Math.pow(Math.max(0, distance - 100) / 420, 2)), pan: clamp(dx / Math.max(240, this.listener.width * .55), -.9, .9) };
   }
 
   setMuted(muted) {
     this.muted = !!muted;
-    if (!this.context) return;
-    const now = this.context.currentTime;
-    this.master.gain.cancelScheduledValues(now);
-    this.master.gain.setTargetAtTime(this.muted ? 0 : this.volume, now, .025);
-    if (this.muted) this.stopShots();
-    else if (this.unlocked && !this.paused && !globalThis.document?.hidden) this.context.resume().catch(() => {});
+    this._syncPlayback();
   }
 
   setPaused(paused) {
     this.paused = !!paused;
-    if (!this.context) return;
-    const now = this.context.currentTime;
-    this.wind.gain.gain.setTargetAtTime(this.paused ? 0 : .016, now, .15);
-    this.motor.gain.gain.setTargetAtTime(0, now, .03);
-    if (this.paused) this.stopShots();
+    this._syncPlayback();
   }
 
   setVolume(volume) {
     this.volume = clamp(volume);
-    if (this.master) this.master.gain.gain.setTargetAtTime(this.muted ? 0 : this.volume, this.context.currentTime, .025);
+    if (this.master && this.context && !this.destroyed) this.master.gain.setTargetAtTime(this.muted || this.paused || globalThis.document?.hidden ? 0 : this.volume, this.context.currentTime, .025);
   }
 
   canPlay(name, spacing = .035) {
     const ctx = this.context;
-    if (!ctx || !this.unlocked || this.muted || this.paused || this.destroyed || ctx.state !== 'running') return false;
+    if (!ctx || !this.unlocked || this.muted || this.paused || this.destroyed || globalThis.document?.hidden || ctx.state !== 'running') return false;
     const now = ctx.currentTime;
     if (now - (this.cooldowns.get(name) ?? -Infinity) < spacing) return false;
     this.cooldowns.set(name, now);
@@ -115,15 +174,19 @@ export class GameAudio {
       this.sources.delete(oldest);
     }
     this.sources.add(source);
+    this.voiceNodes.set(source, nodes);
     source.onended = () => {
       this.sources.delete(source);
+      this.voiceNodes.delete(source);
       for (const node of [source, ...nodes]) { try { node.disconnect(); } catch {} }
     };
   }
 
   tone({ hz = 220, end = hz, duration = .12, gain = .08, type = 'triangle', delay = 0, pan = 0 } = {}) {
     const ctx = this.context;
-    if (!ctx || this.sources.size >= 24) return;
+    if (!ctx || this.sources.size >= 24 || this.muted || this.paused || this.destroyed) return;
+    const space = this.spatial(); gain *= space.gain; pan += space.pan;
+    if (gain < .0002) return;
     const start = ctx.currentTime + Math.max(0, delay);
     const osc = ctx.createOscillator();
     const envelope = ctx.createGain();
@@ -146,7 +209,9 @@ export class GameAudio {
 
   impact({ frequency = 380, duration = .09, gain = .1, q = 1.2, delay = 0, type = 'bandpass' } = {}) {
     const ctx = this.context;
-    if (!ctx || !this.noise || this.sources.size >= 24) return;
+    if (!ctx || !this.noise || this.sources.size >= 24 || this.muted || this.paused || this.destroyed) return;
+    const space = this.spatial(); gain *= space.gain;
+    if (gain < .0002) return;
     const start = ctx.currentTime + Math.max(0, delay);
     const source = ctx.createBufferSource();
     const filter = ctx.createBiquadFilter();
@@ -158,9 +223,30 @@ export class GameAudio {
     envelope.gain.setValueAtTime(0, start);
     envelope.gain.linearRampToValueAtTime(gain, start + .003);
     envelope.gain.exponentialRampToValueAtTime(.0001, start + duration);
-    source.connect(filter); filter.connect(envelope); envelope.connect(this.master);
-    this.track(source, [filter, envelope]);
+    source.connect(filter); filter.connect(envelope);
+    const nodes = [filter, envelope], panner = ctx.createStereoPanner?.();
+    if (panner) { panner.pan.value = space.pan; envelope.connect(panner); panner.connect(this.master); nodes.push(panner); }
+    else envelope.connect(this.master);
+    this.track(source, nodes);
     source.start(start, .04); source.stop(start + duration + .025);
+  }
+
+  sample(kind, { gain = .22, rate = 1, delay = 0 } = {}) {
+    const ctx = this.context, list = this.sampleManifest?.[kind];
+    if (!ctx || !list?.length || this.sources.size >= 24 || this.muted || this.paused || this.destroyed) return false;
+    const index = this.sampleCursor.get(kind) || 0, buffer = this.sampleBuffers.get(list[index % list.length]);
+    this.sampleCursor.set(kind, index + 1);
+    if (!buffer) return false;
+    const space = this.spatial(); gain *= space.gain;
+    if (gain < .0002) return false;
+    const source = ctx.createBufferSource(), envelope = ctx.createGain(), panner = ctx.createStereoPanner?.();
+    source.buffer = buffer; source.playbackRate.value = clamp(rate, .55, 1.6);
+    envelope.gain.value = clamp(gain, 0, .65); source.connect(envelope);
+    const nodes = [envelope];
+    if (panner) { panner.pan.value = space.pan; envelope.connect(panner); panner.connect(this.master); nodes.push(panner); }
+    else envelope.connect(this.master);
+    this.track(source, nodes); source.start(ctx.currentTime + Math.max(0, delay));
+    return true;
   }
 
   jump() {
@@ -173,12 +259,14 @@ export class GameAudio {
     if (!this.canPlay('landing', .11)) return;
     const raw = typeof strength === 'object' ? strength.strength ?? strength.speed ?? 1 : strength;
     const force = clamp(raw > 2 ? raw / 12 : raw, .15, 1.6);
+    this.sample(/wood/.test(this.groundKind) ? 'timber' : 'heavy', { gain: .16 + force * .15, rate: .88 + force * .08 });
     this.impact({ frequency: 190 + force * 75, duration: .065 + force * .035, gain: .065 + force * .06, q: .85, type: 'lowpass' });
     this.tone({ hz: 75 + force * 13, end: 42, duration: .095, gain: .035 * force, type: 'sine' });
   }
 
   grapple() {
     if (!this.canPlay('grapple', .08)) return;
+    this.sample('latch', { gain: .25, rate: 1.2 });
     this.impact({ frequency: 1700, duration: .045, gain: .07, q: .9 });
     this.tone({ hz: 460, end: 322, duration: .13, gain: .075, type: 'triangle' });
     this.tone({ hz: 862, end: 805, duration: .08, gain: .023, type: 'sine' });
@@ -186,12 +274,14 @@ export class GameAudio {
 
   release() {
     if (!this.canPlay('release', .08)) return;
+    this.sample('metalStep', { gain: .08, rate: 1.2 });
     this.impact({ frequency: 1200, duration: .04, gain: .035, q: .7 });
     this.tone({ hz: 235, end: 155, duration: .07, gain: .025 });
   }
 
   collect(index = 0) {
     if (!this.canPlay('collect', .075)) return;
+    this.sample('glass', { gain: .13, rate: 1.08 });
     const semitone = [0, 3, 7][Math.abs(Number(index) || 0) % 3];
     const base = 440 * Math.pow(2, semitone / 12);
     this.tone({ hz: base, end: base * .998, duration: .32, gain: .085, type: 'sine' });
@@ -213,6 +303,7 @@ export class GameAudio {
 
   gate(open = true) {
     if (!this.canPlay('gate', .35)) return;
+    this.sample('plateHeavy', { gain: .19, rate: open ? .78 : .9, delay: .2 });
     this.impact({ frequency: 270, duration: .36, gain: .075, q: 1.1 });
     this.tone({ hz: open ? 92 : 132, end: open ? 132 : 72, duration: .31, gain: .05, type: 'sawtooth' });
     this.impact({ frequency: 520, duration: .09, gain: .09, q: 1.7, delay: .29 });
@@ -220,6 +311,7 @@ export class GameAudio {
 
   lever(active = true) {
     if (!this.canPlay('lever', .12)) return;
+    this.sample('latch', { gain: .18, rate: active ? 1.05 : .84 });
     this.impact({ frequency: 1100, duration: .055, gain: .085, q: 2.1 });
     this.tone({ hz: active ? 290 : 360, end: active ? 360 : 235, duration: .12, gain: .035 });
     this.impact({ frequency: 235, duration: .09, gain: .06, delay: .065 });
@@ -241,6 +333,7 @@ export class GameAudio {
 
   crack(broken = false) {
     if (!this.canPlay(broken ? 'break' : 'crack', .1)) return;
+    this.sample(broken ? 'plateHeavy' : 'metalStep', { gain: broken ? .23 : .12, rate: broken ? .8 : 1.12 });
     this.impact({ frequency: broken ? 420 : 950, duration: broken ? .22 : .07, gain: broken ? .12 : .06, q: .6 });
     if (broken) this.tone({ hz: 125, end: 53, duration: .19, gain: .04 });
   }
@@ -266,6 +359,7 @@ export class GameAudio {
 
   parry() {
     if (!this.canPlay('parry', .075)) return;
+    this.sample('plate', { gain: .28, rate: 1.16 });
     this.impact({ frequency: 1850, duration: .075, gain: .105, q: 2.8 });
     this.tone({ hz: 1260, end: 1218, duration: .26, gain: .055, type: 'sine' });
     this.tone({ hz: 1890, end: 1810, duration: .15, gain: .025, type: 'sine', delay: .012 });
@@ -274,6 +368,7 @@ export class GameAudio {
 
   metalHit() {
     if (!this.canPlay('metal-hit', .065)) return;
+    this.sample('metal', { gain: .27, rate: .92 + (this.stepCount % 3) * .045 });
     this.impact({ frequency: 890, duration: .10, gain: .095, q: 2.5 });
     this.tone({ hz: 438, end: 413, duration: .16, gain: .039, type: 'sine' });
     this.tone({ hz: 697, end: 675, duration: .105, gain: .025, type: 'sine' });
@@ -287,12 +382,14 @@ export class GameAudio {
 
   shot() {
     if (!this.canPlay('shot', .07)) return;
+    this.sample('latch', { gain: .16, rate: 1.15 });
     this.impact({ frequency: 1100, duration: .065, gain: .07, q: 1.7 });
     this.tone({ hz: 138, end: 55, duration: .07, gain: .04 });
   }
 
   enemyBreak(miniboss = false) {
     if (!this.canPlay('enemy-break', .14)) return;
+    this.sample(miniboss ? 'plateHeavy' : 'heavy', { gain: miniboss ? .36 : .25, rate: miniboss ? .7 : .92 });
     this.impact({ frequency: 240, duration: miniboss ? .38 : .20, gain: miniboss ? .14 : .08, type: 'lowpass' });
     this.tone({ hz: miniboss ? 98 : 144, end: 37, duration: .27, gain: .045 });
     for (let i = 0; i < (miniboss ? 4 : 2); i++) {
@@ -302,6 +399,8 @@ export class GameAudio {
 
   hatch() {
     if (!this.canPlay('hatch', 2)) return;
+    this.sample('plateHeavy', { gain: .33, rate: .66, delay: .16 });
+    this.sample('heavy', { gain: .25, rate: .76, delay: .82 });
     this.impact({ frequency: 260, duration: 1.9, gain: .075, q: 1.4 });
     this.tone({ hz: 68, end: 138, duration: 1.8, gain: .045, type: 'sawtooth' });
     for (let i = 0; i < 3; i++) {
@@ -312,6 +411,7 @@ export class GameAudio {
 
   bossImpact() {
     if (!this.canPlay('boss-impact', .12)) return;
+    this.sample('plateHeavy', { gain: .38, rate: .72 });
     this.impact({ frequency: 160, duration: .29, gain: .18, q: .8, type: 'lowpass' });
     this.tone({ hz: 74, end: 37, duration: .24, gain: .12, type: 'sine' });
     this.impact({ frequency: 1400, duration: .09, gain: .055, q: 1.6, delay: .025 });
@@ -326,6 +426,7 @@ export class GameAudio {
 
   bossHit() {
     if (!this.canPlay('boss-hit', .25)) return;
+    this.sample('metal', { gain: .32, rate: .85 });
     this.impact({ frequency: 620, duration: .25, gain: .12, q: 1.5 });
     [196, 294, 392].forEach((hz, i) => this.tone({ hz, end: hz * .96, duration: .43, gain: .045, delay: i * .035 }));
   }
@@ -345,33 +446,123 @@ export class GameAudio {
     });
   }
 
-  update(state = {}) {
-    if (!this.context || !this.motor || this.muted || this.paused || this.destroyed) return;
-    const rope = state.rope;
-    const tension = clamp(state.tension ?? rope?.tension ?? 0);
-    const moving = state.reeling || state.reel || 0;
-    const gain = rope && moving ? .02 + tension * .025 : rope && tension > .2 ? .008 + tension * .008 : 0;
-    const now = this.context.currentTime;
-    this.motor.gain.gain.setTargetAtTime(gain, now, .065);
-    this.motor.filter.frequency.setTargetAtTime(260 + tension * 310 + Math.abs(moving) * 90, now, .08);
+  guardianIntro(kind = 'warden') {
+    if (!this.canPlay('guardian-intro', 1.8)) return;
+    const flying = /observer|observatory/.test(String(kind));
+    this.sample(flying ? 'bell' : 'plateHeavy', { gain: .25, rate: flying ? .87 : .69 });
+    this.tone({ hz: flying ? 246 : 65, end: flying ? 196 : 98, duration: 1.1, gain: .045, type: flying ? 'sine' : 'triangle' });
+    this.impact({ frequency: flying ? 1450 : 250, duration: .65, gain: .045, q: 2 });
+  }
+
+  roomTransition(entering = true) {
+    if (!this.canPlay('room-transition', .65)) return;
+    this.sample('latch', { gain: .22, rate: entering ? .86 : 1.08 });
+    this.impact({ frequency: 620, duration: .65, gain: .065, q: .45 });
+    this.sample('plate', { gain: .12, rate: .7, delay: .26 });
+    this.tone({ hz: entering ? 135 : 85, end: entering ? 85 : 135, duration: .4, gain: .026 });
+    this.lastPlayer = null; this.stepDistance = 0;
+  }
+
+  reward(kind = 'repair') {
+    if (!this.canPlay('reward', .25)) return;
+    this.sample(kind === 'capacitor' ? 'bell' : 'glass', { gain: .2, rate: kind === 'capacitor' ? 1.25 : 1.02 });
+    this.tone({ hz: kind === 'capacitor' ? 392 : 330, end: kind === 'capacitor' ? 588 : 495, duration: .24, gain: .04 });
+    this.sample('latch', { gain: .09, rate: 1.3, delay: .1 });
+  }
+
+  repair() {
+    if (!this.canPlay('repair', .6)) return;
+    this.sample('latch', { gain: .14, rate: 1.25 });
+    this.impact({ frequency: 1650, duration: .48, gain: .04, q: .7 });
+    this.tone({ hz: 294, end: 440, duration: .42, gain: .042, type: 'sine' });
+  }
+
+  shieldBreak() {
+    if (!this.canPlay('shield-break', .25)) return;
+    this.sample('glass', { gain: .29, rate: .78 });
+    this.sample('plate', { gain: .18, rate: 1.3 });
+    this.tone({ hz: 660, end: 98, duration: .3, gain: .055 });
+  }
+
+  footstep(kind = this.groundKind, speed = 160) {
+    if (!this.canPlay('footstep', .105)) return;
+    const material = /wood/.test(kind) ? 'wood' : 'stone';
+    const metal = /metal|crate|beam|lift|conveyor|fragile|door|plate|bossArena|bossMechanism/.test(kind);
+    const pace = clamp(speed / 280, .2, 1), rate = .93 + (this.stepCount++ % 3) * .05;
+    const recorded = this.sample(material, { gain: .12 + pace * .11, rate });
+    if (metal) this.sample('metalStep', { gain: .045 + pace * .025, rate: rate * .91 });
+    if (!recorded) this.impact({ frequency: metal ? 720 : material === 'wood' ? 300 : 420, duration: .045, gain: .035 + pace * .025, q: metal ? 2.3 : .65 });
+  }
+
+  _bed(name, gain, frequency, position = null) {
+    const loop = this.loops.get(name);
+    if (!loop) return;
+    const now = this.context.currentTime, space = this.spatial(position);
+    loop.gain.gain.setTargetAtTime(Math.max(0, gain) * space.gain, now, name === 'wind' ? .5 : .09);
+    if (frequency) loop.filter.frequency.setTargetAtTime(Math.max(40, frequency), now, .12);
+    loop.panner?.pan.setTargetAtTime(space.pan, now, .1);
+  }
+
+  update(state = {}, dt = 1 / 60, options = {}) {
+    this.setEmitter(null);
+    const player = state.player;
+    if (Number.isFinite(options.listenerX ?? player?.x)) this.listener.x = options.listenerX ?? player.x;
+    if (Number.isFinite(options.listenerY ?? player?.y)) this.listener.y = options.listenerY ?? player.y;
+    if (Number.isFinite(options.width)) this.listener.width = Math.max(320, options.width);
+    if (typeof options.paused === 'boolean' && options.paused !== this.paused) this.setPaused(options.paused);
+    if (!this.context || !this.unlocked || this.muted || this.paused || this.destroyed || globalThis.document?.hidden || this.context.state !== 'running') return;
+    const tension = clamp(state.tension ?? state.rope?.tension ?? 0), reel = options.reel ?? state.reeling ?? state.reel ?? 0;
+    this._bed('rope', state.rope ? (reel ? .019 + tension * .027 : tension > .2 ? .006 + tension * .01 : 0) : 0, 260 + tension * 310 + Math.abs(reel) * 90);
+    this._bed('wind', state.dead ? .002 : state.sideRoom ? .004 : .007, state.sideRoom ? 120 : 155);
+    const nearest = (items, volume) => items.map(item => ({ item, gain: volume(item) })).filter(row => row.gain > 0).sort((a, b) => b.gain * this.spatial(b.item).gain - a.gain * this.spatial(a.item).gain)[0];
+    const lift = nearest([...(state.lifts || []), ...(state.boss?.arena?.lifts || [])], item => item.active ? clamp(Math.hypot(item.velocity?.x || 0, item.velocity?.y || 0) / 110, 0, 1) * .028 : 0);
+    const belt = nearest(state.conveyors || [], item => item.active === false ? 0 : clamp(Math.abs(item.speed || 0) / 180) * .019);
+    const jet = nearest([...(state.steamJets || []), ...(state.boss?.steamJets || [])], item => item.active ? .035 * clamp(item.pressure || 1) : item.warmup ? .009 : 0);
+    const crate = nearest((state.bodies || []).filter(body => body.kind === 'crate' && !body.isStatic), body => Math.abs(body.vy || 0) < 45 && Math.abs(body.vx || 0) > 10 ? clamp(Math.abs(body.vx) / 190) * .032 : 0);
+    this._bed('lift', lift?.gain || 0, 180 + Math.hypot(lift?.item.velocity?.x || 0, lift?.item.velocity?.y || 0), lift?.item);
+    this._bed('belt', belt?.gain || 0, 220 + Math.abs(belt?.item.speed || 0) * .7, belt?.item);
+    this._bed('steam', jet?.gain || 0, 1100 + (jet?.item.pressure || 0) * 800, jet?.item);
+    this._bed('scrape', crate?.gain || 0, 500 + Math.abs(crate?.item.vx || 0) * 1.8, crate?.item);
+    if (!player) return;
+    this.groundKind = String(player.groundKind || 'stone');
+    const elapsed = clamp(dt, 0, .1);
+    const reset = this.lastStateTime !== null && Number.isFinite(state.time) && state.time < this.lastStateTime;
+    const distance = this.lastPlayer ? Math.abs(player.x - this.lastPlayer.x) : 0;
+    if (reset || distance > 100 || !player.grounded || state.dead) this.stepDistance = 0;
+    else if (elapsed > 0 && this.lastPlayer?.grounded && Math.abs(player.vx || 0) > 32) {
+      this.stepDistance += Math.min(distance, 40);
+      // Two foot contacts per four-frame, 116px repairer run cycle.
+      if (this.stepDistance >= 58) { this.stepDistance %= 58; this.footstep(this.groundKind, Math.abs(player.vx)); }
+    }
+    this.lastPlayer = { x: player.x, grounded: player.grounded };
+    this.lastStateTime = state.time;
   }
 
   stopShots() {
-    for (const source of this.sources) { try { source.stop(); } catch {} }
+    for (const source of this.sources) {
+      try { source.stop(); } catch {}
+      for (const node of [source, ...(this.voiceNodes.get(source) || [])]) { try { node.disconnect(); } catch {} }
+      source.onended = null;
+    }
     this.sources.clear();
+    this.voiceNodes.clear();
   }
 
   destroy() {
     this.destroyed = true;
+    this.sampleAbort?.abort();
     this.stopShots();
-    for (const loop of [this.wind, this.motor]) {
+    for (const loop of this.loops.values()) {
       try { loop?.source.stop(); } catch {}
-      for (const node of [loop?.source, loop?.filter, loop?.gain]) { try { node?.disconnect(); } catch {} }
+      for (const node of [loop?.source, loop?.filter, loop?.gain, loop?.panner]) { try { node?.disconnect(); } catch {} }
     }
+    this.loops.clear(); this.sampleBuffers.clear();
     if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', this._visibility);
     try { this.master?.disconnect(); } catch {}
+    try { this.limiter?.disconnect(); } catch {}
     this.context?.close().catch(() => {});
     this.context = null;
+    this.master = null; this.limiter = null; this.wind = null; this.motor = null;
   }
 }
 

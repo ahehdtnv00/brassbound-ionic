@@ -8,6 +8,8 @@ export class CombatSystem {
     this.world = world; this.M = world.M;
     this.maxHp = clamp(Math.round(finite(world.level.playerMaxHp, 5)), 1, 12);
     this.hp = this.maxHp; this.invulnerableUntil = 0;
+    this.inventory = { repairKits: 0, capacitors: 0 };
+    this.restoreResources(world.entryRunState);
     this.targets = new Map(); this.projectiles = [];
     this.attack = null; this.attackSerial = 0; this.projectileSerial = 0;
     this.attackCooldown = 0; this.dashCooldown = 0; this.dashRemaining = 0;
@@ -15,6 +17,7 @@ export class CombatSystem {
     this.attackQueued = false; this.dashQueued = false;
     this.attackHeld = false; this.dashHeld = false;
     this.lastAttackPressed = false; this.lastDashPressed = false;
+    this.lastRepairPressed = false;
   }
 
   addTarget(target) {
@@ -23,6 +26,9 @@ export class CombatSystem {
   }
   removeTarget(id) { this.targets.delete(id); }
   queueInput(input) {
+    if (input.repairPressed && !this.lastRepairPressed) this.useRepairKit();
+    this.lastRepairPressed = !!input.repairPressed;
+    if (this.world.inputLocked) return;
     if (input.attackPressed && !this.lastAttackPressed) this.attackQueued = true;
     if (input.dashPressed && !this.lastDashPressed) this.dashQueued = true;
     if (input.attack && !this.attackHeld) this.attackQueued = true;
@@ -78,14 +84,16 @@ export class CombatSystem {
   }
 
   damagePlayer({ damage = 1, x, y, source = 'enemy', knockback } = {}) {
-    if (this.world.dead || this.world.won || this.world.time < this.invulnerableUntil || this.world.boss?.stage === 'hatching') return false;
-    this.hp = Math.max(0, this.hp - Math.max(0, damage));
+    if (this.world.dead || this.world.won || this.world.inputLocked || this.world.time < this.invulnerableUntil || this.world.boss?.stage === 'hatching') return false;
+    const shielded = this.inventory.capacitors > 0 && damage > 0;
+    if (shielded) this.inventory.capacitors--;
+    else this.hp = Math.max(0, this.hp - Math.max(0, damage));
     this.invulnerableUntil = this.world.time + .9;
     const player = this.world.player, direction = player.position.x < finite(x, player.position.x - this.world.facing) ? -1 : 1;
     this.world.releaseGrapple();
     this.M.Body.setVelocity(player, { x: finite(knockback?.x, direction * 7.8), y: finite(knockback?.y, -5.4) });
     this.world.grounded = false; this.world.ignoreGroundUntil = this.world.time + .13;
-    this.world._emit('playerHit', { x: player.position.x, y: player.position.y, damage, hp: this.hp, maxHp: this.maxHp, source, invulnerableFor: .9 });
+    this.world._emit(shielded ? 'shieldBreak' : 'playerHit', { x: player.position.x, y: player.position.y, damage: shielded ? 0 : damage, hp: this.hp, maxHp: this.maxHp, source, invulnerableFor: .9 });
     if (this.hp <= 0) {
       this.world.dead = true;
       this.world._emit('death', { x: player.position.x, y: player.position.y, source });
@@ -96,6 +104,20 @@ export class CombatSystem {
   heal(amount = this.maxHp, source = 'checkpoint') {
     const before = this.hp; this.hp = Math.min(this.maxHp, this.hp + Math.max(0, amount));
     if (this.hp > before) this.world._emit('heal', { x: this.world.player.position.x, y: this.world.player.position.y, amount: this.hp - before, hp: this.hp, maxHp: this.maxHp, source });
+  }
+  restoreResources(value = {}) {
+    if (!value) return;
+    this.maxHp = clamp(Math.round(finite(value.maxHp, this.maxHp)), 1, 12);
+    this.hp = clamp(Math.round(finite(value.hp, this.maxHp)), 0, this.maxHp);
+    this.inventory.repairKits = clamp(Math.floor(finite(value.repairKits)), 0, 99);
+    this.inventory.capacitors = clamp(Math.floor(finite(value.capacitors)), 0, 99);
+  }
+  useRepairKit() {
+    if (this.world.dead || this.world.won || this.world.inputLocked || this.hp >= this.maxHp || this.inventory.repairKits < 1) return false;
+    this.inventory.repairKits--;
+    this.heal(2, 'repair-kit');
+    this.world._emit('repair', { x: this.world.player.position.x, y: this.world.player.position.y, hp: this.hp, maxHp: this.maxHp });
+    return true;
   }
   grantInvulnerability(seconds) { this.invulnerableUntil = Math.max(this.invulnerableUntil, this.world.time + seconds); }
 
@@ -162,7 +184,7 @@ export class CombatSystem {
   getState() {
     const attack = this.attack;
     return {
-      hp: this.hp, maxHp: this.maxHp, invulnerableFor: Math.max(0, this.invulnerableUntil - this.world.time), attackCooldown: this.attackCooldown,
+      hp: this.hp, maxHp: this.maxHp, inventory: { ...this.inventory }, invulnerableFor: Math.max(0, this.invulnerableUntil - this.world.time), attackCooldown: this.attackCooldown,
       attack: attack ? { id: attack.id, x: attack.x, y: attack.y, facing: attack.facing, range: attack.range, height: attack.height, active: attack.active, parry: attack.parry, progress: clamp(attack.age / attack.duration) } : null,
       dash: { active: this.dashRemaining > 0, progress: this.dashRemaining > 0 ? 1 - this.dashRemaining / .18 : 0, cooldown: this.dashCooldown, ready: this.dashCooldown <= 0 && (this.world.grounded || !this.airDashUsed), direction: this.dashDirection },
       projectiles: this.projectiles.map(({ body, ...shot }) => ({ ...shot, x: body.position.x, y: body.position.y, vx: body.velocity.x * 60, vy: body.velocity.y * 60, angle: shot.age * (shot.team === 'player' ? -14 : 10), remaining: Math.max(0, shot.ttl - shot.age) })),

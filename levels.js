@@ -441,7 +441,7 @@ for (const level of LEVELS) {
 // empty corridor. Ground height is explicit so the telegraph and contact body
 // agree even on the upper workshop floors.
 const defender = (id, kind, x, floorY = 620, extra = {}) => {
-  const h = { walker: 42, drone: 38, turret: 58, warden: 72, observer: 66 }[kind];
+  const h = { walker: 42, drone: 38, turret: 58, warden: 84, observer: 76 }[kind];
   return { id, kind, x, y: floorY - (kind === 'drone' || kind === 'observer' ? 125 : h / 2), floorY, ...extra };
 };
 const room = id => LEVELS.find(level => level.id === id);
@@ -489,6 +489,7 @@ room('pendulums').puzzleClues = [plaque('g3-dive-clue', 260, 400, '조준선에�
 Object.assign(room('freight'), {
   parTime: 275,
   description: '운송감독관은 모든 화물의 이동을 봉쇄했습니다. 돌진의 빈틈이나 화물의 무게를 이용해 승강기 동력을 되찾으세요.',
+  hint: '방향 레버로 화물을 보내고 감독관을 해제하세요. 동력이 돌아온 승강기는 올라타면 자동으로 출발합니다.',
   enemies: [
     defender('fr-entry-walker', 'walker', 275, 620, { left: 230, right: 360, activationX: 180 }),
     defender('fr-warden', 'warden', 2110, 620, { groupId: 'fr-control-network', left: 1920, right: 2225, activationX: 1870, label: '운송감독관' }),
@@ -497,8 +498,14 @@ Object.assign(room('freight'), {
 });
 room('freight').props.push({ id: 'fr-ram-cargo', kind: 'crate', x: 1980, y: 586, w: 64, h: 68, mass: 6, magnetic: true, label: '6' });
 room('freight').lifts[0].combatGroupId = 'fr-control-network';
+delete room('freight').lifts[0].leverId;
+room('freight').lifts[0].waitForPassenger = true;
+room('freight').lifts[0].endpointPause = .9;
+room('freight').levers = room('freight').levers.filter(item => item.id !== 'fr-lift-lever');
 Object.assign(room('freight').doors.find(door => door.id === 'fr-upper-gate'), { enemyGroupId: 'fr-control-network', conditionMode: 'all' });
-room('freight').sections[1].hint = '감독관의 돌진을 피한 뒤 열린 등판을 타격하세요. 화물 충돌이나 반사탄도 통합니다. 해제하면 승강기 동력이 돌아옵니다.';
+room('freight').sections[1].hint = '화물로 돌진을 막거나 탄을 되돌리면 장갑이 열립니다. 낮은 충격파는 점프로 넘으세요. 해제 뒤 승강기에 타면 출발합니다.';
+room('freight').tutorials.find(item => item.kind === 'lift').text = '감독관 해제 → 자동 승강기';
+room('freight').powerLinks = [{ id: 'fr-motor-circuit', fromEnemyId: 'fr-warden', toDeviceId: 'fr-cargo-lift', groupId: 'fr-control-network', emblem: 'freight' }];
 room('freight').puzzleClues.push({ ...plaque('fr-control-clue', 1870, 405, '감독관 해제 → 승강기 동력'), groupId: 'fr-control-network', glyph: 'power' }, plaque('fr-ram-clue', 2010, 455, '무거운 화물도 무기입니다.'), plaque('fr-order-clue', 2710, 210, '화물 정지 명령 — 통제핵 직결', 'story'));
 
 Object.assign(room('foundry'), {
@@ -531,7 +538,7 @@ Object.assign(room('observatory'), {
   ],
 });
 Object.assign(room('observatory').doors.find(door => door.id === 'ob-cargo-gate'), { enemyGroupId: 'ob-control-network', conditionMode: 'all' });
-room('observatory').sections[1].hint = '실제 화물을 건너편 저울에 남기고 관측관을 해제하세요. 조준탄을 되돌리거나 급강하 뒤 열린 핵을 타격합니다.';
+room('observatory').sections[1].hint = '화물을 저울에 남기고 관측관을 해제하세요. 반사탄으로 두 고리를 깨거나, 급강하 뒤 열린 핵을 타격합니다.';
 room('observatory').puzzleClues.push({ ...plaque('ob-observer-clue', 2820, 395, '화물의 무게 + 관측관 해제 → 관문'), groupId: 'ob-control-network', glyph: 'signal' }, plaque('ob-shared-core', 3320, 405, '모든 방어기계는 하나의 초침에 묶여 있다.', 'story'));
 
 Object.assign(room('heart'), {
@@ -547,19 +554,48 @@ Object.assign(room('heart'), {
 room('heart').puzzleClues.push(plaque('g4-last-command', 4160, 420, '봉인을 벗기면, 명령을 내리는 초침이 남는다.', 'story'));
 
 Object.assign(room('engine'), {
-  description: '봉인기관의 외피를 벗기고, 그 안에서 모든 방어기계에 명령을 보내는 초침을 멈추세요.',
-  hint: '낙하선과 충격파를 피한 뒤 열린 코어를 타격하거나 당기세요. 내부 초침은 돌진 후 내려온 틈을 노리고 톱니탄을 반사합니다.',
-  objective: '봉인기관을 벗기고, 그 안의 초침을 멈추세요',
+  description: '유압 봉인을 파괴하고, 물리 도체추와 반사 중계기로 통제망을 끊으세요. 상부 접지판에서 최종명령을 멈춘 뒤 중앙 차단기를 내리면 도시의 시간이 다시 흐릅니다.',
+  hint: '외피의 유압잠금 → 내부 도체추와 반사 중계기 → 상부 접지판. 마지막 중앙 차단기는 F입니다.',
+  objective: '세 겹의 통제망을 끊고, 중앙 차단기를 내리세요',
   sections: [
-    section('마지막 보호명령', 0, 400, '낙하선을 피하고 충격파를 넘으세요. 공격 뒤 내려온 코어에 반격합니다.'),
-    section('봉인기관과 초침', 400, 1400, '외피를 벗기면 초침이 움직입니다. 조준선에서 피한 뒤 낮게 내려온 틈에 타격하거나 탄을 반사하세요.'),
-    section('다시 흐르는 시간', 1400, 1800, '내부 통제핵을 멈추면 도시의 출구가 열립니다.'),
+    section('마지막 보호명령', 0, 400, '피스톤을 유압잠금에 유도하고 낙하선에서 벗어나세요. 신호가 열린 순간 반격합니다.'),
+    section('세 겹의 통제망', 400, 1400, '새로 드러난 장치를 읽으세요. 도체추는 갈고리, 중계기는 반사탄, 상부 차폐는 접지판에 반응합니다.'),
+    section('다시 흐르는 시간', 1400, 1800, '최종명령을 멈추고 중앙 차단기를 F로 내리면 출구가 열립니다.'),
   ],
   tutorials: [
-    { x: 240, y: 465, text: '낙하선 회피 · 열린 코어에 반격', kind: 'boss-warning' },
-    { x: 900, y: 190, text: '내부: 돌진을 피하고, 열린 틈에 반격', kind: 'boss-core' },
+    { x: 240, y: 465, text: '피스톤 → 유압잠금 · 낙하선 회피', kind: 'boss-warning' },
   ],
   playerMaxHp: 5,
   enemies: [],
 });
+
+// Blue maintenance pipes are optional side doors, never automatic triggers.
+// Their short interaction radius keeps the main-route lever actions distinct.
+const pipeEntrances = [
+  ['gatehouse', 'service-weight', 1720, 620],
+  ['counterweight', 'service-sequence', 2950, 420],
+  ['pendulums', 'service-belt', 3260, 620],
+  ['freight', 'service-hoist', 2580, 390],
+  ['foundry', 'service-dual-load', 1810, 470],
+  ['boiler', 'service-balance', 3450, 620],
+];
+for (const [id, roomId, x, top] of pipeEntrances) {
+  room(id).portals = [{ id: `${id}-service-pipe`, x, y: top - 55, w: 100, h: 110, radius: 65, roomId, label: '정비 배관' }];
+}
+room('gatehouse').tutorials = [
+  { x: 155, y: 485, text: 'A · D 이동', kind: 'move' },
+  { x: 255, y: 420, text: 'J · Z 타격', kind: 'combat' },
+  { x: 465, y: 475, text: 'SPACE 점프', kind: 'jump' },
+  { x: 600, y: 405, text: 'E 고리 · W 감기', kind: 'grapple' },
+  { x: 1110, y: 430, text: '탄이 닿기 직전, J', kind: 'parry' },
+  { x: 1420, y: 465, text: 'F 장치', kind: 'lever' },
+  { x: 1680, y: 420, text: '선택 정비실 · F', kind: 'portal' },
+  { x: 1940, y: 430, text: 'SHIFT · K 회피', kind: 'dash' },
+  { x: 2290, y: 470, text: '금이 간 다리 · 멈추지 않기', kind: 'fragile' },
+  { x: 3440, y: 385, text: '출구 →', kind: 'exit' },
+];
+room('gatehouse').objective = '오른쪽의 푸른 출구로 이동하세요';
+room('freight').enemies.find(enemy => enemy.kind === 'warden').visualScale = 1.2;
+room('observatory').enemies.find(enemy => enemy.kind === 'observer').visualScale = 1.25;
+room('engine').boss.crownMaxHp = 6;
 export default LEVELS;

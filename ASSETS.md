@@ -110,3 +110,9 @@
 ## 공유 표지
 
 대표 이미지는 `assets/cover.png`입니다. 공개 배포 시 `og:image`와 Twitter large-image 카드가 이 이미지의 **공개 절대 URL**을 가리켜야 합니다. 작품 소개 등록에는 게임의 플레이 URL을 작품 링크 칸에 넣습니다. 생성 원본의 작업 경로나 비공개 미리보기 주소를 공유 카드 주소로 사용하지 않습니다.
+
+## v4 소재 효과음
+
+[Kenney Impact Sounds](https://kenney.nl/assets/impact-sounds), Kenney, CC0 1.0. 공식 ZIP에 동봉된 라이선스를 `sfx/KENNEY-LICENSE.txt`에 포함했습니다. 선택한 18개 원본 OGG를 mono 22050Hz, 16-bit PCM WAV로 디코딩해 `sfx/`에서 제공합니다. 소리별 원본 경로·길이·변환 기록은 `sfx/attribution.json`에 있습니다. 직접 만든 합성 기계음과 함께 사용합니다.
+
+v4의 배관·보상 보관함·회로·파열·접지판은 기존 아틀라스와 코드 도형을 실제 상태에 맞추어 조합합니다. 새로운 외부 이미지 팩은 추가하지 않았습니다.

@@ -47,6 +47,17 @@ button:focus-visible, canvas:focus-visible {
 button, canvas { -webkit-user-select: none; user-select: none; }
 button:not(:disabled) { touch-action: manipulation; }
 [hidden] { display: none !important; }
+.repair-button, .shield-counter { display: inline-flex; align-items: center; gap: 5px; color: var(--teal); font-size: 14px; min-height: 34px; }
+.repair-button { border: 1px solid #9fc9b944; padding: 3px 7px; background: #07151ec4; pointer-events: auto; }
+.repair-button b, .shield-counter b { font-weight: 500; }
+.repair-button:disabled { opacity: .55; }
+.repair-button kbd { font-size: 11px; }
+.shield-counter > span { font-size: 22px; }
+#sfx-volume { width: 100%; margin: 18px 0 0; accent-color: #a8d5c8; cursor: pointer; }
+body[data-mode='passage'] .screen-art { visibility: hidden; }
+body[data-mode='passage'] .game-frame::after { content: ''; position: absolute; inset: 0; z-index: 20; background: #061019; animation: pipe-entry .3s ease-in both; pointer-events: none; }
+body[data-side-room='true'] .journey-track { display: none; }
+@keyframes pipe-entry { from { opacity: 0; } to { opacity: 1; } }
 strong { font-weight: 500; }
 ::selection { color: var(--navy); background: var(--brass-light); }
 #game-shell { position: relative; isolation: isolate; width: 100%; min-height: 100svh; }
@@ -387,6 +398,9 @@ noscript { position: fixed; bottom: 30px; left: 20px; right: 20px; color: var(--
 }
 
 @media (max-width: 700px) {
+  .repair-button { min-height: 34px; padding: 3px 5px; gap: 3px; }
+  .repair-button kbd { display: none; }
+  .shield-counter { gap: 2px; }
   .screen-art { background-position: 47% center; }
   .screen-art::after { background: #05101b45; }
   .title-screen { padding: 95px 26px 86px; justify-content: center; }

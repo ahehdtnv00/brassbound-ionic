@@ -38,6 +38,9 @@ export class GameRenderer {
     this.combatSeenAt = -1;
     this.enemyMemory = new Map();
     this.victoryTime = 0;
+    this.playerMotion = { land: 0, recoil: 0, lean: 0 };
+    this.learned = new Set();
+    this.snapAfterIntro = false;
     this.resize();
   }
 
@@ -70,6 +73,9 @@ export class GameRenderer {
     this.enemyMemory.clear();
     this.combatSeenAt = -1;
     this.victoryTime = 0;
+    this.playerMotion = { land: 0, recoil: 0, lean: 0 };
+    this.learned.clear();
+    this.snapAfterIntro = false;
     const spawn = level?.spawn || { x: 130, y: 564 };
     this.camera.x = spawn.x - this.width * .34;
     this.camera.y = level?.boss ? 0 : spawn.y - 540;
@@ -145,29 +151,34 @@ export class GameRenderer {
     for (const jet of steamJets) this._steamSupply(jet);
     for (const joint of state.joints || []) this._chain(joint.a, joint.b, false);
     for (const anchor of state.anchors || []) {
-      if (anchor.kind === 'bossCore') continue;
+      if (anchor.kind === 'bossCore' || anchor.kind === 'bossMechanism') continue;
       this._chain({ x: anchor.x + 8, y: Math.max(0, this.camera.y - 12) }, { x: anchor.x + 8, y: anchor.y - 30 }, true);
     }
     for (const body of state.bodies || []) {
       if (body.isStatic && body.kind !== 'door' && body.kind !== 'plate' && !body.id.startsWith('wall-')) this._body(body);
     }
+    this._bossArena(state.boss);
     for (const conveyor of state.conveyors || []) this._conveyor(conveyor);
     for (const lift of state.lifts || []) this._lift(lift);
     for (const fragile of state.fragiles || []) this._fragile(fragile);
     this._plateWiring(state);
     this._conveyorWiring(state);
+    this._powerWiring(state);
     for (const door of state.doors || []) this._door(door);
     this._exit(state);
     for (const checkpoint of this.level.checkpoints || []) this._checkpoint(checkpoint, state);
     for (const plate of state.plates || []) this._plate(plate);
     for (const body of state.bodies || []) if (!body.isStatic) this._body(body);
     this._bossPistons(state.boss);
+    this._bossMechanisms(state.boss);
     for (const enemy of state.enemies || []) this._enemy(enemy);
+    for (const portal of state.portals || []) this._portal(portal, playing);
+    for (const reward of state.rewardPickups || []) this._reward(reward);
     this._puzzleClues(state);
     for (const lever of state.levers || []) if (lever.kind !== 'bossValve') this._lever(lever, state.player, playing, state);
     this._bossNodes(state.boss);
     for (const jet of steamJets) this._steamJet(jet, animationStep);
-    for (const anchor of state.anchors || []) if (anchor.kind !== 'bossCore') this._anchor(anchor, state);
+    for (const anchor of state.anchors || []) if (anchor.kind !== 'bossCore' && anchor.kind !== 'bossMechanism') this._anchor(anchor, state);
     for (const core of state.collectibles || []) if (!core.collected) this._core(core);
     this._rope(state.rope);
     this._dashAfterimages();
@@ -176,9 +187,11 @@ export class GameRenderer {
     this._projectiles(state.combat?.projectiles || []);
     this._enemyWarnings(state.enemies || []);
     this._bossWarnings(state.boss);
+    this._guidedHints(state, playing);
     this._particles(animationStep);
     if (playing && options.pointer) this._aim(options.pointer, state, options.aimTarget);
     ctx.restore();
+    this._encounterName(state);
     this._atmosphere();
   }
 
@@ -191,17 +204,37 @@ export class GameRenderer {
     const maxX = Math.max(0, this.level.width - this.width);
     if (this.level.boss) {
       const boss = this.lastState?.boss || this.level.boss;
+      if (boss.stage === 'intro' && this.width < 900 && !this.reducedMotion) {
+        const p = clamp(((boss.transitionProgress || 0) - .04) / .76, 0, 1);
+        const reveal = Math.pow(Math.sin(Math.PI * p), 1.2);
+        const home = player.x - this.width * .34, focus = (boss.camera?.x || boss.x) - this.width / 2;
+        return { x: clamp(home + (focus - home) * reveal, 0, maxX), y: 0 };
+      }
       const next = (boss.nodes || []).find(node => node.next);
       const focus = boss.stage === 'heart' || boss.stage === 'hatching' || boss.core?.open || boss.staggered ? boss.core.x : next?.x ?? boss.x;
       const offset = Math.abs(focus - player.x) < this.width - 120 ? (focus - player.x) * .45 : clamp(focus - player.x, -this.width * .35, this.width * .35) * .3;
-      const composed = player.x + offset - this.width / 2;
-      return { x: clamp(clamp(composed, player.x - this.width * .82, player.x - this.width * .18), 0, maxX), y: 0 };
+      let composed = player.x + offset - this.width / 2;
+      let y = boss.arena?.mode && boss.arena.mode !== 'hall' ? player.y - 520 : 0;
+      if (boss.camera?.blend > 0) {
+        const blend = clamp(boss.camera.blend, 0, 1) * (this.reducedMotion ? .25 : .8);
+        composed += (boss.camera.x - this.width / 2 - composed) * blend;
+        y += (boss.camera.y - this.height / 2 - y) * blend;
+      }
+      return { x: clamp(clamp(composed, player.x - this.width * .82, player.x - this.width * .18), 0, maxX), y: clamp(y, 0, 180) };
     }
-    return { x: clamp(player.x - this.width * .34 + (player.vx || 0) * .1, 0, maxX), y: clamp(player.y - 540, 0, 180) };
+    let x = player.x - this.width * .34 + (player.vx || 0) * .1;
+    const reveal = (this.lastState?.enemies || []).find(enemy => enemy.intro?.active) || (this.lastState?.enemies || []).find(enemy => enemy.miniboss && enemy.active && !enemy.defeated && Math.abs(enemy.x - player.x) < 600);
+    if (reveal) {
+      const strength = this.reducedMotion ? .25 : reveal.intro?.active ? Math.sin(Math.PI * clamp(reveal.intro.progress, 0, 1)) * .9 : this.width < 850 ? .8 : .35;
+      x += ((reveal.x + player.x) * .5 - this.width / 2 - x) * strength;
+      x = clamp(x, player.x - this.width * .84, player.x - this.width * .16);
+    }
+    return { x: clamp(x, 0, maxX), y: clamp(player.y - 540, 0, 180) };
   }
 
   _follow(player, dt) {
     const target = this._cameraTarget(player);
+    if (this.snapAfterIntro) { this.camera.x = target.x; this.camera.y = target.y; this.snapAfterIntro = false; }
     const easeX = 1 - Math.exp(-5.6 * dt);
     const easeY = 1 - Math.exp(-3.8 * dt);
     this.camera.x += (target.x - this.camera.x) * easeX;
@@ -217,6 +250,9 @@ export class GameRenderer {
   _background() {
     const ctx = this.ctx;
     const theme = this.level.theme;
+    const boss = this.lastState?.boss;
+    const rooftop = boss?.arena?.mode === 'rooftop' || boss?.phase >= 3;
+    const roofBlend = rooftop ? boss.defeated ? clamp(1 - this.victoryTime / 2, 0, 1) : boss.stage === 'ascending' ? clamp(boss.transitionProgress, 0, 1) : 1 : 0;
     const openSky = this.level.id === 'heart' || theme === 'observatory';
     const image = openSky ? this.assets.roof : this.assets.interior;
     if (ready(image)) {
@@ -228,6 +264,13 @@ export class GameRenderer {
       const x = clamp((this.width - w) / 2 - parallaxX, this.width - w, 0);
       const y = clamp((this.height - h) * .4 - this.camera.y * .06, this.height - h, 0);
       ctx.drawImage(image, Math.round(x), Math.round(y), Math.ceil(w), Math.ceil(h));
+      if (roofBlend > 0 && ready(this.assets.roof) && image !== this.assets.roof) {
+        const roof = this.assets.roof, rw = roof.naturalWidth || roof.width, rh = roof.naturalHeight || roof.height;
+        const rs = Math.max(this.width / rw, this.height / rh) * 1.2, width = rw * rs, height = rh * rs;
+        const rx = clamp((this.width - width) / 2 - parallaxX, this.width - width, 0);
+        const ry = clamp((this.height - height) * .4 - this.camera.y * .06, this.height - height, 0);
+        ctx.save(); ctx.globalAlpha = roofBlend; ctx.drawImage(roof, Math.round(rx), Math.round(ry), Math.ceil(width), Math.ceil(height)); ctx.restore();
+      }
       if (this.level.boss && this.victoryTime > 0) {
         // These lights sit on windows in the painted distant city. They return
         // one circuit at a time after the shared control signal is released.
@@ -270,6 +313,11 @@ export class GameRenderer {
       // Keep the painted open arches, with a cooler hour over the distant city.
       ctx.fillStyle = 'rgba(13,36,61,.30)'; ctx.fillRect(0, 0, this.width, this.height);
     }
+    if (this.level.sideRoom) {
+      this._glow(this.width * .54, this.height * .62, this.width * .68, 'rgba(151,110,60,.11)');
+      ctx.fillStyle = 'rgba(12,28,31,.07)'; ctx.fillRect(0, 0, this.width, this.height);
+    }
+    if (roofBlend > 0) { ctx.fillStyle = `rgba(15,38,58,${roofBlend * .12})`; ctx.fillRect(0, 0, this.width, this.height); }
   }
 
   _object(index, x, y, w, h, angle = 0) {
@@ -347,6 +395,10 @@ export class GameRenderer {
   }
 
   _combatEffects(state, dt) {
+    this.playerMotion.land *= Math.exp(-15 * dt);
+    this.playerMotion.recoil *= Math.exp(-18 * dt);
+    const lean = clamp((state.player?.vx || 0) / 300, -1, 1) * .05;
+    this.playerMotion.lean += (lean - this.playerMotion.lean) * (1 - Math.exp(-12 * dt));
     if (state.boss?.defeated) this.victoryTime += dt;
     const age = list => {
       for (const item of list) item.life -= dt;
@@ -359,7 +411,7 @@ export class GameRenderer {
     } else if (dt > 0) {
       if (state.combat?.dash?.active) this.playerAfterimages.push({ ...state.player, life: .14 });
       const boss = state.boss;
-      if (boss?.stage === 'heart' && boss.attackState === 'active' && ['dive', 'orbit'].includes(boss.pattern)) {
+      if (['heart', 'crown'].includes(boss?.stage) && boss.attackState === 'active' && ['dive', 'orbit'].includes(boss.pattern)) {
         this.heartAfterimages.push({ ...boss, core: { ...boss.core }, life: .15 });
       }
       if (this.playerAfterimages.length > 5) this.playerAfterimages.shift();
@@ -372,12 +424,23 @@ export class GameRenderer {
       if (previous && enemy.hp < previous.hp) {
         this.burst(enemy.x, enemy.y, enemy.defeated ? '#9ed0ba' : '#dfbb7c', enemy.defeated ? 11 : 5, enemy.miniboss ? .8 : .45);
       }
-      this.enemyMemory.set(enemy.id, { hp: enemy.hp, defeated: enemy.defeated });
+      this.enemyMemory.set(enemy.id, { hp: enemy.hp, defeated: enemy.defeated, recoil: previous && enemy.hp < previous.hp ? 1 : (previous?.recoil || 0) * Math.exp(-18 * dt) });
     }
     for (const event of state.events || []) {
       if (event.type === 'parry') this.burst(event.x, event.y, '#e5f1d7', 9, .7);
       else if (event.type === 'armorHit') this.burst(event.x, event.y, '#b8a888', 5, .35);
+      else if (event.type === 'land') this.playerMotion.land = clamp(event.strength || .4, .15, 1);
+      else if (event.type === 'playerHit') this.playerMotion.recoil = 1;
+      if (event.type === 'jump') this.learned.add('jump');
+      if (event.type === 'grapple') this.learned.add('grapple');
+      if (event.type === 'playerAttack') this.learned.add('attack');
+      if (event.type === 'reward') {
+        const touch = !!globalThis.matchMedia?.('(pointer: coarse)')?.matches;
+        this.particles.push({ kind: 'reward-cue', x: event.x, y: event.y - 34, vx: 0, vy: -9, age: 0, life: 1.7, color: '#d3e5c8', size: 1, gravity: 0, text: event.kind === 'repair' ? touch ? '수리 +2' : 'H  +2' : '◇ +1' });
+        if (this.particles.length > 120) this.particles.shift();
+      }
     }
+    if (Math.abs(state.player.x - (this.level.spawn?.x || 130)) > 70) this.learned.add('move');
   }
 
   _enemy(enemy) {
@@ -392,9 +455,14 @@ export class GameRenderer {
       else if (['charge', 'dive', 'fire'].includes(enemy.state)) frame += 1;
       else if (kind === 'walker' && enemy.state === 'patrol' && !this.reducedMotion && Math.floor(this.clock * 8) % 2) frame += 1;
     } else if (recovering || enemy.hitFlash) frame += 1;
-    const flying = kind === 'drone' || kind === 'observer';
-    const w = enemy.w * (kind === 'observer' ? 1.09 : 1.05);
-    const h = enemy.h * (kind === 'observer' ? 1.3 : 1.04);
+    const flying = kind === 'drone' || kind === 'observer', warning = enemy.state === 'windup';
+    const progress = clamp(enemy.stateProgress || 0, 0, 1);
+    const anticipation = this.reducedMotion || enemy.defeated ? 0 : warning ? Math.sin(progress * Math.PI / 2) : 0;
+    const settle = this.reducedMotion || !recovering ? 0 : Math.sin(progress * Math.PI * 3) * Math.exp(-progress * 4);
+    const recoil = this.reducedMotion ? 0 : this.enemyMemory.get(enemy.id)?.recoil || 0;
+    const visualScale = enemy.visualScale || (kind === 'observer' ? 1.16 : enemy.miniboss ? 1.12 : 1.05);
+    const w = enemy.w * visualScale * (1 + anticipation * .055 - settle * .025);
+    const h = enemy.h * visualScale * (kind === 'observer' ? 1.18 : 1) * (1 - anticipation * .065 + settle * .035);
     const deadH = frame < 12 ? h * (base === 8 ? .9 : .52) : h * .75;
     const height = enemy.defeated ? deadH : h;
     let y = enemy.y + enemy.h / 2 - height / 2;
@@ -406,16 +474,25 @@ export class GameRenderer {
     if (!flying || enemy.defeated) {
       ctx.fillStyle = 'rgba(3,10,14,.35)'; ctx.beginPath(); ctx.ellipse(enemy.x, y + height / 2 + 1, w * .44, 3, 0, 0, TAU); ctx.fill();
     }
+    if (!enemy.defeated && kind === 'observer') this._observerRings(enemy, y, w, h);
+    if (!enemy.defeated && kind === 'warden') {
+      const open = enemy.shielded === false || recovering;
+      for (const side of [-1, 1]) {
+        const px = enemy.x + side * w * (.40 + (open ? .075 : 0));
+        this._bossSprite(5, px, y + h * .10, 18, h * .55, side * (open ? .16 : -.04), side > 0);
+      }
+      this._pressureGauge(enemy.x - enemy.facing * w * .32, y - h * .38, 22, enemy.shielded ? 1 : .15, open);
+    }
     ctx.save();
     if (enemy.defeated) ctx.globalAlpha = .75;
-    this._atlasSprite('enemies', frame, enemy.x, y, w, height, enemy.defeated ? (enemy.angle || 0) : (enemy.angle || 0) * .5, enemy.facing < 0);
+    const poseAngle = (enemy.angle || 0) * .5 + (this.reducedMotion ? 0 : enemy.facing * (anticipation * -.04 + settle * .018));
+    this._atlasSprite('enemies', frame, enemy.x - enemy.facing * (anticipation * 2.5 + recoil * 3), y, w, height, enemy.defeated ? (enemy.angle || 0) : poseAngle, enemy.facing < 0);
     ctx.restore();
     if (enemy.defeated) {
       if (enemy.miniboss) this._controlMark(enemy.x + (enemy.facing < 0 ? -1 : 1) * w * .13, y - height * .1, 9, '#a8d6bc');
       this._glow(enemy.x, y, w * .25, 'rgba(137,206,176,.08)');
       return;
     }
-    const warning = enemy.state === 'windup';
     const color = recovering ? '#bce1bd' : warning ? '#f1c08b' : '#bd6d43';
     if (enemy.miniboss) {
       this._controlMark(enemy.x, y - h * .16, 15, color);
@@ -428,6 +505,22 @@ export class GameRenderer {
     }
     if (warning) this._glow(enemy.x + (flying ? 0 : enemy.facing * w * .29), y - 2, 19, `rgba(231,155,92,${.08 + (enemy.warning?.progress || 0) * .15})`);
     if (enemy.hitFlash) this._glow(enemy.x, y, w * .55, 'rgba(246,223,161,.18)');
+  }
+
+  _observerRings(enemy, y, w, h) {
+    const ctx = this.ctx, charges = enemy.shieldCharges ?? (enemy.shielded ? 2 : 0);
+    ctx.save(); ctx.translate(enemy.x, y);
+    for (let i = 0; i < 2; i++) {
+      const charged = i < charges, angle = (i ? -1 : 1) * (.35 + (this.reducedMotion ? 0 : this.clock * .19));
+      ctx.save(); ctx.rotate(angle); ctx.strokeStyle = charged ? '#c3a66b' : '#4f625e'; ctx.lineWidth = charged ? 2 : 1;
+      ctx.beginPath(); ctx.ellipse(0, 0, w * (.67 + i * .07), h * (.47 + i * .1), 0, charged ? 0 : .5, charged ? TAU : Math.PI * 1.45); ctx.stroke();
+      for (let j = 0; j < (charged ? 4 : 2); j++) {
+        const a = j * Math.PI / 2, x = Math.cos(a) * w * (.67 + i * .07), py = Math.sin(a) * h * (.47 + i * .1);
+        ctx.fillStyle = charged ? '#e4cf95' : '#63877a'; ctx.fillRect(x - 2, py - 2, 4, 4);
+      }
+      ctx.restore();
+    }
+    ctx.restore();
   }
 
   _enemyWarnings(enemies) {
@@ -456,7 +549,8 @@ export class GameRenderer {
   _wrench(player, attack) {
     if (!attack || !this._visible(player.x, player.y, 200, 180)) return;
     const ctx = this.ctx, progress = clamp(attack.progress, 0, 1), facing = attack.facing || player.facing || 1;
-    const angle = -.82 + progress * 1.75;
+    const smooth = value => value * value * (3 - 2 * value);
+    const angle = progress < .18 ? -.4 - smooth(progress / .18) * .72 : progress < .62 ? -1.12 + smooth((progress - .18) / .44) * 2.2 : 1.08 - smooth((progress - .62) / .38) * .82;
     ctx.save(); ctx.translate(player.x + facing * 8, player.y - 5); ctx.scale(facing, 1);
     if (attack.active) {
       ctx.strokeStyle = attack.parry ? 'rgba(235,239,197,.42)' : 'rgba(209,183,125,.27)'; ctx.lineWidth = 3;
@@ -564,6 +658,109 @@ export class GameRenderer {
     }
   }
 
+  _bevelPath(x, y, w, h, cut = 12) {
+    const ctx = this.ctx, l = x - w / 2, t = y - h / 2, r = x + w / 2, b = y + h / 2;
+    ctx.beginPath(); ctx.moveTo(l + cut, t); ctx.lineTo(r - cut, t); ctx.lineTo(r, t + cut);
+    ctx.lineTo(r, b - cut); ctx.lineTo(r - cut, b); ctx.lineTo(l + cut, b);
+    ctx.lineTo(l, b - cut); ctx.lineTo(l, t + cut); ctx.closePath();
+  }
+
+  _keyCue(text, x, y, width = 28) {
+    const ctx = this.ctx;
+    ctx.save(); ctx.fillStyle = '#15242a'; ctx.fillRect(x - width / 2, y - 11, width, 22);
+    ctx.strokeStyle = '#ad976e'; ctx.lineWidth = 1; ctx.strokeRect(x - width / 2 + .5, y - 10.5, width - 1, 21);
+    ctx.fillStyle = '#e5d1a2'; ctx.font = '600 12px "Noto Sans CJK KR", "Noto Sans KR", ui-monospace, monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(text, x, y + .5); ctx.restore();
+  }
+
+  _portal(portal, playing) {
+    if (!this._visible(portal.x, portal.y, 160, 220)) return;
+    const ctx = this.ctx, x = portal.x, y = portal.y, w = portal.w || 100, h = portal.h || 110;
+    const live = portal.inRange || portal.return, color = portal.completed ? '#a6c9ad' : '#d1b27b';
+    // A bolted service pipe with a hinged hatch; the dark ribs recede into the
+    // tower. It is not a glowing hole laid over the scenery.
+    this._bossSprite(4, x + w * .34, y - h * .75, 24, h * .78);
+    ctx.fillStyle = '#17272d'; this._bevelPath(x, y, w + 15, h + 12, 17); ctx.fill();
+    ctx.fillStyle = '#6b573c'; this._bevelPath(x, y - 2, w + 9, h + 5, 16); ctx.fill();
+    ctx.fillStyle = '#ae9360'; this._bevelPath(x, y - 3, w + 1, h - 2, 14); ctx.fill();
+    ctx.fillStyle = '#374040'; this._bevelPath(x, y, w - 9, h - 13, 11); ctx.fill();
+    ctx.fillStyle = '#08151c'; this._bevelPath(x, y + 1, w - 23, h - 25, 10); ctx.fill();
+    for (let i = 0; i < 4; i++) {
+      const inset = i * 7;
+      ctx.strokeStyle = i ? '#283a3d' : '#655f48'; ctx.lineWidth = i ? 2 : 4;
+      this._bevelPath(x + inset * .26, y + 1, w - 28 - inset, h - 31 - inset, Math.max(3, 10 - i)); ctx.stroke();
+    }
+    for (const sx of [-1, 1]) for (const sy of [-1, 0, 1]) {
+      ctx.fillStyle = '#242e30'; ctx.fillRect(x + sx * (w * .45) - 3, y + sy * h * .31 - 2, 6, 5);
+      ctx.fillStyle = '#d1b985'; ctx.fillRect(x + sx * (w * .45) - 2, y + sy * h * .31 - 2, 3, 2);
+    }
+    ctx.save(); ctx.translate(x - w * .58, y + 3); ctx.rotate(-.19);
+    this._bossSprite(1, 0, 0, w * .38, h * .77);
+    ctx.fillStyle = '#9b7b4d'; ctx.fillRect(w * .13, -h * .25, 13, 7); ctx.fillRect(w * .13, h * .2, 13, 7); ctx.restore();
+    ctx.fillStyle = '#3c4741'; ctx.fillRect(x - w * .29, y + h * .39, w * .58, 7);
+    ctx.fillStyle = color; ctx.fillRect(x - 9, y - h * .44, 18, 3);
+    this._glow(x, y - h * .42, live ? 34 : 22, `rgba(181,219,178,${live ? .16 : .06})`);
+    ctx.strokeStyle = portal.return ? '#9cbea9' : '#b9a373'; ctx.lineWidth = 2;
+    const arrowX = x + w * .12;
+    ctx.beginPath(); ctx.moveTo(arrowX - 10, y + 1); ctx.lineTo(arrowX + 7, y + 1); ctx.lineTo(arrowX + 1, y - 5); ctx.moveTo(arrowX + 7, y + 1); ctx.lineTo(arrowX + 1, y + 7); ctx.stroke();
+    if (playing && portal.inRange) this._keyCue('F', x, y - h / 2 - 21);
+  }
+
+  _reward(reward) {
+    if (reward.collected || !this._visible(reward.x, reward.y, 85, 110)) return;
+    const ctx = this.ctx, x = reward.x, y = reward.y, readyState = reward.available !== false;
+    ctx.save(); ctx.globalAlpha = readyState ? 1 : .48;
+    ctx.fillStyle = '#1c2b2f'; ctx.fillRect(x - 21, y + 21, 42, 8);
+    ctx.fillStyle = '#867450'; ctx.fillRect(x - 20, y + 21, 40, 2);
+    if (reward.kind === 'capacitor') {
+      ctx.fillStyle = '#a68b56'; ctx.fillRect(x - 13, y - 19, 26, 39);
+      ctx.fillStyle = '#18353d'; ctx.fillRect(x - 9, y - 15, 18, 31);
+      for (let i = 0; i < 5; i++) { ctx.fillStyle = i % 2 ? '#a5905f' : '#d0bb82'; ctx.fillRect(x - 15, y - 12 + i * 6, 30, 3); }
+      ctx.fillStyle = '#c7dac5'; ctx.fillRect(x - 5, y - 24, 10, 6); ctx.fillRect(x - 5, y + 17, 10, 5);
+      ctx.fillStyle = readyState ? '#c4e1c7' : '#67756d'; ctx.fillRect(x - 2, y - 13, 4, 28);
+    } else {
+      ctx.fillStyle = '#a79061'; ctx.fillRect(x - 11, y - 24, 22, 7); ctx.fillRect(x - 12, y + 14, 24, 7);
+      ctx.fillStyle = '#1a363a'; ctx.fillRect(x - 10, y - 17, 20, 31);
+      ctx.fillStyle = readyState ? '#88af9c' : '#536a61'; ctx.fillRect(x - 7, y - 8, 14, 20);
+      ctx.fillStyle = '#d1dfc9'; ctx.fillRect(x - 7, y - 14, 2, 24);
+      ctx.fillStyle = '#e9dab0'; ctx.fillRect(x - 2, y - 5, 4, 13); ctx.fillRect(x - 6, y - 1, 12, 4);
+    }
+    if (readyState) this._glow(x, y, 43, 'rgba(173,220,184,.12)');
+    ctx.restore();
+  }
+
+  _encounterName(state) {
+    const boss = state.boss, guardian = (state.enemies || []).find(enemy => enemy.intro?.active);
+    let name = null, progress = 0;
+    if (guardian) { name = guardian.intro.headline || guardian.label; progress = guardian.intro.progress || 0; }
+    else if (boss && ['intro', 'hatching', 'ascending'].includes(boss.stage)) {
+      name = boss.stage === 'intro' ? boss.name || '봉인기관' : boss.stage === 'ascending' ? '초침 · 최종명령' : '초침';
+      progress = clamp((boss.transitionProgress || 0) * Math.max(1, (boss.transitionDuration || 2.4) / 2), 0, 1);
+    }
+    if (!name || progress >= 1) return;
+    const ctx = this.ctx, alpha = Math.min(1, (progress + .04) * 7, (1 - progress) * 5);
+    ctx.save(); ctx.globalAlpha = alpha; ctx.fillStyle = '#bda06d';
+    ctx.fillRect(28, this.height - 61, 40, 2); ctx.fillRect(73, this.height - 61, 3, 2);
+    ctx.font = '600 19px "Noto Sans CJK KR", "Noto Sans KR", "Malgun Gothic", sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.shadowColor = '#071117'; ctx.shadowBlur = 5; ctx.fillStyle = '#e3d5b0';
+    ctx.fillText(String(name).slice(0, 24), 28, this.height - 38, this.width - 56); ctx.restore();
+  }
+
+  _guidedHints(state, playing) {
+    if (!playing || this.level.id !== 'gatehouse') return;
+    const player = state.player, touch = !!globalThis.matchMedia?.('(pointer: coarse)')?.matches;
+    const foe = (state.enemies || []).find(enemy => !enemy.defeated && Math.abs(enemy.x - player.x) < 170);
+    if (!this.learned.has('move')) this._keyCue(touch ? '이동' : 'A · D', player.x + 30, player.y - 91, 58);
+    else if (foe && !this.learned.has('attack')) this._keyCue(touch ? '타격' : 'J', foe.x, foe.y - foe.h / 2 - 33, touch ? 44 : 28);
+    else if (!this.learned.has('jump') && player.x > 225 && player.x < 440) this._keyCue(touch ? '점프' : 'SPACE', 380, 492, touch ? 44 : 60);
+    else if (!this.learned.has('grapple') && player.x > 460 && player.x < 855) {
+      const anchor = (state.anchors || []).find(item => item.id === 'g1-anchor-a');
+      if (anchor && Math.hypot(anchor.x - player.x, anchor.y - player.y) < (state.grappleRules?.anchorRange || 400)) {
+        this._glow(anchor.x, anchor.y, 51, 'rgba(218,200,140,.17)');
+        this._keyCue(touch ? '고리' : 'E', anchor.x, anchor.y + 47, touch ? 44 : 28);
+      }
+    }
+  }
+
   _puzzleClues(state) {
     const locks = Array.isArray(state.sequenceLocks) ? state.sequenceLocks : [];
     for (const clue of this.level.puzzleClues || []) {
@@ -658,6 +855,23 @@ export class GameRenderer {
     }
   }
 
+  _powerWiring(state) {
+    const ctx = this.ctx;
+    for (const link of this.level.powerLinks || []) {
+      const source = (state.enemies || []).find(enemy => enemy.id === link.fromEnemyId);
+      const device = [...(state.lifts || []), ...(state.doors || []), ...(state.conveyors || [])].find(item => item.id === link.toDeviceId);
+      if (!source || !device) continue;
+      const live = source.defeated, sy = source.y + source.h / 2, bottom = Math.max(sy, device.baseY || device.y) + 35;
+      ctx.strokeStyle = '#14262c'; ctx.lineWidth = 6;
+      ctx.beginPath(); ctx.moveTo(source.x, sy); ctx.lineTo(source.x, bottom); ctx.lineTo(device.x, bottom); ctx.lineTo(device.x, device.y + device.h / 2); ctx.stroke();
+      ctx.strokeStyle = live ? '#8eae8f' : '#7c6745'; ctx.lineWidth = 2; ctx.stroke();
+      for (let x = Math.min(source.x, device.x) + 20; x < Math.max(source.x, device.x); x += 65) {
+        ctx.fillStyle = live ? '#b2d1a3' : '#464b3c'; ctx.fillRect(x - 2, bottom - 2, 4, 4);
+      }
+      this._controlMark(device.x - device.w * .3, device.y + device.h / 2 + 18, 12, live ? '#b2d8b0' : '#a88155');
+    }
+  }
+
   _valve(valve, player, playing, { next = false, completed = false, failed = false, enabled = true, boss = false } = {}) {
     if (!this._visible(valve.x, valve.y, 110, 160)) return;
     const ctx = this.ctx, color = failed ? '#de9c7d' : completed || next ? '#acd9ba' : enabled ? '#c5ad79' : '#657368';
@@ -715,10 +929,122 @@ export class GameRenderer {
     }
   }
 
+  _bossArena(boss) {
+    if (!boss?.arena) return;
+    const ctx = this.ctx, arena = boss.arena;
+    for (const lift of arena.lifts || []) {
+      if (!lift.active || !this._visible(lift.x, lift.y, lift.w + 50, 620)) continue;
+      const ceiling = arena.combatFloorY - 170, floor = arena.baseFloorY + 40;
+      for (const side of [-1, 1]) {
+        const x = lift.x + side * lift.w * .37;
+        ctx.fillStyle = '#15262c'; ctx.fillRect(x - 6, ceiling, 12, floor - ceiling);
+        ctx.fillStyle = '#78694c'; ctx.fillRect(x - 4, ceiling, 2, floor - ceiling);
+        ctx.fillStyle = '#394940'; ctx.fillRect(x + 1, ceiling, 2, floor - ceiling);
+        for (let y = ceiling + 15; y < floor; y += 27) { ctx.fillStyle = '#907a51'; ctx.fillRect(x - 5, y, 10, 3); }
+        this._chain({ x, y: ceiling }, { x, y: lift.y - lift.h / 2 }, true);
+      }
+      this._object(9, lift.x, ceiling + 8, 38, 38, this.reducedMotion ? 0 : (lift.progress || 0) * Math.PI * 3);
+    }
+    for (const block of [...(arena.blocks || []), ...(arena.lifts || [])]) {
+      if (!block.active || !this._visible(block.x, block.y, block.w, block.h + 40)) continue;
+      if (block.h >= 60) this._stone(block);
+      else {
+        const count = Math.ceil(block.w / 170), piece = block.w / count;
+        for (let i = 0; i < count; i++) this._object(7, block.x - block.w / 2 + piece * (i + .5), block.y, piece + 1, block.h, block.angle || 0);
+        ctx.fillStyle = arena.mode === 'rooftop' ? '#a2b5aa' : '#c3ad7d'; ctx.fillRect(block.x - block.w / 2, block.y - block.h / 2, block.w, 3);
+        ctx.fillStyle = '#10232a'; ctx.fillRect(block.x - block.w / 2 + 3, block.y + block.h / 2 - 4, block.w - 6, 4);
+        if (/lift/.test(block.role)) {
+          for (const side of [-1, 1]) this._object(9, block.x + side * block.w * .37, block.y + 2, 26, 26, this.reducedMotion ? 0 : (block.progress || 0) * Math.PI * 3);
+        } else {
+          for (const side of [-1, 1]) {
+            const x = block.x + side * block.w * .36;
+            const foundation = (arena.blocks || []).find(item => item.role === 'lower-floor');
+            const footY = foundation ? foundation.y - foundation.h / 2 : arena.baseFloorY + 100;
+            this._hydraulicLink({ x, y: block.y + block.h / 2 }, { x, y: footY }, 19);
+            this._object(9, x, footY - 4, 25, 25);
+          }
+        }
+      }
+    }
+  }
+
+  _bossMechanisms(boss) {
+    if (!boss?.mechanisms?.length) return;
+    const ctx = this.ctx, floor = boss.arena?.baseFloorY || 620;
+    for (const device of boss.mechanisms) {
+      const { x, y, w, h } = device;
+      if (!this._visible(x, y, w + 100, 300)) continue;
+      if (device.kind === 'feedLock') {
+        if (boss.phase !== 1 || !device.active) continue;
+        const top = y - h / 2, side = x < boss.shellX ? -1 : 1;
+        ctx.strokeStyle = '#162329'; ctx.lineWidth = 11;
+        ctx.beginPath(); ctx.moveTo(x, top + 15); ctx.lineTo(x, top + 44); ctx.lineTo(boss.shellX + side * 150, top + 44); ctx.lineTo(boss.shellX + side * 150, floor - 40); ctx.stroke();
+        ctx.strokeStyle = device.charged ? '#546556' : '#9f784f'; ctx.lineWidth = 5; ctx.stroke();
+        this._object(4, x, top + 14, w, 28);
+        ctx.fillStyle = device.charged ? '#a5d0b1' : '#c79f62'; ctx.fillRect(x - w / 2 + 7, top, w - 14, 3);
+        this._controlMark(x, top + 14, 18, device.charged ? '#accfae' : '#e5bc76');
+        if (!device.charged) {
+          this._glyph('down', x, top - 22, 14, '#dab579');
+          this._glow(x, top - 1, 55, 'rgba(211,164,92,.09)');
+        }
+      } else if (device.kind === 'counterweight') {
+        if (boss.phase !== 2 || !device.active) continue;
+        const top = (device.homeY || 320) - 75, end = (device.latchY || 400) + h / 2 + 13;
+        for (const side of [-1, 1]) {
+          ctx.fillStyle = '#14252b'; ctx.fillRect(x + side * (w / 2 + 11) - 5, top, 10, end - top);
+          ctx.fillStyle = '#816c47'; ctx.fillRect(x + side * (w / 2 + 11) - 3, top, 2, end - top);
+        }
+        this._chain({ x, y: top }, { x, y: y - h / 2 }, true);
+        this._object(0, x, y, w, h);
+        this._object(2, x, y - 2, 29, 29);
+        ctx.fillStyle = device.latched ? '#acd5b2' : '#c9a574'; ctx.fillRect(x - 16, y + h / 2 - 4, 32, 3);
+        for (let i = 0; i < 4; i++) { ctx.fillStyle = i < Math.floor(device.progress * 4) ? '#bfd8b5' : '#444b3f'; ctx.fillRect(x + w / 2 + 17, top + 26 + i * 23, 4, 9); }
+        if (!device.latched) {
+          this._glyph('down', x, y + h / 2 + 24, 12, '#d7c48d');
+          if (this.lastState?.rope?.targetId === device.id) this._keyCue('W', x + w / 2 + 39, y, 24);
+        }
+      } else if (device.kind === 'relay') {
+        if (boss.phase !== 2 || boss.stage !== 'heart') continue;
+        ctx.strokeStyle = '#203237'; ctx.lineWidth = 7;
+        ctx.beginPath(); ctx.moveTo(x, y - h / 2); ctx.lineTo(x, y - h / 2 - 45); ctx.stroke();
+        ctx.strokeStyle = device.active ? '#b19b66' : '#605942'; ctx.lineWidth = 2; ctx.stroke();
+        this._cluePanel(x, y, w + 10, h + 3, device.charged ? 'ready' : '');
+        this._bossSprite(1, x, y - 4, w * .85, w * .85);
+        this._controlMark(x, y - 4, 24, device.charged ? '#b1dfc3' : device.active ? '#e0b877' : '#6e7a6d');
+        if (device.active && !device.charged) {
+          for (const side of [-1, 1]) this._glyph(side < 0 ? 'right' : 'left', x + side * (w / 2 + 20), y - 3, 12, '#d4b47b');
+        }
+        this._glow(x, y, 48, device.charged ? 'rgba(152,222,192,.16)' : device.active ? 'rgba(213,168,97,.1)' : 'rgba(0,0,0,0)');
+      } else if (device.kind === 'conductor') {
+        if (boss.phase < 3 && boss.stage !== 'ascending') continue;
+        const top = y - h / 2;
+        this._object(7, x, y + 6, w, h + 13);
+        ctx.fillStyle = device.required ? '#c4b17b' : '#6c7c6e'; ctx.fillRect(x - w / 2 + 3, top, w - 6, 3);
+        for (let i = 0; i < 5; i++) {
+          const px = x - 26 + i * 13;
+          ctx.fillStyle = device.active || i / 5 < device.progress ? '#b9e0bf' : '#3c594f'; ctx.fillRect(px, top + 5, 7, 3);
+        }
+        ctx.strokeStyle = '#796748'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(x, y + 19); ctx.lineTo(x, y + 42); ctx.lineTo(boss.shellX, y + 42); ctx.stroke();
+        if (device.required && !boss.core.open) this._glyph('down', x, top - 20, 13, '#cce1b7');
+        if (device.active) this._glow(x, top + 5, w * .5, 'rgba(167,225,185,.14)');
+      } else if (device.kind === 'breaker') {
+        if (!device.active && !device.charged) continue;
+        this._bossSprite(1, x, y, w + 26, h + 16);
+        this._bossSprite(4, x, y + h * .56, 19, 33);
+        this._mechanism(2, x, y - 1, 44, h + 3, device.charged ? .4 : 0);
+        this._controlMark(x + w * .35, y - h * .3, 13, device.charged ? '#a6d8bc' : '#d7b680');
+        this._glow(x, y, 70, 'rgba(210,189,121,.12)');
+        if (boss.interaction?.inRange && device.interactable) this._keyCue('F', x, y - h / 2 - 26);
+      }
+    }
+  }
+
   _bossEffects(boss, dt) {
     this.bossHitFlash = Math.max(0, this.bossHitFlash - dt * 4);
     if (!boss) { this.previousBoss = null; return; }
     const previous = this.previousBoss;
+    if (previous?.stage === 'intro' && boss.stage !== 'intro') this.snapAfterIntro = true;
     if (!boss.stage || boss.stage === 'shell') this.shellSnapshot = { ...boss, core: { ...boss.core }, pistons: (boss.pistons || []).map(piston => ({ ...piston })) };
     this.bossStagger += ((boss.staggered ? 1 : 0) - this.bossStagger) * (this.reducedMotion ? 1 : 1 - Math.exp(-10 * dt));
     const opening = boss.core?.open || boss.defeated ? 1 : 0;
@@ -733,14 +1059,14 @@ export class GameRenderer {
       });
       this.shake(2.5);
     }
-    if (previous?.id === boss.id && (boss.hp < previous.hp || boss.defeated && !previous.defeated || boss.stage === 'hatching' && previous.stage !== 'hatching')) {
+    if (previous?.id === boss.id && (boss.hp < previous.hp || boss.defeated && !previous.defeated || ['hatching', 'destroying'].includes(boss.stage) && previous.stage !== boss.stage)) {
       this.bossHitFlash = 1;
-      const count = this.reducedMotion ? 5 : boss.defeated || boss.stage === 'hatching' ? 28 : 12;
+      const count = this.reducedMotion ? 5 : boss.defeated || ['hatching', 'destroying'].includes(boss.stage) ? 28 : 12;
       const core = boss.core || boss;
       for (let i = 0; i < count; i++) {
         const angle = Math.random() * TAU, speed = 60 + Math.random() * (boss.defeated ? 200 : 140);
         this.particles.push({
-          kind: boss.stage === 'heart' || boss.stage === 'defeated' ? 'heart-scrap' : 'boss-scrap', x: core.x, y: core.y, vx: Math.cos(angle) * speed,
+          kind: ['heart', 'crown', 'ascending', 'finisher', 'destroying', 'defeated'].includes(boss.stage) ? 'heart-scrap' : 'boss-scrap', x: core.x, y: core.y, vx: Math.cos(angle) * speed,
           vy: Math.sin(angle) * speed - 50, age: 0, life: .7 + Math.random() * .65,
           color: GOLD, size: 8 + Math.random() * 13, gravity: 260, drag: 1.2,
           angle, spin: (Math.random() - .5) * 10,
@@ -777,13 +1103,25 @@ export class GameRenderer {
 
   _bossBody(boss) {
     if (!boss) return;
-    if (boss.stage === 'heart' || boss.stage === 'defeated') {
+    if (boss.stage === 'destroying') { this._destroyingBoss(boss); return; }
+    if (['heart', 'ascending', 'crown', 'finisher', 'defeated'].includes(boss.stage)) {
       this._shellWreck(boss);
       for (const ghost of this.heartAfterimages) {
         this.ctx.save(); this.ctx.globalAlpha = ghost.life / .15 * .12;
         this._heartBody(ghost, false); this.ctx.restore();
       }
       this._heartBody(boss);
+      if (boss.stage === 'finisher') {
+        const breaker = (boss.mechanisms || []).find(item => item.kind === 'breaker');
+        if (breaker) {
+          const ctx = this.ctx;
+          for (const side of [-1, 1]) {
+            ctx.strokeStyle = '#17282c'; ctx.lineWidth = 6;
+            ctx.beginPath(); ctx.moveTo(boss.core.x + side * 31, boss.core.y + 26); ctx.quadraticCurveTo(breaker.x + side * 57, breaker.y - 58, breaker.x + side * 21, breaker.y - 27); ctx.stroke();
+            ctx.strokeStyle = '#c4ad70'; ctx.lineWidth = 1; ctx.stroke();
+          }
+        }
+      }
       return;
     }
     if (boss.stage !== 'hatching') { this._shellBody(boss); return; }
@@ -811,13 +1149,36 @@ export class GameRenderer {
 
   _shellWreck(boss) {
     const x = boss.shellX ?? 900, floor = (boss.shellY ?? 350) + (boss.shellH ?? 540) / 2;
+    const displaced = boss.arena?.mode === 'fractured' || boss.arena?.mode === 'rooftop';
+    const spread = displaced ? 475 : 225;
     const ctx = this.ctx;
     ctx.save(); ctx.globalAlpha *= .68;
-    this._bossSprite(7, x - 225, floor - 29, 162, 103, -.28);
-    this._bossSprite(7, x + 230, floor - 21, 145, 91, .32, true);
-    this._bossSprite(6, x - 295, floor + 5, 87, 87, .38);
-    this._bossSprite(4, x + 295, floor - 6, 29, 119, 1.28);
+    this._bossSprite(7, x - spread, floor - 29, 162, 103, -.28);
+    this._bossSprite(7, x + spread + 5, floor - 21, 145, 91, .32, true);
+    this._bossSprite(6, x - spread - 70, floor + 5, 87, 87, .38);
+    this._bossSprite(4, x + spread + 70, floor - 6, 29, 119, 1.28);
     ctx.restore();
+  }
+
+  _destroyingBoss(boss) {
+    this._shellWreck(boss);
+    const ctx = this.ctx, p = clamp(boss.transitionProgress || 0, 0, 1), core = boss.core || boss;
+    const separation = this.reducedMotion ? p * 36 : Math.max(0, p - .12) * 210;
+    const fall = this.reducedMotion ? p * 20 : Math.pow(Math.max(0, p - .16), 2) * 180;
+    if (p < .25) this._heartBody({ ...boss, stage: 'crown', core: { ...core, open: true } });
+    else {
+      for (const side of [-1, 1]) this._atlasSprite('heart', 4, core.x + side * (70 + separation), core.y - 18 + fall, 134, 79, this.reducedMotion ? 0 : side * p * 1.25, side > 0);
+      const anchor = this.assets.heartMeta?.cellFrames?.[0]?.coreAnchor || [.5, .39];
+      ctx.save(); ctx.globalAlpha = 1 - clamp((p - .65) / .35, 0, 1) * .55;
+      this._atlasSprite('heart', 0, core.x, core.y, 138, 245, this.reducedMotion ? 0 : -.12 + p * .27, false, anchor); ctx.restore();
+      this._atlasSprite('heart', 7, core.x + 53 * Math.sin(p * 2.8), core.y + 55 + fall * .7, 52, 56, this.reducedMotion ? 0 : p * 2.3);
+    }
+    const release = Math.sin(Math.PI * p);
+    this._glow(core.x, core.y, 100 + p * 80, `rgba(206,226,182,${release * .16})`);
+    if (p < .65) {
+      ctx.strokeStyle = `rgba(207,224,181,${Math.sin(Math.PI * p / .65) * .18})`; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(core.x, core.y, 25 + p * 210, 0, TAU); ctx.stroke();
+    }
   }
 
   _bossMusicLight(boss) {
@@ -835,24 +1196,42 @@ export class GameRenderer {
     if (defeated) {
       const floor = (boss.shellY ?? 350) + (boss.shellH ?? 540) / 2;
       const fall = this.reducedMotion ? 1 : clamp(this.victoryTime / 1.2, 0, 1);
-      const y = boss.y + (floor - 42 - boss.y) * fall * fall;
+      const y = Math.min(floor - 42, boss.y + 240 * fall * fall);
       this._atlasSprite('heart', 6, boss.x, y, 230, 84);
       if (details) this._glow(boss.x - 20, y - 3, 48, 'rgba(157,225,189,.1)');
       return;
     }
     const attacking = boss.attackState === 'active' && ['dive', 'orbit'].includes(boss.pattern);
     const exposed = !!core.open;
-    const frame = exposed ? 3 : attacking ? 2 : boss.pattern === 'barrage' || boss.attackState === 'warning' ? 1 : 0;
+    const frame = exposed ? 3 : attacking ? 2 : boss.phase >= 3 || boss.pattern === 'barrage' || boss.attackState === 'warning' ? 1 : 0;
     const meta = this.assets.heartMeta?.cellFrames?.[frame];
     const width = (boss.visualW || 370) * [214 / 508, 1, 388 / 508, 434 / 508][frame];
     const height = (boss.visualH || 280) * (frame === 2 ? 281 / 426 : 1);
     const angle = this.reducedMotion ? 0 : (boss.bodyAngle || 0);
     const mirror = frame === 2 && angle < -.015;
+    if (details && (boss.phase >= 3 || boss.stage === 'ascending') && boss.stage !== 'destroying') {
+      ctx.save(); ctx.translate(core.x, core.y - 12);
+      const rotation = this.reducedMotion ? 0 : this.clock * .07;
+      ctx.rotate(rotation); ctx.strokeStyle = exposed ? '#739b88' : '#aa8c5c'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.arc(0, 0, 92, 0, TAU); ctx.stroke();
+      for (let i = 0; i < 12; i++) {
+        const a = i * TAU / 12; ctx.save(); ctx.rotate(a); ctx.fillStyle = i % 3 ? '#8b815b' : '#c2aa72'; ctx.fillRect(-1, -98, 2, i % 3 ? 5 : 10); ctx.restore();
+      }
+      ctx.restore();
+    }
     this._atlasSprite('heart', frame, core.x, core.y, width, height, angle, mirror, meta?.coreAnchor || [.5, .4]);
     if (!details) return;
     const musicLight = this._bossMusicLight(boss);
     const color = exposed ? '#c7edcf' : '#e6b579';
     this._controlMark(core.x, core.y, exposed ? 22 : 13, color);
+    if (!exposed && boss.shielded && !['finisher', 'destroying'].includes(boss.stage)) {
+      for (let i = 0; i < 3; i++) {
+        const a = i * TAU / 3 + (this.reducedMotion ? 0 : this.clock * .12);
+        ctx.strokeStyle = '#987548'; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.arc(core.x, core.y, core.r + 10, a - .38, a + .38); ctx.stroke();
+        ctx.fillStyle = '#d2b675'; ctx.fillRect(core.x + Math.cos(a) * (core.r + 10) - 2, core.y + Math.sin(a) * (core.r + 10) - 2, 4, 4);
+      }
+    }
     if (!exposed) this._glow(core.x, core.y, 39, `rgba(230,181,121,${.025 + musicLight * .035})`);
     if (exposed) {
       this._glow(core.x, core.y, 70, `rgba(174,229,197,${.11 + musicLight * .045})`);
@@ -962,7 +1341,7 @@ export class GameRenderer {
   }
 
   _bossPistons(boss) {
-    if (!boss || boss.stage && boss.stage !== 'shell') return;
+    if (!boss || boss.stage && !['intro', 'shell'].includes(boss.stage)) return;
     const ctx = this.ctx;
     for (const piston of boss.pistons || []) {
       if (!this._visible(piston.x, piston.y, piston.w + 60, 800)) continue;
@@ -984,7 +1363,7 @@ export class GameRenderer {
   }
 
   _bossWarnings(boss) {
-    if (!boss || boss.defeated || boss.stage === 'hatching') return;
+    if (!boss || boss.defeated || boss.inputLocked || boss.stage === 'hatching') return;
     const ctx = this.ctx;
     for (const warning of boss.telegraphs || []) {
       if (warning.kind === 'slam') continue;
@@ -1688,8 +2067,15 @@ export class GameRenderer {
       const scale = 65 / 386;
       ctx.save();
       ctx.translate(Math.round(player.x), Math.round(foot));
+      if (!this.reducedMotion && opacity === 1 && !dead) {
+        const land = this.playerMotion.land, recoil = this.playerMotion.recoil;
+        const attack = this.lastState?.combat?.attack;
+        const windup = attack && attack.progress < .2 ? Math.sin(attack.progress / .2 * Math.PI) : 0;
+        ctx.rotate(this.playerMotion.lean - (player.facing || 1) * (windup * .035 + recoil * .055));
+        ctx.scale(1 + land * .045, 1 - land * .07);
+      }
       ctx.scale(player.facing < 0 ? -1 : 1, 1);
-      const protectedPlayer = (this.lastState?.combat?.invulnerableFor > 0 || this.lastState?.boss?.invulnerable) && !this.reducedMotion;
+      const protectedPlayer = (this.lastState?.combat?.invulnerableFor > 0 || this.lastState?.boss?.invulnerable) && !this.lastState?.inputLocked && !this.lastState?.boss?.inputLocked && !this.reducedMotion;
       ctx.globalAlpha *= opacity * (dead ? .64 : protectedPlayer && Math.floor(this.clock * 8) % 2 ? .5 : 1);
       ctx.drawImage(image, sx, sy, sw, sh, -222 * scale, -baseline * scale, sw * scale, sh * scale);
       ctx.restore();
@@ -1717,6 +2103,10 @@ export class GameRenderer {
       if (!this._visible(p.x, p.y, 4, 4)) continue;
       ctx.globalAlpha = p.kind === 'steam' ? Math.sin(p.age / p.life * Math.PI) * p.opacity : Math.min(1, (1 - p.age / p.life) * 1.7);
       ctx.fillStyle = p.color;
+      if (p.kind === 'reward-cue') {
+        ctx.save(); ctx.font = '600 13px "Noto Sans CJK KR", "Noto Sans KR", sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.shadowColor = '#0b171d'; ctx.shadowBlur = 4; ctx.fillText(p.text, Math.round(p.x), Math.round(p.y)); ctx.restore(); continue;
+      }
       if (p.kind === 'boss-scrap') {
         this._bossSprite(7, p.x, p.y, p.size, p.size * .94, p.angle);
         continue;

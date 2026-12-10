@@ -28,6 +28,8 @@ export class GameMusic {
     this.tracks = new Map();
     this.db = null;
     this.onchange = () => {};
+    this.duckRemaining = 0;
+    this.duckLevel = 1;
     this.bundled = bundled;
     for (const [key, source] of Object.entries(bundled)) {
       if (source) this.install(key, new URL(source, import.meta.url).href, { name: TRACK_NAMES[key] || MUSIC_SCENES[key], local: false, gain: TRACK_GAIN[key] || 1 });
@@ -179,15 +181,20 @@ export class GameMusic {
   update(dt) {
     const active = this.unlocked && !this.paused;
     const blend = 1 - Math.exp(-Math.min(.1, dt) * 3.4);
+    this.duckRemaining = Math.max(0, this.duckRemaining - Math.max(0, dt));
+    const duckTarget = this.duckRemaining > 0 ? .62 : 1;
+    this.duckLevel += (duckTarget - this.duckLevel) * (1 - Math.exp(-Math.min(.1, dt) * (duckTarget < this.duckLevel ? 24 : 5)));
     for (const [key, track] of this.tracks) {
       const selected = active && key === this.scene && !track.failed;
       const target = selected && !this.muted ? this.volume * track.gain : 0;
       track.level += (target - track.level) * blend;
-      track.audio.volume = clamp(track.level);
+      track.audio.volume = clamp(track.level * this.duckLevel);
       if (!selected && track.level < .002) { track.level = 0; track.audio.volume = 0; track.audio.pause(); }
       this.readPosition(track);
     }
   }
+
+  duck(seconds = .35) { this.duckRemaining = Math.max(this.duckRemaining, Math.min(2, Math.max(0, seconds))); }
 
   readPosition(track) {
     const position = Number(track.audio.currentTime) || 0;

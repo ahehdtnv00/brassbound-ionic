@@ -1,12 +1,14 @@
-import { PhysicsWorld, PHYSICS } from './game-physics.js?v=3.0.1';
-import { GameRenderer } from './game-renderer.js?v=3.0.1';
-import { GameAudio } from './game-audio.js?v=3.0.1';
-import { GameMusic, MUSIC_SCENES } from './game-music.js?v=3.0.1';
-import { LEVELS } from './levels.js?v=3.0.1';
+import { PhysicsWorld, PHYSICS } from './game-physics.js?v=4.0.0';
+import { GameRenderer } from './game-renderer.js?v=4.0.0';
+import { GameAudio } from './game-audio.js?v=4.0.0';
+import { GameMusic, MUSIC_SCENES } from './game-music.js?v=4.0.0';
+import { LEVELS } from './levels.js?v=4.0.0';
+import { BONUS_ROOMS } from './bonus-rooms.js?v=4.0.0';
+import { normaliseRunState } from './game-run.js?v=4.0.0';
 
 const $ = id => document.getElementById(id);
 const canvas = $('game');
-const storageKey = 'brassbound.records.v4';
+const storageKey = 'brassbound.records.v5';
 const LAST_CHAPTER = LEVELS.length - 1;
 const TOTAL_CORES = LEVELS.reduce((total, level) => total + level.collectibles.length, 0);
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -19,11 +21,12 @@ function readSave() {
     const stored = JSON.parse(currentSave || '{}') || {};
     // Combat changes route times. Keep earlier records untouched;
     // carry forward the selected chapter and sound preferences only.
-    const previousV3 = currentSave ? null : JSON.parse(localStorage.getItem('brassbound.records.v3') || 'null');
+    const previousV4 = currentSave ? null : JSON.parse(localStorage.getItem('brassbound.records.v4') || 'null');
+    const previousV3 = currentSave || previousV4 ? null : JSON.parse(localStorage.getItem('brassbound.records.v3') || 'null');
     const previousV2 = currentSave || previousV3 ? null : JSON.parse(localStorage.getItem('brassbound.records.v2') || 'null');
     const previousV1 = currentSave || previousV3 || previousV2 ? null : JSON.parse(localStorage.getItem('brassbound.records.v1') || '{}');
-    const previous = previousV3 || previousV2 || previousV1;
-    const oldId = previousV3?.currentId || (previousV3 && LEVELS[previousV3.current]?.id) || previousV2?.currentId || (previousV2 && ['gatehouse', 'counterweight', 'pendulums', 'freight', 'boiler', 'heart', 'engine'][previousV2.current]) || ['gatehouse', 'counterweight', 'pendulums', 'heart'][previousV1?.current];
+    const previous = previousV4 || previousV3 || previousV2 || previousV1;
+    const oldId = previousV4?.currentId || (previousV4 && LEVELS[previousV4.current]?.id) || previousV3?.currentId || (previousV3 && LEVELS[previousV3.current]?.id) || previousV2?.currentId || (previousV2 && ['gatehouse', 'counterweight', 'pendulums', 'freight', 'boiler', 'heart', 'engine'][previousV2.current]) || ['gatehouse', 'counterweight', 'pendulums', 'heart'][previousV1?.current];
     const currentId = stored.currentId || oldId;
     const currentIndex = LEVELS.findIndex(level => level.id === currentId);
     const records = {};
@@ -38,13 +41,15 @@ function readSave() {
     const preferences = currentSave ? stored : previous;
     return { records, current, currentId: current === null ? null : LEVELS[current].id,
       muted: (currentSave ? stored.muted : previous?.muted) === true,
-      musicVolume: Number.isFinite(preferences?.musicVolume) ? bound(preferences.musicVolume, 0, 1) : .32 };
-  } catch { return { records: {}, current: null, currentId: null, muted: false, musicVolume: .32 }; }
+      journey: stored.journey && LEVELS.some(level => level.id === stored.journey.levelId) ? stored.journey : null,
+      sfxVolume: Number.isFinite(preferences?.sfxVolume) ? bound(preferences.sfxVolume, 0, 1) : .72,
+      musicVolume: Number.isFinite(preferences?.musicVolume) ? bound(preferences.musicVolume, 0, 1) : .28 };
+  } catch { return { records: {}, current: null, currentId: null, journey: null, muted: false, sfxVolume: .72, musicVolume: .28 }; }
 }
 
 const save = readSave();
 function persist() { try { localStorage.setItem(storageKey, JSON.stringify(save)); } catch { /* Play remains available in private browsing. */ } }
-const audio = new GameAudio({ muted: save.muted, volume: .36 });
+const audio = new GameAudio({ muted: save.muted, volume: save.sfxVolume });
 const music = new GameMusic({ muted: save.muted, volume: save.musicVolume });
 let renderer, world, state;
 let mode = 'loading', chapterIndex = 0, elapsed = 0, lastEvent = 0;
@@ -54,6 +59,8 @@ let pointer = null, pointerClient = null, primaryPointer = null, grappleSource =
 let attackQueued = false, dashQueued = false;
 let sectionIndex = -1, musicPreview = null;
 let musicMenuPosition = null, hurtUntil = 0;
+let repairQueued = false, practiceMode = false, roomParent = null, pendingRoom = null;
+const roomWorlds = new Map();
 const keys = new Set();
 const touchPointers = new Map();
 const touchDown = name => [...touchPointers.values()].some(value => value === name);
@@ -62,11 +69,12 @@ const screens = ['loading', 'title', 'play', 'pause', 'ending'];
 function setMode(next) {
   mode = next;
   document.body.dataset.mode = next;
-  const playVisible = ['playing', 'paused', 'dying', 'travel', 'ending'].includes(next);
+  const playVisible = ['playing', 'paused', 'dying', 'travel', 'passage', 'ending'].includes(next);
   for (const screen of screens) $(screen + '-screen').hidden = screen === 'play' ? !playVisible : !(
     (screen === 'pause' && next === 'paused') || screen === next
   );
   if (playVisible) requestAnimationFrame(() => renderer?.resize());
+  if (next === 'travel' || next === 'passage' || next === 'ending') audio.setPaused(true);
   syncMusic();
 }
 
@@ -82,6 +90,7 @@ function clearInputs() {
   interactQueued = false;
   attackQueued = false;
   dashQueued = false;
+  repairQueued = false;
   touchPointers.clear();
   document.querySelectorAll('[data-touch]').forEach(button => button.classList.remove('held'));
   if (primaryPointer !== null && canvas.hasPointerCapture(primaryPointer)) canvas.releasePointerCapture(primaryPointer);
@@ -103,36 +112,51 @@ function updateSoundLabel() {
 
 function title() {
   clearInputs();
-  world?.destroy();
+  disposeWorlds();
   world = null;
   state = null;
   document.body.dataset.encounter = 'false';
   audio.setPaused(true);
-  $('continue-button').hidden = save.current === null;
-  if (save.current !== null) $('continue-button').textContent = `${String(save.current + 1).padStart(2, '0')} · 이어하기`;
+  $('continue-button').hidden = !save.journey;
+  $('continue-button').textContent = '이어하기';
   setMode('title');
 }
 
-function startChapter(index) {
+function disposeWorlds() {
+  for (const cached of roomWorlds.values()) cached.destroy();
+  roomWorlds.clear();
+  roomParent?.world.destroy();
+  roomParent = null; pendingRoom = null;
+  world?.destroy();
+}
+
+function startChapter(index, { runState, practice = false, resumeSave = false } = {}) {
   if (!renderer || !LEVELS[index]) return;
   clearInputs();
   document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close());
-  world?.destroy();
+  disposeWorlds();
+  practiceMode = practice;
   chapterIndex = index;
   const level = LEVELS[index];
-  world = new PhysicsWorld(window.Matter, level);
+  const savedJourney = resumeSave && save.journey?.levelId === level.id ? save.journey : null;
+  const entry = normaliseRunState(savedJourney?.runState || runState);
+  world = new PhysicsWorld(window.Matter, level, { runState: entry });
+  if (savedJourney?.checkpoint) world.restoreCheckpoint(savedJourney.checkpoint);
   state = world.getState();
   lastEvent = 0;
   lastHud = '';
-  elapsed = 0;
+  elapsed = savedJourney?.checkpoint && Number.isFinite(savedJourney.elapsed) ? Math.max(0, savedJourney.elapsed) : 0;
   sectionIndex = -1;
   pointer = null;
   pointerClient = null;
   renderer.setLevel(level);
   renderer.snapTo?.(state.player);
-  save.current = index;
-  save.currentId = level.id;
-  persist();
+  if (!practiceMode) {
+    save.current = index;
+    save.currentId = level.id;
+    save.journey = { levelId: level.id, runState: entry, checkpoint: savedJourney?.checkpoint || null, elapsed };
+    persist();
+  }
   audio.setPaused(false);
   audio.unlock();
   if (level.boss) music.restart('boss');
@@ -148,6 +172,49 @@ function startChapter(index) {
   updateHud();
 }
 
+function enterBonus(event) {
+  if (roomParent || !BONUS_ROOMS[event.roomId]) { world.portalPending = false; return; }
+  const mainWorld = world, runState = mainWorld.exportRunState();
+  clearInputs();
+  roomParent = { world: mainWorld, elapsed, sectionIndex, level: mainWorld.level };
+  mainWorld.portalPending = false;
+  const room = BONUS_ROOMS[event.roomId];
+  const cached = roomWorlds.get(event.roomId);
+  world = cached || new PhysicsWorld(window.Matter, room, { runState });
+  world.entryRunState = normaliseRunState(runState);
+  world.applyRunState(runState);
+  world.portalPending = false;
+  if (cached) {
+    window.Matter.Body.setPosition(world.player, { ...room.spawn });
+    window.Matter.Body.setVelocity(world.player, { x: 0, y: 0 });
+  }
+  roomWorlds.set(event.roomId, world);
+  state = world.getState(); lastEvent = world.eventSequence; lastHud = ''; sectionIndex = -1;
+  renderer.setLevel(room); renderer.snapTo(state.player);
+  $('chapter-name').textContent = room.name;
+  $('chapter-number').textContent = '정비 배관';
+  $('chapter-objective').textContent = '';
+  audio.setPaused(false);
+  audio.roomTransition(true);
+  world.combat.grantInvulnerability(.5);
+}
+
+function leaveBonus() {
+  if (!roomParent) return;
+  const runState = world.exportRunState(), parent = roomParent;
+  clearInputs();
+  world.portalPending = false;
+  roomParent = null; world = parent.world;
+  world.portalPending = false;
+  world.applyRunState(runState); world.combat.grantInvulnerability(.65);
+  state = world.getState(); lastEvent = world.eventSequence; lastHud = ''; sectionIndex = -1;
+  renderer.setLevel(parent.level); renderer.snapTo(state.player);
+  $('chapter-name').textContent = parent.level.name;
+  $('chapter-number').textContent = `${String(chapterIndex + 1).padStart(2, '0')} / ${String(LEVELS.length).padStart(2, '0')}`;
+  audio.setPaused(false);
+  audio.roomTransition(false);
+}
+
 function pause() {
   if (mode !== 'playing') return;
   // Keep an attached cable while paused, but never leave a held input running.
@@ -156,6 +223,7 @@ function pause() {
   interactQueued = false;
   attackQueued = false;
   dashQueued = false;
+  repairQueued = false;
   touchPointers.clear();
   document.querySelectorAll('[data-touch]').forEach(button => button.classList.remove('held'));
   const heldPointer = primaryPointer;
@@ -182,8 +250,10 @@ function resume() {
 function checkpointReset() {
   if (!world) return;
   clearInputs();
+  for (const [id, cached] of roomWorlds) { if (cached !== world) { cached.destroy(); roomWorlds.delete(id); } }
   state = world.reset({ checkpoint: true });
-  if (LEVELS[chapterIndex].boss) music.restart('boss');
+  if (world.boss?.stage === 'intro') { world.boss.interactNear(); state = world.getState(); }
+  if (world.level.boss) music.restart('boss');
   renderer.snapTo?.(state.player);
   lastEvent = world.eventSequence;
   $('death-flash').classList.remove('show');
@@ -201,8 +271,11 @@ function finishChapter() {
   const cores = state.collected.length;
   const prior = save.records[level.id];
   save.records[level.id] = { time: prior ? Math.min(prior.time, elapsed) : elapsed, cores: Math.max(prior?.cores || 0, cores) };
-  save.current = Math.min(chapterIndex + 1, LEVELS.length - 1);
-  save.currentId = LEVELS[save.current].id;
+  if (!practiceMode) {
+    save.current = Math.min(chapterIndex + 1, LEVELS.length - 1);
+    save.currentId = LEVELS[save.current].id;
+    save.journey = chapterIndex === LAST_CHAPTER ? null : { levelId: save.currentId, runState: world.exportRunState(), checkpoint: null, elapsed: 0 };
+  }
   persist();
   clearInputs();
   travelAt = performance.now() + 800;
@@ -240,7 +313,7 @@ function openChapters() {
     const best = save.records[level.id];
     record.textContent = best ? `${level.boss ? '격파' : `◆ ${best.cores}/${level.collectibles.length}`} · ${formatTime(best.time)}` : level.boss ? '보스 도전' : '들어가기';
     button.append(number, copy, record);
-    button.addEventListener('click', () => startChapter(index));
+    button.addEventListener('click', () => startChapter(index, { practice: true }));
     list.append(button);
   });
   $('chapters-dialog').showModal();
@@ -249,13 +322,6 @@ function openChapters() {
 function tryAutoGrapple() {
   if (!world || mode !== 'playing' || state.rope) return;
   const player = state.player;
-  if (state.boss?.core?.open && !state.boss.defeated) {
-    const core = state.boss.core;
-    if (Math.hypot(core.x - player.x, core.y - player.y) < PHYSICS.grappleRange - 4 && world.setGrapple(core.x, core.y)) {
-      grappleSource = 'auto';
-      return;
-    }
-  }
   const facing = (keys.has('KeyD') || keys.has('ArrowRight') || touchDown('right')) ? 1 :
     (keys.has('KeyA') || keys.has('ArrowLeft') || touchDown('left')) ? -1 : player.facing;
   const candidates = [
@@ -276,14 +342,15 @@ function tryAutoGrapple() {
 
 function nearbyDevice() {
   if (!state) return null;
-  return (state.levers || []).filter(lever => lever.enabled !== false && Math.hypot(lever.x - state.player.x, lever.y - state.player.y) <= (lever.radius || 95))
+  if (state.boss?.interaction?.inRange) return { ...state.boss.interaction, deviceKind: 'boss' };
+  return [...(state.levers || []), ...(state.portals || []).map(portal => ({ ...portal, deviceKind: 'portal' }))].filter(lever => lever.enabled !== false && Math.hypot(lever.x - state.player.x, lever.y - state.player.y) <= (lever.radius || 95))
     .sort((a, b) => Math.hypot(a.x - state.player.x, a.y - state.player.y) - Math.hypot(b.x - state.player.x, b.y - state.player.y))[0] || null;
 }
 
 function updateHud() {
   if (!state) return;
-  const level = LEVELS[chapterIndex];
-  const label = `${state.collected.length} / ${LEVELS[chapterIndex].collectibles.length}`;
+  const level = world.level;
+  const label = `${state.collected.length} / ${level.collectibles.length}`;
   const time = formatTime(elapsed);
   const signature = `${label}:${time}`;
   if (signature !== lastHud) {
@@ -299,13 +366,13 @@ function updateHud() {
     $('section-name').textContent = `${nextSection + 1} / ${sections.length} · ${sections[nextSection].name}`;
     $('chapter-objective').textContent = sections[nextSection].hint || level.objective;
   }
-  const progress = bound((state.player.x - level.spawn.x) / Math.max(1, level.exit.x - level.spawn.x), 0, 1);
+  const progress = bound((state.player.x - level.spawn.x) / Math.max(1, (level.exit?.x || level.width) - level.spawn.x), 0, 1);
   $('journey-progress').style.transform = `scaleX(${progress.toFixed(3)})`;
   const nearby = nearbyDevice();
   $('interact-button').hidden = !nearby || mode !== 'playing';
   if (nearby) {
     const isValve = (state.sequenceLocks || []).some(lock => lock.levers.includes(nearby.id));
-    const action = isValve ? `밸브 ${nearby.label || nearby.glyph || ''} 돌리기` : nearby.label || (nearby.active ? '레버 되돌리기' : '레버 당기기');
+    const action = nearby.deviceKind === 'portal' ? (nearby.return ? '본선으로' : '배관 안으로') : nearby.deviceKind === 'boss' ? nearby.label : isValve ? `밸브 ${nearby.label || nearby.glyph || ''}` : nearby.label || '레버';
     $('interact-button').textContent = `${matchMedia('(pointer: coarse)').matches ? '' : 'F · '}${action}`;
   }
   const combat = state.combat;
@@ -314,6 +381,14 @@ function updateHud() {
   $('player-health').hidden = false;
   $('player-health').textContent = '▰'.repeat(playerHp) + '▱'.repeat(Math.max(0, playerMaxHp - playerHp));
   $('player-health').setAttribute('aria-label', `남은 체력 ${playerHp} / ${playerMaxHp}`);
+  const inventory = combat?.inventory || { repairKits: 0, capacitors: 0 };
+  $('repair-button').hidden = inventory.repairKits <= 0;
+  $('repair-button').disabled = playerHp >= playerMaxHp || !!state.inputLocked;
+  $('repair-count').textContent = inventory.repairKits;
+  $('repair-button').setAttribute('aria-label', `수리 키트 ${inventory.repairKits}개 · 체력 2 회복 · H`);
+  $('shield-counter').hidden = inventory.capacitors <= 0;
+  $('shield-count').textContent = inventory.capacitors;
+  $('shield-counter').setAttribute('aria-label', `축전기 ${inventory.capacitors}개 · 접촉과 공격 피해를 한 번씩 막습니다`);
   const dash = combat?.dash;
   const dashReady = dash?.ready ?? true;
   const charge = dashReady ? 1 : bound(1 - (dash?.cooldown || 0) / .72, 0, 1);
@@ -325,7 +400,8 @@ function updateHud() {
     .sort((a, b) => Math.abs(a.x - state.player.x) - Math.abs(b.x - state.player.x))[0];
   const threat = state.boss || guardian;
   $('boss-hud').hidden = !threat;
-  $('core-counter').hidden = !!state.boss;
+  $('core-counter').hidden = !!state.boss || !!roomParent;
+  document.body.dataset.sideRoom = String(!!roomParent);
   document.body.dataset.encounter = String(!!threat);
   if (threat) {
     const hp = bound(threat.hp / Math.max(1, threat.maxHp), 0, 1);
@@ -334,15 +410,15 @@ function updateHud() {
     $('boss-health').setAttribute('aria-valuenow', String(threat.hp));
     $('boss-health').setAttribute('aria-valuemax', String(threat.maxHp));
     $('boss-health').setAttribute('aria-label', `${threat.name || threat.label || '기관'} 내구도`);
-    $('boss-phase').textContent = threat.defeated ? '통제 해제' : state.boss ? (threat.stage === 'hatching' ? '외피 파열' : threat.phase === 2 ? '통제핵' : '외피') : '통제 기계';
-    $('boss-hint').textContent = threat.defeated ? '출구 개방' : threat.hint || (threat.vulnerable ? '노출된 장치를 타격하세요' : '예고를 읽고 공격 뒤에 파고드세요');
+    $('boss-phase').textContent = threat.defeated ? '정지' : state.boss ? (threat.phaseLabel || `${threat.phase} / 3`) : (threat.phase === 2 ? '과부하' : '');
+    $('boss-hint').textContent = threat.defeated ? '' : threat.objective || (threat.vulnerable || threat.vulnerability?.open ? '장갑 개방' : '');
     $('boss-hud').classList.toggle('core-open', !!(threat.vulnerable || threat.vulnerability?.open || threat.core?.open));
     $('boss-hud').dataset.form = threat.stage || 'guardian';
   }
   // Public readouts also let assistive/debugging tools inspect the live game
   // without exposing or mutating the simulation itself.
   Object.assign(canvas.dataset, {
-    level: LEVELS[chapterIndex].id, phase: mode,
+    level: level.id, campaignChapter: LEVELS[chapterIndex].id, sideRoom: !!roomParent, practice: practiceMode, phase: mode,
     playerX: Math.round(state.player.x), playerY: Math.round(state.player.y),
     grounded: state.player.grounded, rope: !!state.rope,
     collected: state.collected.length, checkpoint: state.checkpoint?.id || '',
@@ -367,6 +443,12 @@ function updateHud() {
     bossBeat: state.boss?.beatIndex ?? '',
     bossStaggered: state.boss?.staggered ?? false,
     musicTime: state.boss ? Number(state.boss.musicTime || 0).toFixed(3) : '',
+    repairKits: inventory.repairKits, capacitors: inventory.capacitors,
+    rewards: (state.rewardPickups || []).map(item => `${item.id}:${item.collected ? 'collected' : item.available ? 'ready' : 'locked'}`).join(','),
+    inputLocked: !!state.inputLocked,
+    bossArena: state.boss?.arena?.mode || '',
+    bossMechanisms: (state.boss?.mechanisms || []).map(item => `${item.id}:${item.latched || item.charged || item.active ? 'active' : 'idle'}`).join(','),
+    sfxLoaded: audio.sampleBuffers.size,
   });
 }
 
@@ -375,6 +457,7 @@ function processEvents(now) {
     if (event.seq <= lastEvent) continue;
     lastEvent = event.seq;
     const close = !Number.isFinite(event.x) || Math.abs(event.x - state.player.x) < 750;
+    audio.setEmitter(event);
     switch (event.type) {
       case 'jump': audio.jump(); renderer.burst(event.x, event.y, '#a29579', 6, .4); break;
       case 'land':
@@ -387,7 +470,22 @@ function processEvents(now) {
       case 'release': audio.release(); break;
       case 'ropeBlocked': audio.release(); grappleSource = null; break;
       case 'collect': audio.collect(state.collected.length); renderer.burst(event.x, event.y, '#a8e4cf', 14, .75); break;
-      case 'checkpoint': audio.checkpoint(); renderer.burst(event.x, event.y, '#e8bc72', 12, .6); announce('체크포인트 저장. 체력을 회복했습니다.'); break;
+      case 'checkpoint':
+        audio.checkpoint(); renderer.burst(event.x, event.y, '#e8bc72', 12, .6);
+        if (!practiceMode && !roomParent && save.journey) { save.journey.checkpoint = world.exportCheckpoint(); save.journey.elapsed = elapsed; persist(); }
+        announce('진행 저장'); break;
+      case 'portal':
+        pendingRoom = event; travelAt = now + 300;
+        clearInputs(); setMode('passage');
+        return;
+      case 'reward': audio.reward(event.kind); renderer.burst(event.x, event.y, '#a8d5c8', 18, .8); break;
+      case 'repair': audio.repair(); renderer.burst(event.x, event.y, '#a8d5c8', 15, .8); break;
+      case 'shieldBreak': audio.shieldBreak(); renderer.burst(event.x, event.y, '#b7e4ed', 18, .8); break;
+      case 'guardianIntro': audio.guardianIntro(event.kind || event.emblem); music.duck(.45); break;
+      case 'guardianSlam': if (close) { audio.bossImpact(); renderer.burst(event.x, event.y, '#bd996d', 9, .6); } break;
+      case 'guardianShield': if (close) { audio.shieldBreak(); renderer.burst(event.x, event.y, '#99ddd5', 14, .65); } break;
+      case 'enemyGroupCleared': if (close) audio.gate(true); break;
+      case 'liftBoarded': audio.lever(true); break;
       case 'door': if (close) audio.gate(event.open); break;
       case 'lever': audio.lever(event.active); break;
       case 'sequenceProgress': audio.puzzleStep(event.progress, event.complete); break;
@@ -410,16 +508,27 @@ function processEvents(now) {
         if (close) { audio.enemyBreak(!!event.miniboss); renderer.burst(event.x, event.y, '#c89b57', event.miniboss ? 20 : 10, .75); }
         break;
       case 'bossWarning': audio.bossWarning(); break;
+      case 'bossIntro': audio.guardianIntro('boss'); music.duck(.45); break;
+      case 'bossMechanism':
+        if (event.action === 'broken') { audio.enemyBreak(false); renderer.burst(event.x, event.y, '#d8a268', 18, .7); }
+        else if (event.action === 'latched') audio.lever(true);
+        else audio.puzzleStep(3, true);
+        break;
+      case 'bossArena': audio.gate(true); music.duck(.4); break;
+      case 'bossFinish':
+        if (event.action === 'triggered') { audio.hatch(); audio.bossImpact(); music.duck(.75); if (!reducedMotion) renderer.shake(6); }
+        else audio.lever(true);
+        break;
       case 'bossAttack': audio.bossWarning(); break;
       case 'bossImpact':
-        audio.bossImpact(); renderer.burst(event.x, event.y, '#d3a474', 15, .85);
+        audio.bossImpact(); music.duck(.26); renderer.burst(event.x, event.y, '#d3a474', 15, .85);
         if (!reducedMotion) renderer.shake(3.2);
         break;
       case 'bossHit': audio.bossHit(); break;
-      case 'bossHatch': audio.hatch(); if (!reducedMotion) renderer.shake(5); break;
+      case 'bossHatch': audio.hatch(); music.duck(.65); if (!reducedMotion) renderer.shake(5); break;
       case 'bossPhase': audio.gate(true); break;
       case 'bossStagger': audio.metalHit(); break;
-      case 'heal': audio.checkpoint(); break;
+      case 'heal': break;
       case 'playerHit':
         audio.playerHit();
         if (!reducedMotion) { $('hit-flash').classList.add('show'); hurtUntil = now + 150; }
@@ -450,9 +559,10 @@ function frame(now) {
       attackPressed: attackQueued,
       dash: keys.has('ShiftLeft') || keys.has('ShiftRight') || keys.has('KeyK') || touchDown('dash'),
       dashPressed: dashQueued,
+      repairPressed: repairQueued,
       reel: Number(keys.has('KeyW') || keys.has('ArrowUp') || touchDown('reel')) - Number(keys.has('KeyS') || keys.has('ArrowDown')),
     };
-    if (LEVELS[chapterIndex].boss && !state.boss?.defeated) {
+    if (world.level.boss && !state.boss?.defeated) {
       const clock = music.getClock('boss');
       if (clock && !clock.local) input.musicTime = clock.ready ? clock.time : 0;
     }
@@ -461,15 +571,20 @@ function frame(now) {
     interactQueued = false;
     attackQueued = false;
     dashQueued = false;
+    repairQueued = false;
     elapsed += dt;
     processEvents(now);
-    audio.update({ rope: !!state.rope, tension: state.rope?.tension || 0, reel: input.reel });
+    audio.update(state, dt, { reel: input.reel, paused: mode !== 'playing', listenerX: state.player.x, listenerY: state.player.y, width: renderer.width || 1280 });
   } else if (mode === 'dying' && now >= respawnAt) checkpointReset();
   else if (mode === 'travel' && now >= travelAt) {
     if (chapterIndex === LAST_CHAPTER) ending();
-    else startChapter(chapterIndex + 1);
+    else startChapter(chapterIndex + 1, { runState: world.exportRunState(), practice: practiceMode });
+  } else if (mode === 'passage' && now >= travelAt) {
+    const request = pendingRoom; pendingRoom = null;
+    if (request?.return) leaveBonus(); else if (request) enterBonus(request);
+    setMode('playing'); canvas.focus({ preventScroll: true });
   }
-  if (world && state && ['playing', 'paused', 'dying', 'travel', 'ending'].includes(mode)) {
+  if (world && state && ['playing', 'paused', 'dying', 'travel', 'passage', 'ending'].includes(mode)) {
     if (pointerClient) pointer = renderer.toWorld(pointerClient.x, pointerClient.y);
     const candidate = pointer && world.findGrappleTarget(pointer.x, pointer.y);
     const aimTarget = candidate ? { id: candidate.id, kind: candidate.kind, point: { ...candidate.point }, reach: candidate.reach } : null;
@@ -485,7 +600,7 @@ function frame(now) {
   requestAnimationFrame(frame);
 }
 
-const gameKeys = new Set(['KeyA', 'KeyD', 'KeyW', 'KeyS', 'KeyE', 'KeyF', 'KeyR', 'KeyJ', 'KeyZ', 'KeyK', 'ShiftLeft', 'ShiftRight', 'Space', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']);
+const gameKeys = new Set(['KeyA', 'KeyD', 'KeyW', 'KeyS', 'KeyE', 'KeyF', 'KeyR', 'KeyH', 'KeyJ', 'KeyZ', 'KeyK', 'ShiftLeft', 'ShiftRight', 'Space', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']);
 addEventListener('keydown', event => {
   if (document.querySelector('dialog[open]')) return;
   if (event.code === 'Escape') {
@@ -500,6 +615,7 @@ addEventListener('keydown', event => {
   if (event.code === 'KeyF' && !event.repeat) interactQueued = true;
   if (['KeyJ', 'KeyZ'].includes(event.code) && !event.repeat) attackQueued = true;
   if (['ShiftLeft', 'ShiftRight', 'KeyK'].includes(event.code) && !event.repeat) dashQueued = true;
+  if (event.code === 'KeyH' && !event.repeat) repairQueued = true;
   if (event.code === 'KeyR' && !event.repeat) checkpointReset();
   if (event.code === 'KeyE' && !event.repeat) tryAutoGrapple();
 });
@@ -573,7 +689,7 @@ document.querySelectorAll('[data-touch]').forEach(button => {
 });
 
 $('start-button').addEventListener('click', () => startChapter(0));
-$('continue-button').addEventListener('click', () => startChapter(save.current ?? 0));
+$('continue-button').addEventListener('click', () => startChapter(Math.max(0, LEVELS.findIndex(level => level.id === save.journey?.levelId)), { resumeSave: true }));
 $('chapters-button').addEventListener('click', openChapters);
 $('howto-button').addEventListener('click', () => $('help-dialog').showModal());
 $('credits-button').addEventListener('click', () => $('credits-dialog').showModal());
@@ -583,6 +699,7 @@ $('restart-button').addEventListener('click', checkpointReset);
 $('pause-help-button').addEventListener('click', () => $('help-dialog').showModal());
 $('pause-chapters-button').addEventListener('click', openChapters);
 $('interact-button').addEventListener('click', () => { if (mode === 'playing') { interactQueued = true; canvas.focus({ preventScroll: true }); } });
+$('repair-button').addEventListener('click', () => { if (mode === 'playing') { repairQueued = true; canvas.focus({ preventScroll: true }); } });
 $('home-button').addEventListener('click', title);
 $('ending-replay').addEventListener('click', () => startChapter(0));
 $('ending-chapters').addEventListener('click', openChapters);
@@ -613,12 +730,19 @@ function openMusic() {
   refreshMusicMenu();
   $('music-volume').value = Math.round(save.musicVolume * 100);
   $('music-volume-value').textContent = `${Math.round(save.musicVolume * 100)}%`;
+  $('sfx-volume').value = Math.round(save.sfxVolume * 100);
+  $('sfx-volume-value').textContent = `${Math.round(save.sfxVolume * 100)}%`;
   $('music-status').textContent = save.muted ? '현재 전체 소리가 꺼져 있습니다. 아래의 전체 소리 켜기를 눌러 주세요.' : '네 곡이 준비되어 있습니다. 직접 만든 곡으로 바꾸는 경우 이 브라우저에만 적용됩니다.';
   $('music-dialog').showModal();
   syncMusic();
   music.unlock();
 }
 for (const id of ['music-button', 'pause-music-button']) $(id).addEventListener('click', openMusic);
+$('sfx-volume').addEventListener('input', event => {
+  save.sfxVolume = Number(event.target.value) / 100;
+  $('sfx-volume-value').textContent = `${Math.round(save.sfxVolume * 100)}%`;
+  audio.setVolume(save.sfxVolume); persist();
+});
 music.onchange = refreshMusicMenu;
 for (const key of Object.keys(MUSIC_SCENES)) {
   $(`track-file-${key}`).addEventListener('change', async event => {
@@ -674,7 +798,7 @@ async function loadAssets() {
   ];
   let loaded = 0;
   const metadata = [['repairerMeta', './assets/repairer-atlas.json'], ['objectsMeta', './assets/objects-atlas.json'], ['mechanismsMeta', './assets/mechanisms-atlas.json'], ['bossMeta', './assets/boss-atlas.json'], ['heartMeta', './assets/heart-atlas.json'], ['enemiesMeta', './assets/enemies-atlas.json'], ['bossBeatMap', './music/boss-beats.json']];
-  const progress = () => { $('loading-detail').textContent = `${++loaded} / ${items.length + metadata.length} · 그림과 기계를 준비하고 있습니다`; };
+  const progress = () => { $('loading-detail').textContent = `${++loaded} / ${items.length + metadata.length}`; };
   await Promise.all([
     ...items.map(async ([key, path]) => {
       const img = new Image();
@@ -696,6 +820,7 @@ async function loadAssets() {
 try {
   if (!window.Matter) throw new Error('The physics engine did not load.');
   const assets = await loadAssets();
+  for (const level of LEVELS) for (const portal of level.portals || []) portal.rewardIds = (BONUS_ROOMS[portal.roomId]?.rewardPickups || []).map(reward => reward.id);
   const encounter = LEVELS.find(level => level.boss);
   if (encounter && assets.bossBeatMap) Object.assign(encounter.boss, {
     beatTimes: assets.bossBeatMap.beatTimes, bpm: assets.bossBeatMap.bpm,
