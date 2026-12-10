@@ -5,18 +5,24 @@ import { PhysicsWorld, PHYSICS } from '../game-physics.js';
 import { LEVELS } from '../levels.js';
 
 // Every route starts at the real spawn. It uses only walking, jumping,
-// grappling/reeling and the same nearby-lever action as F. No teleports, body
+// grappling/reeling, wrench attacks and the same nearby-lever action as F. No teleports, body
 // forces, altered map data or pre-completed puzzle state are used.
 function pilot(level) {
   const world = new PhysicsWorld(Matter, level);
   let state = world.getState(), blockedFrames = 0;
-  const visited = { checkpoints: new Set(), levers: new Set(), conveyors: new Set(), fragiles: new Set(), lifts: new Set(), steam: new Set() };
+  const visited = { checkpoints: new Set(), levers: new Set(), conveyors: new Set(), fragiles: new Set(), lifts: new Set(), steam: new Set(), enemies: new Set(), parries: new Set(), cargoStrikes: new Set() };
   const step = (input = {}) => {
-    state = world.update(1 / 60, input);
+    const p = state.player;
+    const nearby = state.enemies?.some(enemy => !enemy.defeated && Math.abs(enemy.x - p.x) < 125 && Math.abs(enemy.y - p.y) < 75);
+    const incoming = state.combat?.projectiles.some(shot => shot.team === 'enemy' && Math.abs(shot.x - p.x) < 95 && Math.abs(shot.y - p.y) < 60);
+    state = world.update(1 / 60, { attack: !!(nearby || incoming), ...input });
     for (const event of state.events) {
       if (event.type === 'checkpoint') visited.checkpoints.add(event.id);
       if (event.type === 'lever' && event.active) visited.levers.add(event.id);
       if (event.type === 'crack') visited.fragiles.add(event.id);
+      if (event.type === 'enemyDefeated') visited.enemies.add(event.id);
+      if (event.type === 'parry') visited.parries.add(event.id);
+      if (event.type === 'cargoStrike') visited.cargoStrikes.add(event.id);
     }
     for (const item of state.conveyors) if (Math.abs(state.player.y + 25 - (item.y - item.h / 2)) < 12 && Math.abs(state.player.x - item.x) < item.w / 2) visited.conveyors.add(item.id);
     for (const item of state.lifts) if (item.active && Math.abs(state.player.y + 25 - (item.y - item.h / 2)) < 14 && Math.abs(state.player.x - item.x) < item.w / 2) visited.lifts.add(item.id);
@@ -29,6 +35,27 @@ function pilot(level) {
     step,
     wait(frames = 30) { for (let n = 0; n < frames && !state.dead && !state.won; n++) step(); },
     resetCheckpoint() { state = world.reset({ checkpoint: true }); return state; },
+    fight(id, { limit = 1800 } = {}) {
+      for (let frame = 0; frame < limit && !state.dead; frame++) {
+        const enemy = state.enemies.find(item => item.id === id);
+        assert.ok(enemy, `${id}: use an authored defence machine`);
+        if (enemy.defeated) return;
+        const dx = enemy.x - state.player.x;
+        const incoming = state.combat.projectiles.filter(shot => shot.team === 'enemy').sort((a, b) => Math.abs(a.x - state.player.x) - Math.abs(b.x - state.player.x))[0];
+        const reach = enemy.kind === 'turret' && Math.abs(enemy.y - state.player.y) > 55 ? 40 : enemy.miniboss ? 150 : 90;
+        let move = Math.abs(dx) > reach ? Math.sign(dx) : 0;
+        let jump = false;
+        const diving = enemy.warning && ['charge', 'dive'].includes(enemy.warning.kind);
+        if (diving && enemy.warning.progress > .55 && state.player.grounded && Math.abs(dx) < 240) {
+          jump = true; move = Math.sign(dx);
+        }
+        if (enemy.vulnerable && Math.abs(enemy.y - state.player.y) < 100 && Math.abs(dx) > 95) move = Math.sign(dx);
+        if (incoming && Math.abs(incoming.x - state.player.x) < 120 && Math.abs(incoming.y - state.player.y) < 75) move = Math.sign(incoming.x - state.player.x) * .01;
+        step({ move, jump });
+      }
+      assert.equal(state.dead, false, `${id}: a real-input fight must survive`);
+      assert.equal(state.enemies.find(item => item.id === id)?.defeated, true, `${id}: finish the defence encounter`);
+    },
     moveTo(x, { limit = 1800, autoJump = true } = {}) {
       const direction = Math.sign(x - state.player.x);
       for (let n = 0; n < limit && !state.dead && !state.won && (x - state.player.x) * direction > 6; n++) {
@@ -157,6 +184,8 @@ function pilot(level) {
 }
 
 function counterweightStart(bot) {
+  bot.fight('g2-weight-keeper');
+  assert.ok(bot.state.bodies.some(body => body.id === 'g2-weight-b'), 'the disabled keeper releases a real six-unit weight');
   for (let n = 0; n < 1500 && !bot.state.plates[0].active; n++) bot.step({ move: 1 });
   assert.equal(bot.state.plates[0].active, true, 'push both six-unit crates onto the ten-unit plate');
   for (let n = 0; n < 10; n++) bot.step({ move: 1 });
@@ -169,7 +198,9 @@ function counterweightStart(bot) {
 }
 
 function heartPuzzle(bot) {
+  bot.fight('g4-first-turret');
   bot.crossGap('g4-pit-a', 'g4-anchor-a');
+  bot.fight('g4-high-drone');
   bot.crossGap('g4-pit-b', 'g4-anchor-b');
   bot.rideLift('g4-heart-lift', 2680);
   for (let n = 0; n < 900 && !bot.state.plates[0].active; n++) bot.step({ move: 1 });
@@ -188,7 +219,9 @@ function heartPuzzle(bot) {
 
 const routes = {
   gatehouse(bot) {
+    bot.fight('g1-watchman');
     bot.crossGap('g1-pit-a', 'g1-anchor-a');
+    bot.fight('g1-training-turret');
     bot.gate('g1-gate-lever');
     bot.walkTo(2780);
     bot.crossGap('g1-pit-b', 'g1-anchor-b');
@@ -205,6 +238,7 @@ const routes = {
     assert.ok(bot.visited.fragiles.size >= 2);
   },
   pendulums(bot) {
+    bot.fight('g3-first-drone');
     bot.walkTo(470);
     bot.jumpTo(665);
     bot.jumpTo(930);
@@ -215,27 +249,36 @@ const routes = {
     bot.walkTo(1740);
     bot.jumpTo(1960);
     bot.jumpTo(2190);
+    bot.fight('g3-ferry-drone');
     bot.rideLift('g3-ferry', 3240);
     bot.gate('g3-gate-lever');
+    bot.fight('g3-bridge-turret');
     bot.walkTo(4260);
     bot.crossGap('g3-pit-d', 'g3-anchor-d');
     assert.ok(bot.visited.fragiles.size >= 2);
   },
   freight(bot) {
+    bot.fight('fr-entry-walker');
     bot.gate('fr-direction-lever');
     for (let n = 0; n < 1200 && !bot.state.plates[0].active; n++) bot.step();
     assert.equal(bot.state.plates[0].active, true, 'the reversed conveyor delivers its real cargo onto the scale');
     bot.wait(40);
     assert.equal(bot.state.doors[0].open, true);
     bot.crossGap('fr-pit-a', 'fr-anchor-a');
+    assert.equal(bot.state.lifts[0].active, false, 'the supervisor still interrupts the lift circuit');
+    bot.fight('fr-warden');
+    assert.ok(bot.world.enemies.isGroupDefeated('fr-control-network'));
     bot.rideLift('fr-cargo-lift', 2570);
     bot.gate('fr-gate-lever');
+    bot.walkTo(3450);
+    bot.fight('fr-belt-turret');
     bot.walkTo(4540);
     bot.crossGap('fr-pit-b', 'fr-anchor-b');
     assert.equal(bot.visited.conveyors.size, 2, 'cross both directions of conveyor');
     assert.ok(bot.visited.fragiles.size >= 2);
   },
   foundry(bot) {
+    bot.fight('fo-loading-walker');
     const cargo = () => bot.state.bodies.find(body => body.id === 'fo-casting');
     for (let n = 0; n < 1500 && cargo().x < 1040; n++) bot.step({ move: 1 });
     assert.ok(cargo().x >= 1040 && cargo().x < 1050, 'load the real casting on the right half of the elevator');
@@ -249,6 +292,7 @@ const routes = {
     assert.equal(bot.state.plates[0].active, true, 'push the transported casting onto the upper scale');
     assert.equal(bot.state.doors[0].open, true);
     bot.step({ move: 1, jump: true });
+    bot.fight('fo-heat-turret');
     bot.walkTo(2340);
     for (let n = 0; n < 900; n++) {
       if (bot.state.steamJets.slice(0, 2).every(jet => !jet.active && jet.remaining > 1.45)) break;
@@ -257,16 +301,20 @@ const routes = {
     bot.walkTo(2860, { autoJump: false });
     bot.crossGap('fo-cross-pit', 'fo-cross-anchor');
     bot.rideLift('fo-cooling-lift', 4180);
+    bot.fight('fo-cooling-drone');
     assert.ok(bot.visited.lifts.has('fo-cargo-lift'));
     assert.ok(bot.visited.fragiles.size >= 3);
   },
   boiler(bot) {
+    bot.fight('bo-warmup-walker');
     bot.walkTo(540, { autoJump: false });
     bot.wait(250); // Watch a full safe steam pulse, then continue normally.
     bot.crossGap('bo-pit-a', 'bo-anchor-a');
     bot.walkTo(2420);
+    bot.fight('bo-valve-turret');
     bot.sequence('bo-valve-lock');
     bot.rideLift('bo-pressure-lift', 3910);
+    bot.fight('bo-upper-drone');
     bot.walkTo(4560);
     bot.crossGap('bo-pit-b', 'bo-anchor-b');
     assert.ok(bot.visited.steam.has('bo-training-steam'), 'the safe introduction must physically expose the player to steam');
@@ -274,6 +322,7 @@ const routes = {
     assert.ok(bot.visited.conveyors.has('bo-cooling-belt'));
   },
   observatory(bot) {
+    bot.fight('ob-entry-turret');
     const weight = () => bot.state.bodies.find(body => body.id === 'ob-balance-weight');
     const cargo = () => bot.state.bodies.find(body => body.id === 'ob-ferry-cargo');
     const run = (frames, input) => { for (let n = 0; n < frames; n++) bot.step(input); };
@@ -299,6 +348,7 @@ const routes = {
     for (let n = 0; n < 900 && cargo().x < 2560 && !bot.state.dead; n++) bot.step({ move: 1, reel: 1 });
     bot.world.releaseGrapple();
     assert.ok(cargo().x >= 2560, 'pull the transported cargo onto the unloading belt');
+    bot.fight('ob-observer');
     bot.walkTo(3070);
     for (let n = 0; n < 900 && !bot.state.plates[1].active; n++) bot.step();
     bot.wait(40);
@@ -311,6 +361,7 @@ const routes = {
   },
   heart(bot) {
     heartPuzzle(bot);
+    bot.fight('g4-last-turret');
     bot.crossGap('g4-pit-c', 'g4-anchor-c', { settle: true });
     bot.crossGap('g4-pit-d', 'g4-anchor-d');
     assert.ok(bot.visited.fragiles.size >= 3);
@@ -338,8 +389,9 @@ test('eight exploration rooms retain 48 optional cores and twenty deliberately s
   assert.equal(arena.id, 'engine');
   assert.equal(arena.collectibles.length, 0);
   assert.equal(arena.music, 'boss');
-  assert.equal(arena.boss.maxHp, 6);
-  assert.equal(arena.boss.playerMaxHp, 3);
+  assert.equal(arena.boss.shellMaxHp, 6);
+  assert.equal(arena.boss.heartMaxHp, 8);
+  assert.equal(arena.playerMaxHp, 5);
   assert.ok(arena.checkpoints.length >= 1);
 });
 
@@ -386,6 +438,7 @@ test('the final integrated puzzle checkpoint restores a playable forward route a
     bot.resetCheckpoint();
     assert.ok(bot.state.player.x >= 4100, 'retry starts beyond the solved encounter');
     assert.equal(bot.state.doors[0].open, false, 'the rebuilt weights may close the gate behind the checkpoint');
+    bot.fight('g4-last-turret');
     bot.crossGap('g4-pit-c', 'g4-anchor-c', { settle: true });
     bot.crossGap('g4-pit-d', 'g4-anchor-d');
     bot.finish();
