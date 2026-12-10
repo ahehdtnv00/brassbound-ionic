@@ -67,6 +67,39 @@ const floorRoom = extra => ({
   solids: [{ id: 'floor', x: 800, y: 670, w: 1600, h: 100 }], ...extra,
 });
 
+for (const running of [false, true]) test(`heart final island: a ${running ? 'running' : 'stationary'} approach permits a deliberate correction after release`, () => {
+  const heart = LEVELS.find(level => level.id === 'heart');
+  const landing = heart.solids.find(body => body.id === 'g4-middle-landing');
+  // A focused reproduction of the R019 geometry, not a campaign completion.
+  // The real floors, gaps and rings are unchanged. Running speed is built by
+  // ordinary D input, with no body, velocity, health or puzzle-state injection.
+  const world = new PhysicsWorld(Matter, {
+    id: 'heart-release-landing', width: heart.width, height: heart.height,
+    spawn: { x: running ? 4180 : 4300, y: 590 },
+    solids: heart.solids, anchors: heart.anchors, hazards: heart.hazards,
+  }, { difficulty: 'normal' });
+  try {
+    const c = controller(world); c.advance(.5);
+    if (running) {
+      c.press(['KeyD']);
+      for (let frame = 0; frame < 120 && c.state.player.x < 4300; frame++) c.step();
+    }
+    assert.equal(c.state.player.grounded, true);
+    assert.ok(running ? c.state.player.vx > 330 : Math.abs(c.state.player.vx) < 1);
+    c.press(['KeyD', 'Space', 'KeyE', 'KeyW']); c.advance(.8);
+    assert.equal(c.state.rope?.targetId, 'g4-anchor-c');
+    c.press(['KeyD']); c.advance(.4);
+    assert.equal(c.state.rope, null);
+    assert.ok(c.state.player.vx > 500, 'keep forward motion until the player explicitly counter-steers');
+    c.press(['KeyA']); c.advance(.45);
+    c.press([]); c.advance(.8);
+    assert.equal(c.state.dead, false);
+    assert.equal(c.state.player.grounded, true);
+    assert.ok(c.state.player.x > landing.x - landing.w / 2 && c.state.player.x < landing.x + landing.w / 2, `land on the actual narrow island, x=${c.state.player.x}`);
+    assert.equal(c.state.combat.hp, 5);
+  } finally { world.destroy(); }
+});
+
 for (const [name, keys, touches] of [
   ['D', ['KeyD', 'Space', 'KeyE', 'KeyW'], []],
   ['right arrow', ['ArrowRight', 'Space', 'KeyE', 'ArrowUp'], []],
