@@ -1,8 +1,8 @@
-import { PhysicsWorld, PHYSICS } from './game-physics.js?v=5.1.0';
+import { PhysicsWorld, PHYSICS } from './game-physics.js?v=5.1.2';
 import { GameRenderer } from './game-renderer.js?v=5.1.1';
 import { GameAudio } from './game-audio.js?v=5.1.0';
 import { GameMusic } from './game-music.js?v=5.1.0';
-import { LEVELS } from './levels.js?v=5.1.0';
+import { LEVELS } from './levels.js?v=5.1.2';
 import { BONUS_ROOMS } from './bonus-rooms.js?v=5.1.0';
 import { normaliseRunState } from './game-run.js?v=5.1.0';
 import { normaliseDifficulty } from './game-difficulty.js?v=5.1.0';
@@ -1076,12 +1076,13 @@ document.querySelectorAll('[data-touch]').forEach(button => {
   button.addEventListener('contextmenu', event => event.preventDefault());
 });
 
-$('start-button').addEventListener('click', () => {
+function openNewGame() {
   refreshDifficulty();
   $('new-game-warning').hidden = !save.journey;
   $('difficulty-dialog').showModal();
   document.querySelector(`[data-difficulty="${save.difficulty}"]`).focus();
-});
+}
+$('start-button').addEventListener('click', openNewGame);
 $('begin-button').addEventListener('click', () => { renderer?.resetPresentation?.(); startChapter(0); });
 document.querySelectorAll('[data-difficulty]').forEach(button => button.addEventListener('click', () => {
   save.difficulty = normaliseDifficulty(button.dataset.difficulty); refreshDifficulty(); persist();
@@ -1113,7 +1114,7 @@ $('restart-button').addEventListener('click', checkpointReset);
 $('interact-button').addEventListener('click', () => { if (mode === 'playing') { interactQueued = true; canvas.focus({ preventScroll: true }); } });
 $('repair-button').addEventListener('click', () => { if (mode === 'playing') { repairQueued = true; canvas.focus({ preventScroll: true }); } });
 $('home-button').addEventListener('click', title);
-$('ending-replay').addEventListener('click', () => { renderer?.resetPresentation?.(); startChapter(0); });
+$('ending-replay').addEventListener('click', openNewGame);
 $('ending-chapters').addEventListener('click', openChapters);
 $('reload-button').addEventListener('click', () => location.reload());
 function toggleSound() {

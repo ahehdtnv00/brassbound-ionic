@@ -1,6 +1,6 @@
 // BRASSBOUND physics. Matter handles contact, mass, friction and hinges;
 // the controller supplies a limited walking force and a unilateral cable.
-import { BossEncounter } from './game-boss.js?v=5.1.0';
+import { BossEncounter } from './game-boss.js?v=5.1.2';
 import { CombatSystem } from './game-combat.js?v=5.1.0';
 import { EnemyDirector } from './game-enemies.js?v=5.1.0';
 import { normaliseRunState } from './game-run.js?v=5.1.0';
@@ -757,7 +757,10 @@ export class PhysicsWorld {
       const belt = this.conveyors.find(conveyor => this._standsOn(body, conveyor.body));
       force = clamp((move * PHYSICS.walkSpeed + (belt?.speed || 0) / 60 - velocity.x) * .0016, -.0075, .0075);
     } else if (move && (Math.abs(velocity.x) < 10.8 || Math.sign(move) !== Math.sign(velocity.x))) {
-      force = .00064 * move;
+      // A deliberate counter-steer should arrest a released swing before a
+      // short landing ends. Keep attached swings and forward air speed intact.
+      const braking = !this.rope && move * velocity.x < 0;
+      force = .00064 * move * (braking ? 2.5 : 1);
     }
     if (!this.combat.dashRemaining) M.Body.applyForce(body, body.position, { x: force * body.mass, y: 0 });
     body.frictionAir = this.combat.dashRemaining ? 0 : this.rope ? .0017 : this.grounded ? .013 : .006;

@@ -332,6 +332,64 @@ test('upper conductors need actual standing contact and alternate, rather than a
  }finally{world.destroy();}
 });
 
+test('two prompt crown hits let the player walk to and charge the opposite plate before the old timer ends',()=>{
+ const world=new PhysicsWorld(Matter,arena(),{difficulty:'easy',runState:{hp:4,bossProgress:{engine:3}}});try{
+  const input=(w,s,m)=>{
+   const next=controls(w,s,m);
+   if(next.move&&Math.abs(next.move)<1)next.move=s.player.facing===Math.sign(next.move)?0:Math.sign(next.move);
+   return next;
+  };
+  const first=play(world,s=>s.boss.core.open,{input});
+  assert.equal(first.state.boss.stage,'crown');assert.equal(world.boss.nextConductor,1);
+  const sequence=first.events.filter(e=>e.type==='bossMechanism'&&e.kind==='conductor').map(e=>e.mechanismId.at(-1));
+  for(const hpAfterHits of [4,2]){
+   const deadline=world.boss.exposureUntil;
+   const hits=play(world,s=>s.boss.hp===hpAfterHits,{input});
+   assert.equal(hits.events.filter(e=>e.type==='bossHit').length,2);
+   assert.equal(world.boss.core.open,false);assert.equal(world.boss.damageThisPattern,2);
+   assert.ok(world.boss.musicTime<deadline-2,'both hits must be taken promptly, leaving a real unused timer');
+   const required=world.boss.nextConductor,serial=world.boss.exposureSerial;
+   let contactAt=null;
+   const crossed=play(world,()=>world.boss.exposureSerial>serial,{input:(w,s,m)=>{
+    const plate=s.boss.mechanisms.find(item=>item.kind==='conductor'&&item.required);
+    if(plate?.progress>0&&contactAt===null)contactAt=w.time;
+    return input(w,s,m);
+   }});
+   const charges=crossed.events.filter(e=>e.type==='bossMechanism'&&e.kind==='conductor');
+   assert.equal(charges.length,1);sequence.push(charges[0].mechanismId.at(-1));
+   assert.equal(charges[0].mechanismId,world.boss.conductors[required].id);
+   assert.equal(world._standsOn(world.player,world.boss.conductors[required].body),true);
+   assert.ok(contactAt!==null&&world.time-contactAt>=.27,'the next plate still needs approximately 0.3 seconds of real contact');
+   assert.ok(world.boss.musicTime<deadline,'charging must not wait for the spent opening to time out');
+   assert.equal(world.boss.hp,hpAfterHits,'operating a plate must not deal automatic damage');
+   assert.equal(world.boss.core.open,true);assert.equal(world.boss.damageThisPattern,0);
+   assert.equal(crossed.events.some(e=>['heal','repair'].includes(e.type)),false);
+  }
+  assert.deepEqual(sequence,['1','2','1']);assert.equal(world.boss.hp,2);assert.equal(world.won,false);
+ }finally{world.destroy();}
+});
+
+test('shell and heart keep their three-damage exposure cap and original deadlines',()=>{
+ for(const phase of [1,2]){
+  const world=phase===1?new PhysicsWorld(Matter,arena()):attackArena(2);try{
+   const boss=world.boss;
+   if(phase===1){world.interactNear();for(const lock of boss.feedLocks)lock.charged=true;}
+   else {boss.counterweight.latched=true;boss.counterweight.active=false;boss.relay.charged=true;}
+   boss._clearAttacks();boss.nextPatternBeat=Infinity;boss._expose(6);
+   const deadline=boss.exposureUntil,hp=boss.hp;
+   for(let hit=0;hit<3;hit++){
+    if(hit)advance(world,.45);
+    assert.equal(boss._receiveHit(1,{kind:'melee'}),true);
+   }
+   assert.equal(boss.hp,hp-3);assert.equal(boss.damageThisPattern,3);assert.equal(boss.core.open,false);
+   assert.equal(boss.exposureUntil,deadline);
+   advance(world,.5);
+   assert.ok(boss.musicTime<deadline);assert.equal(boss._receiveHit(1,{kind:'melee'}),false);
+   assert.equal(boss.hp,hp-3);assert.equal(boss.exposureUntil,deadline);
+  }finally{world.destroy();}
+ }
+});
+
 test('HP zero still requires the reachable breaker, its full destruction sequence, and an exit',()=>{
  const world=new PhysicsWorld(Matter,arena({cinematics:LEVELS.find(level=>level.id==='engine').cinematics}));try{
   const result=reach(world,'finisher'),hp=result.state.combat.hp;
@@ -358,7 +416,9 @@ test('normal inputs and public scene skips finish all three arenas from main-rou
   assert.ok(events.some(e=>e.type==='parry'));assert.ok(events.some(e=>e.type==='bossHit'&&e.method==='melee'));
   assert.equal(events.some(e=>e.type==='bossHit'&&e.method==='grapple'),false);assert.equal(events.some(e=>e.type==='heal'),false);assert.equal(events.some(e=>e.type==='repair'),false);
   assert.ok(events.some(e=>e.type==='bossAttack'&&e.phase===3&&e.pattern==='debris'));
-  assert.ok(events.some(e=>e.type==='bossDebris'&&e.action==='drop'));
+  // Promptly reaching the next conductor may cancel this committed warning
+  // before impact. The dedicated debris cases below still exercise live falls.
+  assert.ok(events.some(e=>e.type==='bossDebris'&&e.action==='warning'));
   const hitTime=events.filter(e=>e.type==='bossHit').at(-1).time,finishTime=events.find(e=>e.type==='bossFinish'&&e.action==='triggered').time,defeatTime=events.find(e=>e.type==='bossDefeated').time;
   assert.ok(finishTime>hitTime);assert.ok(defeatTime-finishTime>=3.2);
   assert.ok(result.frames.some(s=>s.boss.arena.mode==='fractured'));assert.ok(result.frames.some(s=>s.boss.arena.mode==='rooftop'));

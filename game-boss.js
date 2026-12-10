@@ -284,12 +284,16 @@ export class BossEncounter {
     }
     if (this.stage !== 'crown') return;
     for (const plate of this.conductors) {
+      // Spending this opening's two hits completes the circuit. The next
+      // indicated plate can charge immediately, while an unused opening still
+      // owns its full timer. Contact time and alternating sides stay required.
+      const canGround = this.musicTime >= this.exposureUntil || (!this.core.open && this.damageThisPattern >= 2);
       plate.required = plate.index === this.nextConductor;
       const feet = this.world.player.bounds.max.y;
       plate.active = this.world._standsOn(this.world.player, plate.body) && feet > plate.y - plate.h / 2 - 5 && feet < plate.y + 12;
-      if (plate.required && this.musicTime >= this.exposureUntil && plate.active) plate.progress = clamp(plate.progress + dt / .3);
+      if (plate.required && canGround && plate.active) plate.progress = clamp(plate.progress + dt / .3);
       else if (plate.required && !plate.active) plate.progress = Math.max(0, plate.progress - dt * 2);
-      if (plate.required && plate.progress >= 1 && this.musicTime >= this.exposureUntil) {
+      if (plate.required && plate.progress >= 1 && canGround) {
         plate.charged = true; plate.progress = 0; this.nextConductor = 1 - plate.index;
         this._emit('bossMechanism', { mechanismId: plate.id, kind: plate.kind, action: 'grounded', x: plate.x, y: plate.y, phase: this.phase });
         this._expose(6);
