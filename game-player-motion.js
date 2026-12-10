@@ -121,13 +121,24 @@ export function getPlayerPose(player, options = {}) {
   // extension, then yield only enough at the stride extremes to keep both
   // physical soles planted. A strike lowers into its authored brace smoothly.
   const attackBrace = a ? ease(a.progress / .18) * ease((1 - a.progress) / .18) : 0;
-  const rise = 7.5 * (1 - attackBrace) * (1 - death);
+  const rise = 9.5 * (1 - attackBrace) * (1 - death);
   const hipX = (a?.hipTravel || 0) - recoil * 3 + death * 7;
   let hipY = -3 - rise + bob + land * 2.4 + death * 18;
   if (!a && !airborne && !rope && !dash?.active && death === 0) {
     for (const [foot, side] of [[backFoot, -1], [frontFoot, 1]]) {
       const dx = foot.x - (hipX + side * 4);
       hipY = Math.max(hipY, foot.y - Math.sqrt(Math.max(0, 30.85 ** 2 - dx ** 2)));
+    }
+  }
+  if (a && death === 0) {
+    // A wider attack stance needs slightly more knee room than idle. Yield
+    // only the required fraction of a pixel at its entry/recovery so raising
+    // the resting pose never pulls the authored strike boot off its contact.
+    const targets = [[point(-11 + a.hipTravel * .3, STANCE_Y), -1],
+      [point(a.footX, a.kick ? mix(STANCE_Y, -3, a.drive) : STANCE_Y), 1]];
+    for (const [foot, side] of targets) {
+      const dx = foot.x - (hipX + side * 4);
+      hipY = Math.max(hipY, foot.y - Math.sqrt(Math.max(0, 30.99 ** 2 - dx ** 2)));
     }
   }
   const hip = point(hipX, hipY);

@@ -30,6 +30,7 @@ export class BossEncounter {
     this.shellHp = this.shellMaxHp; this.heartHp = this.heartMaxHp; this.crownHp = this.crownMaxHp;
     this.hp = this.shellHp; this.maxHp = this.shellMaxHp;
     this.stage = 'intro'; this.phase = 1; this.defeated = false;
+    this.dialoguePending = false;
     this.arena = { left: 100, right: (world.level.width || 1800) - 100, floorY: 620, ...definition.arena };
     this.baseFloorY = this.arena.floorY; this.combatFloorY = this.baseFloorY; this.arenaMode = 'hall';
     this.arenaBlocks = []; this.arenaLifts = []; this.originalFloor = null; this.arenaStarted = world.time;
@@ -72,10 +73,34 @@ export class BossEncounter {
   get playerHp() { return this.world.combat.hp; }
   get playerMaxHp() { return this.world.combat.maxHp; }
   get invulnerableUntil() { return this.world.combat.invulnerableUntil; }
-  get inputLocked() { return LOCKED.has(this.stage); }
-  get name() { return this.phase === 1 ? '봉인기관' : this.phase === 2 ? '초침' : '초침 · 최종명령'; }
+  get inputLocked() { return this.dialoguePending ? !!this.world.cinematic : LOCKED.has(this.stage); }
+  get name() { return this.phase === 1 ? '중앙기관' : '초침'; }
   get subtitle() { return this.phase === 1 ? 'THE SEALING ENGINE' : this.phase === 2 ? 'THE SECOND HAND' : 'THE FINAL COMMAND'; }
   _emit(type, detail = {}) { this.world._emit(type, { id: this.id, ...detail }); }
+
+  queueIntroduction() {
+    if (!this.world.level.cinematics?.bossIntro) return;
+    this.dialoguePending = this.world.queueCinematic('bossIntro', {
+      actorId: this.id, focus: () => ({ x: this.shellX, y: this.shellY }),
+      onComplete: () => { this.dialoguePending = false; this._beginShell(); this.dialogueRecoveryBeats = 2; },
+    });
+    if (!this.dialoguePending) this._beginShell();
+  }
+
+  _queuePhaseDialogue(kind) {
+    this.dialoguePending = this.world.queueCinematic(kind, {
+      actorId: this.id, focus: () => ({ x: this.x, y: this.y }),
+      onComplete: () => {
+        this.dialoguePending = false;
+        // The score may keep playing while the reader waits. Give the next
+        // attack its entire warning instead of resuming a stale beat budget.
+        this.lastPosition = null;
+        this.nextPatternBeat = this.beatIndex + 3;
+        this.dialogueRecoveryBeats = 3;
+      },
+    });
+    if (this.dialoguePending) this._clearAttacks();
+  }
 
   _createPiston(index) {
     const x = this.shellX + (index ? 250 : -250), homeY = 95, w = 116, h = 70;
@@ -237,14 +262,14 @@ export class BossEncounter {
   }
   _updateMechanisms(dt, reelInput = 0) {
     const item = this.counterweight;
-    if (this.stage === 'heart' && item?.active && !item.latched) {
+    if (['hatching', 'heart'].includes(this.stage) && item?.active && !item.latched) {
       const body = item.body;
       this.M.Body.setPosition(body, { x: item.x, y: clamp(body.position.y, item.homeY - 5, item.latchY + 4) });
       this.M.Body.setVelocity(body, { x: 0, y: body.velocity.y });
       const desiredY = clamp((item.homeY - body.position.y) * .045, -2, 2);
       this.M.Body.applyForce(body, body.position, { x: 0, y: -body.mass * .0015 + (desiredY - body.velocity.y) * body.mass * .00045 });
       item.y = body.position.y; item.progress = clamp((item.y - item.homeY) / (item.latchY - item.homeY));
-      const pulling = this.world.rope?.targetId === item.id && this.world.rope.tension > .005 && reelInput > 0;
+      const pulling = this.stage === 'heart' && this.world.rope?.targetId === item.id && this.world.rope.tension > .005 && reelInput > 0;
       item.held = pulling && item.progress >= .95 ? item.held + dt : 0;
       if (item.held >= .1) {
         item.latched = true; item.progress = 1; item.y = item.latchY;
@@ -516,9 +541,14 @@ export class BossEncounter {
     this.waiting = clock.waiting; this.beatIndex = clock.index; this.beatPhase = clock.phase;
     this.cycleIndex = clock.waiting ? 0 : Math.floor(clock.position / 8); this.cycleBeat = clock.waiting ? 0 : mod(clock.position, 8);
     this._musicDynamics();
+    if (this.dialogueRecoveryBeats) {
+      this.nextPatternBeat = Math.max(2, clock.index + this.dialogueRecoveryBeats);
+      this.lastPosition = clock.position;
+      this.dialogueRecoveryBeats = 0;
+    }
     const seek = this.lastPosition !== null && (clock.position < this.lastPosition - .1 || clock.position - this.lastPosition > 2);
-    if (seek && !this.inputLocked && !this.defeated) { this._clearAttacks(); this._setOpen(false); this.exposureUntil = 0; this.nextPatternBeat = clock.index + 2; this.attackState = 'waiting'; }
-    if (this.inputLocked) {
+    if (seek && !this.inputLocked && !this.dialoguePending && !this.defeated) { this._clearAttacks(); this._setOpen(false); this.exposureUntil = 0; this.nextPatternBeat = clock.index + 2; this.attackState = 'waiting'; }
+    if (!this.dialoguePending && this.inputLocked) {
       this.transitionProgress = clamp((this.world.time - this.transitionStart) / this.transitionDuration);
       if (this.stage === 'hatching' && this.transitionProgress >= .38) this._fractureArena();
       if (this.stage === 'destroying') this._updateDestruction();
@@ -528,7 +558,7 @@ export class BossEncounter {
         else if (this.stage === 'ascending') this._releaseCrown(clock.index);
         else if (this.stage === 'destroying') this._defeat();
       }
-    } else if (!this.defeated && this.stage !== 'finisher' && !clock.waiting) {
+    } else if (!this.dialoguePending && !this.defeated && this.stage !== 'finisher' && this.stage !== 'intro' && !clock.waiting) {
       if (this.lastPosition === null || seek || this.lastPosition < 0) {
         if (clock.index >= this.nextPatternBeat) this._onBeat(clock.index);
       } else for (let beat = Math.floor(this.lastPosition) + 1; beat <= clock.index; beat++) this._onBeat(beat);
@@ -630,6 +660,10 @@ export class BossEncounter {
   }
   hitPlayer(x, source) { return this.world.combat.damagePlayer({ x, source }); }
   afterStep(dt, reelInput) {
+    // The conductor already exists while the shell splits. Keep its physical
+    // suspension working before combat unlocks; otherwise it falls below the
+    // room, freezes there during dialogue, then snaps back on the next frame.
+    if (this.stage === 'hatching') this._updateMechanisms(dt, 0);
     if (this.inputLocked || this.defeated || this.stage === 'finisher') return;
     this._updateMechanisms(dt, reelInput);
     const playerShape = this.world.player.parts.find(part => part !== this.world.player && !part.isSensor) || this.world.player;
@@ -663,7 +697,7 @@ export class BossEncounter {
     this.core.pullProgress = 0;
   }
   _receiveHit(damage, hit = {}) {
-    if (!['melee', 'reflected'].includes(hit.kind) || this.defeated || this.inputLocked || this.stage === 'finisher' || !this.core.open || this.world.time < this.damageUntil) return false;
+    if (!['melee', 'reflected'].includes(hit.kind) || this.defeated || this.inputLocked || this.dialoguePending || this.stage === 'finisher' || !this.core.open || this.world.time < this.damageUntil) return false;
     const budget = this.phase === 3 ? 2 : 3;
     const amount = Math.min(Math.max(1, damage), budget - this.damageThisPattern, this.hp);
     if (amount <= 0) return false;
@@ -702,7 +736,7 @@ export class BossEncounter {
     this.hatchStart = this.musicTime; this.hatchEnd = this.transitionMusicEnd; this.hatchWorldStart = this.world.time;
     this._emit('bossHatch', { x: this.shellX, y: this.shellY, duration: this.hatchEnd - this.musicTime, nextName: '초침', nextSubtitle: 'THE SECOND HAND' });
   }
-  _releaseHeart(beat) {
+  _releaseHeart(beat, { cinematic = true } = {}) {
     this.stage = 'heart'; this.phase = 2; this.hp = this.heartHp; this.maxHp = this.heartMaxHp; this.w = 112; this.h = 220;
     this.transitionProgress = 1; this.patternIndex = -1; this.pattern = 'barrage'; this.nextPatternBeat = beat + 3; this.attackState = 'waiting';
     this.M.Composite.remove(this.world.world, this.coreBody);
@@ -718,26 +752,28 @@ export class BossEncounter {
     if (this.centralDeck) this._moveBlock(this.centralDeck, this.combatFloorY + this.centralDeck.h / 2, 1 / 120);
     this.world.combat.grantInvulnerability(1.2);
     this._emit('bossPhase', { phase: 2, stage: this.stage, x: this.shellX, y: this.shellY, hp: this.hp, maxHp: this.maxHp, name: this.name, subtitle: this.subtitle });
+    if (cinematic) this._queuePhaseDialogue('bossPhase2');
   }
   _ascend() {
     this._transition('ascending', 2.8, 4); this._raiseArena();
     this.heartTarget = { x: this.shellX, y: this.combatFloorY - 130 };
     this._emit('bossArena', { phase: 3, mode: 'ascending', x: this.shellX, y: this.combatFloorY, duration: this.transitionDuration });
   }
-  _releaseCrown(beat) {
+  _releaseCrown(beat, { cinematic = true } = {}) {
     this.stage = 'crown'; this.phase = 3; this.hp = this.crownHp; this.maxHp = this.crownMaxHp;
     this.patternIndex = -1; this.pattern = 'debris'; this.attackState = 'waiting'; this.nextPatternBeat = beat + 3; this.transitionProgress = 1;
     this._emit('bossPhase', { phase: 3, stage: this.stage, x: this.x, y: this.y, hp: this.hp, maxHp: this.maxHp, name: this.name, subtitle: this.subtitle });
+    if (cinematic) this._queuePhaseDialogue('bossPhase3');
   }
   resumePhase(phase) {
     if (phase < 2) return;
     this._clearAttacks();
     this.shellHp = 0;
-    this._releaseHeart(0);
+    this._releaseHeart(0, { cinematic: false });
     if (phase >= 3) {
       this.heartHp = 0;
       this._raiseArena();
-      this._releaseCrown(0);
+      this._releaseCrown(0, { cinematic: false });
       if (this.centralDeck) this._moveBlock(this.centralDeck, this.combatFloorY + this.centralDeck.h / 2, 1 / 120);
     }
     const spawn = phase >= 3 ? { x: this.shellX, y: this.combatFloorY - 30 } : { x: 250, y: this.baseFloorY - 30 };
@@ -759,7 +795,10 @@ export class BossEncounter {
     this._emit('bossOverload', { action: 'ready', x: this.x, y: this.y, strength: 1.3, material: 'metal', phase: 3 });
   }
   interactNear() {
-    if (this.stage === 'intro') { this._beginShell(); return true; }
+    if (this.stage === 'intro') {
+      if (this.dialoguePending || this.world.cinematic) return false;
+      this._beginShell(); return true;
+    }
     if (['hatching', 'ascending'].includes(this.stage) && this.transitionProgress >= .15) {
       this.transitionProgress = 1;
       if (this.stage === 'hatching') this._releaseHeart(this.beatIndex);
@@ -787,11 +826,11 @@ export class BossEncounter {
   getState() {
     const invulnerableFor = Math.max(0, this.world.combat.invulnerableUntil - this.world.time);
     const labels = { intro: '봉인의 문턱', shell: '유압 봉인', hatching: '외피 붕괴', heart: '끊어진 중계회로', ascending: '상부 회랑 상승', crown: '최종명령', finisher: '마지막 차단기', destroying: '명령망 붕괴', defeated: '다시 흐르는 시간' };
-    const objective = this.stage === 'intro' ? '유압 공급선 두 곳을 확인하세요' : this.stage === 'shell' ? this._unshielded() ? '노출된 코어에 렌치·반사' : `공급잠금 ${this.feedLocks.filter(lock => lock.charged).length}/2 · 낙하 유도` : this.stage === 'hatching' ? '외피가 무너집니다' : this.stage === 'heart' ? !this.counterweight?.latched ? '도체 추를 갈고리로 내려 고정' : !this.relay?.charged ? '톱니탄을 반사해 중계기 충전' : '이동하는 심장에 렌치·반사' : this.stage === 'ascending' ? '상부 회랑이 올라갑니다' : this.stage === 'crown' ? this.core.open ? '접지 완료 · 심장에 반격' : `${this.nextConductor ? '오른쪽' : '왼쪽'} 접지판 위에서 충전` : this.stage === 'finisher' ? '중앙 차단기에서 F' : this.stage === 'destroying' ? '최종명령을 끊었습니다' : '오른쪽 출구로 이동';
+    const objective = this.stage === 'intro' ? '유압 공급선 두 곳을 확인하세요' : this.stage === 'shell' ? this._unshielded() ? '노출된 코어에 렌치·반사' : `공급잠금 ${this.feedLocks.filter(lock => lock.charged).length}/2 · 낙하 유도` : this.stage === 'hatching' ? '외피가 무너집니다' : this.stage === 'heart' ? !this.counterweight?.latched ? '추에 줄을 걸고 옆으로 당기세요' : !this.relay?.charged ? '톱니탄을 반사해 중계기 충전' : '이동하는 심장에 렌치·반사' : this.stage === 'ascending' ? '상부 회랑이 올라갑니다' : this.stage === 'crown' ? this.core.open ? '접지 완료 · 심장에 반격' : `${this.nextConductor ? '오른쪽' : '왼쪽'} 접지판 위에서 충전` : this.stage === 'finisher' ? '중앙 차단기에서 F' : this.stage === 'destroying' ? '최종명령을 끊었습니다' : '오른쪽 출구로 이동';
     const transitionSkip = ['hatching', 'ascending'].includes(this.stage) && this.transitionProgress >= .15;
-    const interaction = this.stage === 'intro' || transitionSkip ? { id: `${this.id}-intro`, x: this.world.player.position.x, y: this.world.player.position.y, label: transitionSkip ? '전환 건너뛰기' : '소개 건너뛰기', inRange: true } : this.stage === 'finisher' ? { id: this.breaker.id, x: this.breaker.x, y: this.breaker.y, label: '최종명령 차단', inRange: Math.hypot(this.world.player.position.x - this.breaker.x, this.world.player.position.y - this.breaker.y) <= 105 } : null;
+    const interaction = this.stage === 'intro' && !this.dialoguePending || transitionSkip ? { id: `${this.id}-intro`, x: this.world.player.position.x, y: this.world.player.position.y, label: transitionSkip ? '전환 건너뛰기' : '소개 건너뛰기', inRange: true } : this.stage === 'finisher' ? { id: this.breaker.id, x: this.breaker.x, y: this.breaker.y, label: '최종명령 차단', inRange: Math.hypot(this.world.player.position.x - this.breaker.x, this.world.player.position.y - this.breaker.y) <= 105 } : null;
     const material = item => ({ id: item.id, x: item.body.position.x, y: item.body.position.y, w: item.w, h: item.h, kind: 'bossArena', role: item.role, active: item.active, angle: item.body.angle, velocity: { ...item.velocity }, progress: item.progress || 0 });
-    const mechanisms = [...this.feedLocks, ...(this.counterweight ? [this.counterweight] : []), ...(this.relay ? [this.relay] : []), ...this.conductors, this.breaker].map(item => ({ id: item.id, kind: item.kind, x: item.body?.position.x ?? item.x, y: item.body?.position.y ?? item.y, w: item.w, h: item.h, active: !!item.active, charged: !!item.charged, latched: !!item.latched, progress: finite(item.progress), required: !!item.required, interactable: item.kind === 'breaker' && this.stage === 'finisher', homeY: item.homeY, latchY: item.latchY, hint: item.kind === 'feedLock' ? item.charged ? '공급 차단' : '피스톤 유도' : item.kind === 'counterweight' ? item.latched ? '도체 고정' : '갈고리로 내려 고정' : item.kind === 'relay' ? item.charged ? '중계 충전' : '톱니탄 반사' : item.kind === 'conductor' ? item.required ? '여기서 접지' : '다음 접지판' : 'F · 최종명령 차단' }));
+    const mechanisms = [...this.feedLocks, ...(this.counterweight ? [this.counterweight] : []), ...(this.relay ? [this.relay] : []), ...this.conductors, this.breaker].map(item => ({ id: item.id, kind: item.kind, x: item.body?.position.x ?? item.x, y: item.body?.position.y ?? item.y, w: item.w, h: item.h, active: !!item.active, charged: !!item.charged, latched: !!item.latched, progress: finite(item.progress), required: !!item.required, interactable: item.kind === 'breaker' && this.stage === 'finisher', homeY: item.homeY, latchY: item.latchY, hint: item.kind === 'feedLock' ? item.charged ? '공급 차단' : '피스톤 유도' : item.kind === 'counterweight' ? item.latched ? '도체 고정' : '줄을 걸고 옆으로 당기기' : item.kind === 'relay' ? item.charged ? '중계 충전' : '톱니탄 반사' : item.kind === 'conductor' ? item.required ? '여기서 접지' : '다음 접지판' : 'F · 최종명령 차단' }));
     return {
       id: this.id, x: this.x, y: this.y, w: this.w, h: this.h, visualW: this.heartBody ? 370 : this.shellW, visualH: this.heartBody ? 280 : this.shellH,
       shellX: this.shellX, shellY: this.shellY, shellW: this.shellW, shellH: this.shellH, bodyAngle: this.bodyAngle,

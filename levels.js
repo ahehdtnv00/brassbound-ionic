@@ -349,9 +349,9 @@ LEVELS.splice(3, 0, freight, boiler);
 // outer machine and inner controller. Side aprons leave room to read an attack.
 LEVELS.push({
   id: 'engine', name: '시계탑의 심장', subtitle: 'THE CLOCKWORK ENGINE',
-  description: '봉인기관의 외피를 부수면 도시의 통제핵 초침이 깨어납니다.',
+  description: '중앙기관의 외피를 부수면 도시의 통제핵 초침이 깨어납니다.',
   hint: '낙하선과 충격파를 피하고, 공격 뒤 열린 코어를 렌치나 갈고리로 공략하세요.',
-  objective: '봉인기관의 외피를 벗기고 내부 초침을 멈추세요',
+  objective: '중앙기관의 외피를 벗기고 내부 초침을 멈추세요',
   theme: 'engine', accent: '#e0aa75', music: 'boss', difficulty: '보스',
   width: 1800, height: 900, spawn: { x: 150, y: 564 }, parTime: 240,
   sections: [
@@ -499,11 +499,11 @@ room('pendulums').puzzleClues = [plaque('g3-dive-clue', 260, 400, '조준선에�
 
 Object.assign(room('freight'), {
   parTime: 275,
-  description: '운송감독관은 모든 화물의 이동을 봉쇄했습니다. 돌진의 빈틈이나 화물의 무게를 이용해 승강기 동력을 되찾으세요.',
-  hint: '방향 레버로 화물을 보내고 감독관을 해제하세요. 동력이 돌아온 승강기는 올라타면 자동으로 출발합니다.',
+  description: '운송반장은 모든 화물의 이동을 봉쇄했습니다. 돌진의 빈틈이나 화물의 무게를 이용해 승강기 동력을 되찾으세요.',
+  hint: '방향 레버로 화물을 보내고 운송반장을 해제하세요. 동력이 돌아온 승강기는 올라타면 자동으로 출발합니다.',
   enemies: [
     defender('fr-entry-walker', 'walker', 275, 620, { left: 230, right: 360, activationX: 180 }),
-    defender('fr-warden', 'warden', 2110, 620, { groupId: 'fr-control-network', left: 1920, right: 2225, activationX: 1870, label: '운송감독관' }),
+    defender('fr-warden', 'warden', 2110, 620, { groupId: 'fr-control-network', left: 1920, right: 2225, activationX: 1870, label: '운송반장' }),
     defender('fr-belt-turret', 'turret', 3770, 620, { activationX: 3490 }),
   ],
 });
@@ -515,9 +515,9 @@ room('freight').lifts[0].endpointPause = .9;
 room('freight').levers = room('freight').levers.filter(item => item.id !== 'fr-lift-lever');
 Object.assign(room('freight').doors.find(door => door.id === 'fr-upper-gate'), { enemyGroupId: 'fr-control-network', conditionMode: 'all' });
 room('freight').sections[1].hint = '화물로 돌진을 막거나 탄을 되돌리면 장갑이 열립니다. 낮은 충격파는 점프로 넘으세요. 해제 뒤 승강기에 타면 출발합니다.';
-room('freight').tutorials.find(item => item.kind === 'lift').text = '감독관 해제 → 자동 승강기';
+room('freight').tutorials.find(item => item.kind === 'lift').text = '운송반장 해제 → 자동 승강기';
 room('freight').powerLinks = [{ id: 'fr-motor-circuit', fromEnemyId: 'fr-warden', toDeviceId: 'fr-cargo-lift', groupId: 'fr-control-network', emblem: 'freight' }];
-room('freight').puzzleClues.push({ ...plaque('fr-control-clue', 1870, 405, '감독관 해제 → 승강기 동력'), groupId: 'fr-control-network', glyph: 'power' }, plaque('fr-ram-clue', 2010, 455, '무거운 화물도 무기입니다.'), plaque('fr-order-clue', 2710, 210, '화물 정지 명령 — 통제핵 직결', 'story'));
+room('freight').puzzleClues.push({ ...plaque('fr-control-clue', 1870, 405, '운송반장 해제 → 승강기 동력'), groupId: 'fr-control-network', glyph: 'power' }, plaque('fr-ram-clue', 2010, 455, '무거운 화물도 무기입니다.'), plaque('fr-order-clue', 2710, 210, '화물 정지 명령 — 통제핵 직결', 'story'));
 
 Object.assign(room('foundry'), {
   parTime: 295,
@@ -541,20 +541,20 @@ room('boiler').puzzleClues.push(plaque('bo-command-memory', 3400, 430, '보호�
 
 Object.assign(room('observatory'), {
   parTime: 355,
-  description: '관측관은 정지한 도시를 감시합니다. 균형과 운송을 복구한 뒤, 기계를 묶은 통제망을 끊으세요.',
+  description: '감시기는 정지한 도시를 감시합니다. 균형과 운송을 복구한 뒤, 기계를 묶은 통제망을 끊으세요.',
   enemies: [
     defender('ob-entry-turret', 'turret', 390, 620, { activationX: 250, range: 340 }),
-    defender('ob-observer', 'observer', 3070, 620, { groupId: 'ob-control-network', left: 2780, right: 3135, activationX: 2730, label: '관측관' }),
+    defender('ob-observer', 'observer', 3070, 620, { groupId: 'ob-control-network', left: 2780, right: 3135, activationX: 2730, label: '감시기' }),
     defender('ob-return-walker', 'walker', 4050, 620, { left: 3920, right: 4100, activationX: 3890 }),
   ],
 });
 Object.assign(room('observatory').doors.find(door => door.id === 'ob-cargo-gate'), { enemyGroupId: 'ob-control-network', conditionMode: 'all' });
-room('observatory').sections[1].hint = '화물을 저울에 남기고 관측관을 해제하세요. 반사탄으로 두 충전기를 끄거나, 급강하 뒤 열린 핵을 타격합니다.';
-room('observatory').puzzleClues.push({ ...plaque('ob-observer-clue', 2820, 395, '화물의 무게 + 관측관 해제 → 관문'), groupId: 'ob-control-network', glyph: 'signal' }, plaque('ob-shared-core', 3320, 405, '모든 방어기계는 하나의 초침에 묶여 있다.', 'story'));
+room('observatory').sections[1].hint = '화물을 저울에 남기고 감시기를 해제하세요. 반사탄으로 두 차폐 장치를 끄거나, 급강하 뒤 열린 핵을 타격합니다.';
+room('observatory').puzzleClues.push({ ...plaque('ob-observer-clue', 2820, 395, '화물의 무게 + 감시기 해제 → 관문'), groupId: 'ob-control-network', glyph: 'signal' }, plaque('ob-shared-core', 3320, 405, '모든 방어기계는 하나의 초침에 묶여 있다.', 'story'));
 
 Object.assign(room('heart'), {
   parTime: 300,
-  description: '마지막 방어선 너머 봉인기관이 기다립니다. 두 저울에 무게를 나누고, 도시의 시간을 붙든 초침을 찾아가세요.',
+  description: '마지막 방어선 너머 중앙기관이 기다립니다. 두 저울에 무게를 나누고, 도시의 시간을 붙든 초침을 찾아가세요.',
   enemies: [
     defender('g4-first-turret', 'turret', 330, 620, { activationX: 180 }),
     defender('g4-high-drone', 'drone', 1190, 620, { left: 1000, right: 1480, activationX: 990 }),
@@ -620,9 +620,9 @@ room('gatehouse').tutorials = [
   { x: 3440, y: 385, text: '출구 →', kind: 'exit' },
 ];
 room('gatehouse').objective = '오른쪽의 푸른 출구로 이동하세요';
-room('freight').enemies.find(enemy => enemy.kind === 'warden').visualScale = 1;
+Object.assign(room('freight').enemies.find(enemy => enemy.kind === 'warden'), { visualScale: 1, label: '운송반장' });
 Object.assign(room('observatory').enemies.find(enemy => enemy.kind === 'observer'), {
-  w: 156, h: 100, stompWidth: 82, visualScale: 1, label: '관측실 수호자',
+  w: 156, h: 100, stompWidth: 82, visualScale: 1, label: '감시기',
   windup: 1.1, recovery: 1.9,
 });
 room('engine').boss.crownMaxHp = 6;
@@ -674,11 +674,11 @@ Object.assign(room('pendulums').collectibles[5], { x: 3410, y: 425 });
 
 finishChapter('freight', 3300, 3210, 550);
 Object.assign(room('freight'), {
-  parTime: 190, objective: '감독관을 멈추고 승강기 동력을 되찾으세요',
-  hint: '벨트로 화물을 보내세요. 감독관의 돌진은 상자로 막고, 장갑이 열렸을 때 타격하세요.',
+  parTime: 190, objective: '운송반장을 멈추고 승강기 동력을 되찾으세요',
+  hint: '벨트로 화물을 보내세요. 운송반장의 돌진은 상자로 막고, 장갑이 열렸을 때 타격하세요.',
   sections: [
     section('화물 배송', 0, 1730, 'F로 벨트를 오른쪽으로 돌리세요. 상자가 저울에 도착하면 문이 열립니다.'),
-    section('운송감독관', 1730, 2470, '화물 뒤에서 돌진을 기다리세요. 열린 장갑을 타격하면 승강기가 복구됩니다.'),
+    section('운송반장', 1730, 2470, '화물 뒤에서 돌진을 기다리세요. 열린 장갑을 타격하면 승강기가 복구됩니다.'),
     section('동력이 돌아온 길', 2470, 3300, '상층의 F 레버로 관문을 여세요. 더 싸우지 않고 오른쪽 출구로 갈 수 있습니다.'),
   ],
   checkpoints: [checkpoint('fr-check-b', 1810), checkpoint('fr-check-e', 3130, 470)],
@@ -689,13 +689,23 @@ room('freight').puzzleClues.find(item => item.id === 'fr-ram-clue').text = '상�
 
 finishChapter('foundry', 3750, 3650);
 Object.assign(room('foundry'), {
-  parTime: 220, objective: '주물을 상층 저울로 운반하고 주조로를 건너세요',
+  parTime: 220, objective: '주물을 냉각틀에 내려놓고 주조로를 건너세요',
+  description: '승강기 위에서 길이 갈라집니다. 주물은 아래 냉각틀로, 수리공은 건너편 작업장으로 갑니다.',
+  hint: '승강기로 올린 주물을 낮은 냉각틀에 내려놓으세요. 수리공은 홈을 뛰어넘어 관문으로 갑니다.',
   sections: [
-    section('주물을 싣기', 0, 1800, '화물을 승강기 오른쪽에 싣고 함께 올라가세요. 위층 저울에 남깁니다.'),
+    section('내려놓을 자리', 0, 1800, '승강기로 주물을 올린 뒤 냉각틀에 내려놓으세요. 홈에 들어가도 다시 올라올 수 있습니다.'),
     section('뜨거운 통로', 1800, 2800, '증기가 멎는 순간 다리로 들어가세요. 한 번에 끝까지 건넙니다.'),
     section('주조소 밖으로', 2800, 3750, '황동 고리로 마지막 틈을 넘으세요. 착지하면 출구입니다.'),
   ],
 });
+// The casting takes the lower route; its carrier takes the upper route. This
+// shallow receiving tray uses gravity and the existing load sensor, and remains
+// safe to enter and climb out of instead of adding another lethal cargo shaft.
+Object.assign(room('foundry').solids.find(item => item.id === 'fo-upper-workshop'), floor('fo-upper-workshop', 1080, 1300, 390));
+room('foundry').solids.push(floor('fo-cooling-tray', 1300, 1440, 480), floor('fo-workshop-right', 1440, 1700, 390));
+Object.assign(room('foundry').plates.find(item => item.id === 'fo-cargo-plate'), { x: 1370, y: 485, w: 140, label: '냉각틀' });
+Object.assign(room('foundry').puzzleClues.find(item => item.id === 'fo-loading-clue'), { x: 1370, y: 285, text: '주물은 아래 냉각틀로' });
+room('foundry').tutorials.find(item => item.kind === 'cargo').text = '주물을 싣고 위층으로';
 Object.assign(room('foundry').collectibles[4], { x: 3510, y: 500 });
 Object.assign(room('foundry').collectibles[5], { x: 3690, y: 515 });
 
@@ -732,12 +742,12 @@ delete room('boiler').puzzleClues.find(item => item.id === 'bo-valve-clue').sequ
 
 finishChapter('observatory', 3520, 3430);
 Object.assign(room('observatory'), {
-  parTime: 240, objective: '화물을 보내고 관측실 수호자를 해제하세요',
+  parTime: 240, objective: '화물을 보내고 감시기를 해제하세요',
   hint: '추를 왼쪽에 남겨 접점을 누르세요. 화물을 운반한 뒤 수호자의 급강하를 피하고 반격합니다.',
   sections: [
     section('기울어진 별자리', 0, 1730, '시소의 추를 왼쪽에 남기세요. 눌린 접점이 문을 엽니다.'),
     section('건너편으로', 1730, 2730, '화물을 운반차에 싣고 함께 건너세요. 도착하면 벨트로 끌어내립니다.'),
-    section('관측실 수호자', 2730, 3520, '급강하를 피하면 핵이 열립니다. 화물이 저울에 있고 수호자가 멈추면 출구가 열립니다.'),
+    section('감시기', 2730, 3520, '급강하를 피하면 핵이 열립니다. 화물이 저울에 있고 감시기가 멈추면 출구가 열립니다.'),
   ],
 });
 Object.assign(room('observatory').collectibles[4], { x: 3330, y: 470 });
@@ -771,14 +781,49 @@ const chapterRoles = {
   gatehouse: ['기본 조작', '짧은 도약과 반사', '안전한 연습'],
   counterweight: ['하중 합치기', '추 회수와 승강기', '신호 논리'],
   pendulums: ['균형과 관성', '진자와 운반차', '역방향 배송'],
-  freight: ['환경 전투', '화물로 감독관 차단', '상층 화물'],
-  foundry: ['입체 운송', '주물과 승강기', '두 회로 배분'],
+  freight: ['환경 전투', '화물로 운송반장 차단', '상층 화물'],
+  foundry: ['분리된 동선', '승강기와 낙하 적재', '두 회로 배분'],
   boiler: ['압력 조절', '유입·배기·동력 전달', '경첩의 균형'],
   observatory: ['관찰과 반격', '화물 운송과 급강하', '높은 부품'],
   heart: ['배운 기술의 조합', '세 추의 자원 배분', '연속 고리 부품'],
 };
 for (const [id, [focus, signature, optional]] of Object.entries(chapterRoles)) {
   room(id).pacing = { focus, signature, optional };
-  room(id).collectiblePurpose = '부품은 작업대에서 수리 키트·보호막·체력 확장으로 교환합니다.';
+  room(id).collectiblePurpose = '부품은 작업대에서 수리 키트·방호판·장갑 보강으로 교환합니다.';
 }
+
+// Each exchange explains why the encounter happens. Combat clues stay in the
+// machinery and live telegraphs, not in an opponent reciting its own solution.
+room('freight').cinematics = {
+  warden: { id: 'freight-intro', lines: [
+    { speaker: '운송반장', text: '운송은 끝났다. 이 길은 닫는다.' },
+    { speaker: '수리공', text: '아래 사람들은 아직 부품을 기다려.' },
+    { speaker: '운송반장', text: '내가 지키는 동안은 못 지나간다.' },
+    { speaker: '수리공', text: '그 명령, 누가 내렸는데?' },
+  ] },
+};
+room('observatory').cinematics = {
+  observer: { id: 'observatory-intro', lines: [
+    { speaker: '감시기', text: '아래층의 기계가 다시 움직이고 있다.' },
+    { speaker: '수리공', text: '멈춰 둔다고 고쳐지진 않아.' },
+    { speaker: '감시기', text: '그 움직임이 탑을 무너뜨린다.' },
+    { speaker: '수리공', text: '그래서 위로 가야 해.' },
+  ] },
+};
+room('engine').cinematics = {
+  bossIntro: { id: 'engine-intro', lines: [
+    { speaker: '중앙기관', text: '탑이 멈춘 뒤로 사고는 한 건도 없었다.' },
+    { speaker: '수리공', text: '아무도 움직일 수 없으니까.' },
+    { speaker: '중앙기관', text: '그 상태를 유지한다.' },
+    { speaker: '수리공', text: '이제 그만해. 밖에 사람이 기다려.' },
+  ] },
+  bossPhase2: { id: 'engine-phase-2', lines: [
+    { speaker: '초침', text: '네가 부순 건 도시의 보호 장치다.' },
+    { speaker: '수리공', text: '사람을 가둬 놓는 장치는 필요 없어.' },
+  ] },
+  bossPhase3: { id: 'engine-phase-3', lines: [
+    { speaker: '초침', text: '이제 내려갈 길은 없다.' },
+    { speaker: '수리공', text: '내려갈 생각 없어.' },
+  ] },
+};
 export default LEVELS;
