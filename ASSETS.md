@@ -1,0 +1,81 @@
+# BRASSBOUND · 시각 재료와 라이선스
+
+이 게임은 **강서준/Joy K · Ionic Studio**의 시계탑 세계를 위해 별도로 제작한 픽셀 아트를 사용합니다. 아래 다섯 이미지는 내장 이미지 생성기로 제작한 결과물입니다. 실물 촬영 사진이나 다른 게임에서 추출한 리소스가 아닙니다.
+
+## 배포 이미지
+
+| 파일 | 크기·형식 | 게임에서의 용도 |
+| --- | --- | --- |
+| `assets/cover.png` | 1672×941, RGB PNG | 타이틀 화면과 Open Graph 공유 표지 |
+| `assets/tower-interior.png` | 1672×941, RGB PNG | 시계탑 내부의 기계·석조 공간 배경 |
+| `assets/tower-roof.png` | 1672×941, RGB PNG | 높은 시계탑과 도시가 보이는 외부 배경 |
+| `assets/repairer-atlas.png` | 1774×887, RGBA PNG | 같은 수리공의 여덟 동작, 4열×2행 |
+| `assets/objects-atlas.png` | 1448×1086, RGBA PNG | 열두 가지 장치·아이템, 4열×3행 |
+
+캐릭터와 사물 시트에는 실제 알파 채널이 있습니다. 프레임마다 잘라낼 영역과 불투명한 내용의 범위는 `assets/repairer-atlas.json` 및 `assets/objects-atlas.json`에 기록했습니다. 이 자료는 각각의 프레임을 정렬하고 배경을 함께 잘라 그리지 않도록 사용합니다.
+
+### 캐릭터 아틀라스
+
+위쪽 행부터 왼쪽에서 오른쪽 순서입니다.
+
+1. 서 있기
+2. 달리기 — 한쪽 다리 접촉
+3. 달리기 — 통과 자세
+4. 달리기 — 반대쪽 다리 접촉
+5. 달리기 — 반대 통과 자세
+6. 점프
+7. 낙하
+8. 자석 건틀릿을 뻗어 갈고리 잡기
+
+캐릭터는 낡은 붉은 작업 코트, 짧은 목도리, 황동 단안 헬멧, 어두운 바지와 작업화를 공유합니다. 여덟 명의 서로 다른 캐릭터가 아니라 한 수리공의 동작 시트입니다.
+
+### 사물 아틀라스
+
+| 행 | 왼쪽부터 네 개의 프레임 |
+| --- | --- |
+| 첫째 행 | 금속 상자, 목재 상자, 황동 자석 고리, 에너지 코어 |
+| 둘째 행 | 압력판, 관문 프레임, 톱날, 긴 철제 보 |
+| 셋째 행 | 체크포인트 랜턴, 큰 황동 기어, 갈고리, 수리공 작업대 |
+
+시트에 포함된 모든 물체가 반드시 모든 구역에 등장하는 것은 아닙니다. 일부는 세계의 장식이나 이후 구역 구성에 사용할 수 있는 제작용 재료입니다. 지형의 충돌 형태, 줄·사슬, 장치의 상태 변화는 게임 코드가 별도로 처리합니다.
+
+## 보존한 생성 원본
+
+원본은 아래 경로에 보관합니다.
+
+- `source-assets/cover-original.png`
+- `source-assets/tower-interior-original.png`
+- `source-assets/tower-roof-original.png`
+- `source-assets/repairer-atlas-original.png`
+- `source-assets/objects-atlas-original.png`
+
+캐릭터·사물의 최종 생성 프롬프트와 제작 조건은 [source-assets/ART-PROMPTS.md](source-assets/ART-PROMPTS.md), 타이틀 아트의 최종 프롬프트는 [source-assets/COVER-PROMPT.md](source-assets/COVER-PROMPT.md)에 기록했습니다. 전체 미술 방향은 [ART_DIRECTION.md](ART_DIRECTION.md)를 참고하세요.
+
+두 시계탑 배경의 최종 생성 프롬프트는 [source-assets/ENVIRONMENT-PROMPTS.md](source-assets/ENVIRONMENT-PROMPTS.md)에 기록했습니다.
+
+이 이미지의 화풍은 오래된 황동, 짙은 건메탈, 빛바랜 붉은 코트, 제한적인 청록 신호색을 중심으로 통일했습니다. 생성 이미지를 직접 촬영한 사진이나 사람이 픽셀 하나하나를 수작업으로 찍은 원본이라고 소개하지 않습니다.
+
+## 실행 중 생성하는 표현
+
+자석 줄과 사슬의 위치, 강체의 회전, 압력판과 문의 움직임, 불꽃과 먼지, 카메라 이동은 코드로 처리합니다. 음원 파일을 가져오는 대신 `game-audio.js`에서 접촉·갈고리·코어·관문·승리 효과음을 합성합니다. 소리는 사용자 조작으로 오디오가 활성화된 뒤 재생됩니다.
+
+## 외부 코드와 글꼴
+
+### Matter.js
+
+- 버전: **0.20.0**
+- 제작: Liam Brummitt 및 기여자
+- 저장소: <https://github.com/liabru/matter-js>
+- 라이선스: MIT
+- 실행 파일: `vendor/matter.min.js`
+- 배포 라이선스: [vendor/MATTER-LICENSE.txt](vendor/MATTER-LICENSE.txt)
+
+브라우저 실행 파일과 Node.js 테스트 의존성이 같은 버전을 사용합니다. 저작권 고지와 라이선스 전문을 배포물에 포함했습니다.
+
+### 로컬 서체
+
+게임에는 `studio-serif.woff`를 포함합니다. 서체의 내부 가족 이름은 **StudioSerif**, 스타일은 **Regular**입니다. 관련 Noto CJK 저작권·라이선스 고지는 [FONT-LICENSE.txt](FONT-LICENSE.txt)에 함께 보관했습니다.
+
+## 공유 표지
+
+대표 이미지는 `assets/cover.png`입니다. 공개 배포 시 `og:image`와 Twitter large-image 카드가 이 이미지의 **공개 절대 URL**을 가리켜야 합니다. 작품 소개 등록에는 게임의 플레이 URL을 작품 링크 칸에 넣습니다. 생성 원본의 작업 경로나 비공개 미리보기 주소를 공유 카드 주소로 사용하지 않습니다.

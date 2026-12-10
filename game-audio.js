@@ -1,0 +1,260 @@
+// Small, original mechanical sounds. No external recordings and no autoplay.
+const clamp = (value, low = 0, high = 1) => Math.max(low, Math.min(high, Number.isFinite(value) ? value : low));
+
+export class GameAudio {
+  constructor({ muted = false, volume = .36 } = {}) {
+    this.muted = muted;
+    this.volume = clamp(volume);
+    this.context = null;
+    this.master = null;
+    this.noise = null;
+    this.sources = new Set();
+    this.cooldowns = new Map();
+    this.unlocked = false;
+    this.paused = false;
+    this.destroyed = false;
+    this._visibility = () => {
+      if (!this.context) return;
+      if (document.hidden) this.context.suspend().catch(() => {});
+      else if (this.unlocked && !this.muted && !this.paused) this.context.resume().catch(() => {});
+    };
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', this._visibility);
+  }
+
+  async unlock() {
+    if (this.destroyed) return false;
+    try {
+      if (!this.context) {
+        const AudioContextClass = globalThis.AudioContext || globalThis.webkitAudioContext;
+        if (!AudioContextClass) return false;
+        this.context = new AudioContextClass();
+        this.master = this.context.createGain();
+        this.master.gain.value = this.muted ? 0 : this.volume;
+        this.master.connect(this.context.destination);
+        this.noise = this.makeNoise();
+        this.wind = this.loopNoise(155, .7, 'lowpass');
+        this.motor = this.loopNoise(410, 1.3, 'bandpass');
+        this.wind.gain.gain.value = 0;
+        this.motor.gain.gain.value = 0;
+      }
+      this.unlocked = true;
+      if (!this.muted && !this.paused) {
+        await this.context.resume();
+        this.wind.gain.gain.setTargetAtTime(.016, this.context.currentTime, .7);
+      }
+      return true;
+    } catch { return false; }
+  }
+
+  makeNoise() {
+    const length = Math.ceil(this.context.sampleRate * 1.2);
+    const buffer = this.context.createBuffer(1, length, this.context.sampleRate);
+    const data = buffer.getChannelData(0);
+    let seed = 183716, brown = 0;
+    for (let i = 0; i < data.length; i++) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      const white = seed / 4294967296 * 2 - 1;
+      brown = (brown + white * .028) / 1.024;
+      data[i] = white * .48 + brown * 2.2;
+    }
+    return buffer;
+  }
+
+  loopNoise(frequency, q, type) {
+    const source = this.context.createBufferSource();
+    const filter = this.context.createBiquadFilter();
+    const gain = this.context.createGain();
+    source.buffer = this.noise;
+    source.loop = true;
+    filter.type = type;
+    filter.frequency.value = frequency;
+    filter.Q.value = q;
+    gain.gain.value = 0;
+    source.connect(filter); filter.connect(gain); gain.connect(this.master);
+    source.start();
+    return { source, filter, gain };
+  }
+
+  setMuted(muted) {
+    this.muted = !!muted;
+    if (!this.context) return;
+    const now = this.context.currentTime;
+    this.master.gain.cancelScheduledValues(now);
+    this.master.gain.setTargetAtTime(this.muted ? 0 : this.volume, now, .025);
+    if (this.muted) this.stopShots();
+    else if (this.unlocked && !this.paused && !globalThis.document?.hidden) this.context.resume().catch(() => {});
+  }
+
+  setPaused(paused) {
+    this.paused = !!paused;
+    if (!this.context) return;
+    const now = this.context.currentTime;
+    this.wind.gain.gain.setTargetAtTime(this.paused ? 0 : .016, now, .15);
+    this.motor.gain.gain.setTargetAtTime(0, now, .03);
+    if (this.paused) this.stopShots();
+  }
+
+  setVolume(volume) {
+    this.volume = clamp(volume);
+    if (this.master) this.master.gain.gain.setTargetAtTime(this.muted ? 0 : this.volume, this.context.currentTime, .025);
+  }
+
+  canPlay(name, spacing = .035) {
+    const ctx = this.context;
+    if (!ctx || !this.unlocked || this.muted || this.paused || this.destroyed || ctx.state !== 'running') return false;
+    const now = ctx.currentTime;
+    if (now - (this.cooldowns.get(name) ?? -Infinity) < spacing) return false;
+    this.cooldowns.set(name, now);
+    return true;
+  }
+
+  track(source, nodes) {
+    if (this.sources.size >= 24) {
+      const oldest = this.sources.values().next().value;
+      try { oldest?.stop(); } catch {}
+      this.sources.delete(oldest);
+    }
+    this.sources.add(source);
+    source.onended = () => {
+      this.sources.delete(source);
+      for (const node of [source, ...nodes]) { try { node.disconnect(); } catch {} }
+    };
+  }
+
+  tone({ hz = 220, end = hz, duration = .12, gain = .08, type = 'triangle', delay = 0, pan = 0 } = {}) {
+    const ctx = this.context;
+    if (!ctx || this.sources.size >= 24) return;
+    const start = ctx.currentTime + Math.max(0, delay);
+    const osc = ctx.createOscillator();
+    const envelope = ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(Math.max(20, hz), start);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(20, end), start + duration);
+    envelope.gain.setValueAtTime(0, start);
+    envelope.gain.linearRampToValueAtTime(gain, start + Math.min(.008, duration * .1));
+    envelope.gain.exponentialRampToValueAtTime(.0001, start + duration);
+    osc.connect(envelope);
+    const nodes = [envelope];
+    if (ctx.createStereoPanner) {
+      const panner = ctx.createStereoPanner();
+      panner.pan.value = clamp(pan, -1, 1);
+      envelope.connect(panner); panner.connect(this.master); nodes.push(panner);
+    } else envelope.connect(this.master);
+    this.track(osc, nodes);
+    osc.start(start); osc.stop(start + duration + .02);
+  }
+
+  impact({ frequency = 380, duration = .09, gain = .1, q = 1.2, delay = 0, type = 'bandpass' } = {}) {
+    const ctx = this.context;
+    if (!ctx || !this.noise || this.sources.size >= 24) return;
+    const start = ctx.currentTime + Math.max(0, delay);
+    const source = ctx.createBufferSource();
+    const filter = ctx.createBiquadFilter();
+    const envelope = ctx.createGain();
+    source.buffer = this.noise;
+    filter.type = type;
+    filter.frequency.value = frequency;
+    filter.Q.value = q;
+    envelope.gain.setValueAtTime(0, start);
+    envelope.gain.linearRampToValueAtTime(gain, start + .003);
+    envelope.gain.exponentialRampToValueAtTime(.0001, start + duration);
+    source.connect(filter); filter.connect(envelope); envelope.connect(this.master);
+    this.track(source, [filter, envelope]);
+    source.start(start, .04); source.stop(start + duration + .025);
+  }
+
+  jump() {
+    if (!this.canPlay('jump', .08)) return;
+    this.impact({ frequency: 680, duration: .055, gain: .055, q: .65 });
+    this.tone({ hz: 126, end: 192, duration: .09, gain: .045 });
+  }
+
+  landing(strength = 1) {
+    if (!this.canPlay('landing', .11)) return;
+    const raw = typeof strength === 'object' ? strength.strength ?? strength.speed ?? 1 : strength;
+    const force = clamp(raw > 2 ? raw / 12 : raw, .15, 1.6);
+    this.impact({ frequency: 190 + force * 75, duration: .065 + force * .035, gain: .065 + force * .06, q: .85, type: 'lowpass' });
+    this.tone({ hz: 75 + force * 13, end: 42, duration: .095, gain: .035 * force, type: 'sine' });
+  }
+
+  grapple() {
+    if (!this.canPlay('grapple', .08)) return;
+    this.impact({ frequency: 1700, duration: .045, gain: .07, q: .9 });
+    this.tone({ hz: 460, end: 322, duration: .13, gain: .075, type: 'triangle' });
+    this.tone({ hz: 862, end: 805, duration: .08, gain: .023, type: 'sine' });
+  }
+
+  release() {
+    if (!this.canPlay('release', .08)) return;
+    this.impact({ frequency: 1200, duration: .04, gain: .035, q: .7 });
+    this.tone({ hz: 235, end: 155, duration: .07, gain: .025 });
+  }
+
+  collect(index = 0) {
+    if (!this.canPlay('collect', .075)) return;
+    const semitone = [0, 3, 7][Math.abs(Number(index) || 0) % 3];
+    const base = 440 * Math.pow(2, semitone / 12);
+    this.tone({ hz: base, end: base * .998, duration: .32, gain: .085, type: 'sine' });
+    this.tone({ hz: base * 2, end: base * 1.995, duration: .18, gain: .03, type: 'triangle', delay: .035 });
+  }
+
+  checkpoint() {
+    if (!this.canPlay('checkpoint', .5)) return;
+    this.tone({ hz: 294, end: 294, duration: .26, gain: .06, type: 'sine' });
+    this.tone({ hz: 440, end: 440, duration: .34, gain: .05, type: 'sine', delay: .095 });
+  }
+
+  death() {
+    if (!this.canPlay('death', .35)) return;
+    this.motor?.gain.gain.setTargetAtTime(0, this.context.currentTime, .02);
+    this.impact({ frequency: 550, duration: .23, gain: .11, q: .7, type: 'lowpass' });
+    this.tone({ hz: 138, end: 44, duration: .33, gain: .09 });
+  }
+
+  gate(open = true) {
+    if (!this.canPlay('gate', .35)) return;
+    this.impact({ frequency: 270, duration: .36, gain: .075, q: 1.1 });
+    this.tone({ hz: open ? 92 : 132, end: open ? 132 : 72, duration: .31, gain: .05, type: 'sawtooth' });
+    this.impact({ frequency: 520, duration: .09, gain: .09, q: 1.7, delay: .29 });
+  }
+
+  win(final = false) {
+    if (!this.canPlay('win', .8)) return;
+    const notes = final ? [220, 294, 440, 587] : [220, 330, 440];
+    notes.forEach((hz, index) => {
+      this.tone({ hz, end: hz, duration: final ? 1.15 : .65, gain: .065, type: 'sine', delay: index * .12 });
+      this.tone({ hz: hz * 2, end: hz * 1.998, duration: .32, gain: .017, type: 'triangle', delay: index * .12 });
+    });
+  }
+
+  update(state = {}) {
+    if (!this.context || !this.motor || this.muted || this.paused || this.destroyed) return;
+    const rope = state.rope;
+    const tension = clamp(state.tension ?? rope?.tension ?? 0);
+    const moving = state.reeling || state.reel || 0;
+    const gain = rope && moving ? .02 + tension * .025 : rope && tension > .2 ? .008 + tension * .008 : 0;
+    const now = this.context.currentTime;
+    this.motor.gain.gain.setTargetAtTime(gain, now, .065);
+    this.motor.filter.frequency.setTargetAtTime(260 + tension * 310 + Math.abs(moving) * 90, now, .08);
+  }
+
+  stopShots() {
+    for (const source of this.sources) { try { source.stop(); } catch {} }
+    this.sources.clear();
+  }
+
+  destroy() {
+    this.destroyed = true;
+    this.stopShots();
+    for (const loop of [this.wind, this.motor]) {
+      try { loop?.source.stop(); } catch {}
+      for (const node of [loop?.source, loop?.filter, loop?.gain]) { try { node?.disconnect(); } catch {} }
+    }
+    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', this._visibility);
+    try { this.master?.disconnect(); } catch {}
+    this.context?.close().catch(() => {});
+    this.context = null;
+  }
+}
+
+export default GameAudio;
