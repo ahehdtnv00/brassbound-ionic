@@ -1,10 +1,10 @@
-import { PhysicsWorld, PHYSICS } from './game-physics.js?v=4.2.0';
-import { GameRenderer } from './game-renderer.js?v=4.2.0';
-import { GameAudio } from './game-audio.js?v=4.2.0';
-import { GameMusic, MUSIC_SCENES } from './game-music.js?v=4.2.0';
-import { LEVELS } from './levels.js?v=4.2.0';
-import { BONUS_ROOMS } from './bonus-rooms.js?v=4.2.0';
-import { normaliseRunState } from './game-run.js?v=4.2.0';
+import { PhysicsWorld, PHYSICS } from './game-physics.js?v=4.3.0';
+import { GameRenderer } from './game-renderer.js?v=4.3.0';
+import { GameAudio } from './game-audio.js?v=4.3.0';
+import { GameMusic, MUSIC_SCENES } from './game-music.js?v=4.3.0';
+import { LEVELS } from './levels.js?v=4.3.0';
+import { BONUS_ROOMS } from './bonus-rooms.js?v=4.3.0';
+import { normaliseRunState } from './game-run.js?v=4.3.0';
 
 const $ = id => document.getElementById(id);
 const canvas = $('game');
@@ -928,9 +928,10 @@ async function loadAssets() {
     ['roof', './assets/tower-roof.png'],
     ['cover', './assets/cover.png'],
     ['pipe', './assets/service-pipe.png'],
+    ['warden', './assets/warden-rig.png'],
   ];
   let loaded = 0;
-  const metadata = [['repairerMeta', './assets/repairer-atlas.json'], ['objectsMeta', './assets/objects-atlas.json'], ['mechanismsMeta', './assets/mechanisms-atlas.json'], ['bossMeta', './assets/boss-atlas.json'], ['heartMeta', './assets/heart-atlas.json'], ['enemiesMeta', './assets/enemies-atlas.json'], ['pipeMeta', './assets/service-pipe.json'], ['bossBeatMap', './music/boss-beats.json']];
+  const metadata = [['repairerMeta', './assets/repairer-atlas.json'], ['objectsMeta', './assets/objects-atlas.json'], ['mechanismsMeta', './assets/mechanisms-atlas.json'], ['bossMeta', './assets/boss-atlas.json'], ['heartMeta', './assets/heart-atlas.json'], ['enemiesMeta', './assets/enemies-atlas.json'], ['pipeMeta', './assets/service-pipe.json'], ['wardenMeta', './assets/warden-rig.json'], ['bossBeatMap', './music/boss-beats.json']];
   const progress = () => { $('loading-detail').textContent = `${++loaded} / ${items.length + metadata.length}`; };
   await Promise.all([
     ...items.map(async ([key, path]) => {

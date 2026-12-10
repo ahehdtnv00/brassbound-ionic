@@ -11,6 +11,66 @@ const hash = (a, b = 0) => {
 };
 const ready = image => !!image && (image.naturalWidth || image.width) > 0;
 
+// The warden's art is registered to its physical top, feet and projectile
+// origin. This pure pose description is shared by rendering and geometry QA.
+export function getWardenPose(enemy, motion = {}, rig = {}) {
+  const design = rig.design || {}, parts = rig.parts || {};
+  const w = enemy.w || 104, h = enemy.h || 84, unit = h / (design.bodyHeight || 84);
+  const facing = enemy.facing < 0 ? -1 : 1, floor = motion.floorY ?? enemy.y + h / 2;
+  const frame = parts.torsoClosed || { pivot: [224, 124], hips: [[126, 410], [318, 410]], shoulder: [335, 300] };
+  const lid = frame.pivot, hipSourceY = (frame.hips[0][1] + frame.hips[1][1]) / 2;
+  const torsoScale = (design.lidToHip || 50) * unit / (hipSourceY - lid[1]);
+  const torsoScaleX = torsoScale * (design.torsoWidthScale || 1);
+  const torsoX = (design.torsoOffsetX || 0) * unit;
+  const progress = clamp(enemy.stateProgress || 0, 0, 1), reduced = !!motion.reducedMotion;
+  const offline = Math.max(0, enemy.offlineTime || 0), dead = !!enemy.defeated;
+  const smooth = value => { const p = clamp(value, 0, 1); return p * p * (3 - 2 * p); };
+  const collapse = dead ? smooth(offline / .28) : 0;
+  const wreck = dead ? smooth((offline - .24) / .20) : 0;
+  const top = -h + collapse * 15 * unit;
+  const toLocal = point => ({ x: torsoX + (point[0] - lid[0]) * torsoScaleX, y: top + (point[1] - lid[1]) * torsoScale });
+  const hips = frame.hips.map(toLocal), shoulder = toLocal(frame.shoulder);
+  const windup = enemy.state === 'windup' ? smooth(progress) : 0;
+  const attackKind = enemy.attackKind || enemy.warning?.kind;
+  const chargeBrace = attackKind === 'charge' ? windup : 0;
+  const shotBrace = attackKind === 'shot' ? windup : 0;
+  const speed = Math.abs(enemy.vx || 0), moving = !dead && !reduced ? clamp(speed / 75, 0, 1) : 0;
+  const phase = (motion.distance || 0) / ((design.stepDistance || 46) * unit) * TAU;
+  const lower = parts.lowerLegBoot || { pivot: [748, 907], knee: [758, 671] };
+  const lowerScale = (design.shinKneeToSole || 19) * unit / (lower.pivot[1] - lower.knee[1]);
+  const legWidthScale = design.legWidthScale || 1;
+  const kneeVector = { x: (lower.knee[0] - lower.pivot[0]) * lowerScale * legWidthScale, y: (lower.knee[1] - lower.pivot[1]) * lowerScale };
+  const legs = hips.map((hip, index) => {
+    const side = index ? 1 : -1, step = phase + (index ? 0 : Math.PI);
+    const stride = (enemy.state === 'charge' ? 8 : 5) * unit * moving;
+    const lift = Math.max(0, Math.sin(step)) * 4.5 * unit * moving;
+    const stance = design.stance?.[index] ?? side * 2;
+    const foot = { x: hip.x + (stance + side * (chargeBrace * 5 + collapse * 4)) * unit + Math.cos(step) * stride, y: -lift };
+    const angle = lift > .05 ? Math.cos(step) * .13 : 0;
+    const c = Math.cos(angle), s = Math.sin(angle);
+    const knee = { x: foot.x + kneeVector.x * c - kneeVector.y * s, y: foot.y + kneeVector.x * s + kneeVector.y * c };
+    return { hip, knee, foot, angle, lowerScale, widthScale: legWidthScale, planted: lift <= .05, rear: index === 0 };
+  });
+  const shotAge = Math.max(0, motion.shotAge ?? Infinity);
+  const recoil = reduced || !Number.isFinite(shotAge) || shotAge >= .19 ? 0 : Math.sin(shotAge / .19 * Math.PI);
+  const muzzle = { x: w / 2 + 8, y: -h / 2 - 8 };
+  const recovering = enemy.state === 'recover' ? 1 - smooth(progress) : 0;
+  const armAngle = chargeBrace * .14 - shotBrace * .18 - recoil * .15 + recovering * .08 + (enemy.vulnerable && enemy.state !== 'fire' ? .18 : 0) + collapse * .24;
+  const armRest = { x: muzzle.x, y: muzzle.y + collapse * 15 * unit };
+  const armVector = { x: armRest.x - shoulder.x, y: armRest.y - shoulder.y };
+  // Cocking and kickback rotate the complete arm; its artwork never shrinks
+  // between frames. At the shot instant its tip is the real projectile origin.
+  const armTip = armAngle === 0 ? armRest : { x: shoulder.x + armVector.x * Math.cos(armAngle) - armVector.y * Math.sin(armAngle), y: shoulder.y + armVector.x * Math.sin(armAngle) + armVector.y * Math.cos(armAngle) };
+  const world = point => ({ x: enemy.x + point.x * facing, y: floor + point.y });
+  return { origin: { x: enemy.x, y: floor }, facing, floor, w, h, torsoScale, torsoScaleX,
+    torso: { x: torsoX, y: top }, hips, shoulder, legs, muzzle, armTip,
+    muzzleWorld: world(muzzle), cap: { x: 0, y: top, width: w },
+    capWorld: { left: enemy.x - w / 2, right: enemy.x + w / 2, y: floor + top },
+    open: !!enemy.vulnerable && !dead, dead, collapse, wreck, recoil,
+    flash: !dead && Number.isFinite(shotAge) ? clamp(1 - shotAge / .075, 0, 1) : 0,
+    world };
+}
+
 export class GameRenderer {
   constructor(canvas, assets = {}) {
     this.canvas = canvas;
@@ -453,8 +513,10 @@ export class GameRenderer {
     if (state.time === this.combatSeenAt) return;
     this.combatSeenAt = state.time;
     const hits = new Map((state.events || []).filter(event => event.type === 'enemyHit' || event.type === 'enemyStomp').map(event => [event.targetId || event.id, event]));
+    const shots = new Map((state.events || []).filter(event => event.type === 'enemyAttack' && event.kind === 'shot').map(event => [event.id, event]));
     for (const enemy of state.enemies || []) {
-      const previous = this.enemyMemory.get(enemy.id), hit = hits.get(enemy.id);
+      const previous = this.enemyMemory.get(enemy.id), hit = hits.get(enemy.id), shot = shots.get(enemy.id);
+      const deltaX = Number.isFinite(previous?.x) ? enemy.x - previous.x : 0;
       const damaged = previous && enemy.hp < previous.hp;
       if (damaged && !hit) {
         this.burst(enemy.x, enemy.y, enemy.defeated ? '#9ed0ba' : '#dfbb7c', enemy.defeated ? 11 : 5, enemy.miniboss ? .8 : .45);
@@ -464,6 +526,9 @@ export class GameRenderer {
         recoil: hit || damaged ? clamp(hit?.strength || 1, .5, 1.6) : (previous?.recoil || 0) * Math.exp(-16 * dt),
         direction: hit?.direction || enemy.impactFacing || previous?.direction || -enemy.facing,
         kind: hit?.hitKind || (hit?.type === 'enemyStomp' ? 'stomp' : previous?.kind),
+        x: enemy.x, distance: (previous?.distance || 0) + (Math.abs(deltaX) < 140 ? Math.abs(deltaX) : 0),
+        shotTime: shot ? shot.time ?? state.time : previous?.shotTime,
+        shotX: shot?.x ?? previous?.shotX, shotY: shot?.y ?? previous?.shotY,
       });
     }
     for (const event of state.events || []) {
@@ -506,8 +571,9 @@ export class GameRenderer {
   _enemy(enemy) {
     if (!this._visible(enemy.x, enemy.y, enemy.w + 80, enemy.h + 100)) return;
     const ctx = this.ctx, kind = enemy.kind || enemy.type;
+    if (kind === 'warden') { this._warden(enemy); return; }
     const recovering = enemy.state === 'recover' || enemy.state === 'stunned';
-    let frame = ({ walker: 0, drone: 4, turret: 8, warden: 12, observer: 14 })[kind] ?? 0;
+    let frame = ({ walker: 0, drone: 4, turret: 8, observer: 14 })[kind] ?? 0;
     const base = frame;
     if (enemy.defeated) frame += frame < 12 ? 3 : 1;
     else if (frame < 12) {
@@ -536,14 +602,6 @@ export class GameRenderer {
       ctx.fillStyle = 'rgba(3,10,14,.35)'; ctx.beginPath(); ctx.ellipse(enemy.x, y + height / 2 + 1, w * .44, 3, 0, 0, TAU); ctx.fill();
     }
     if (!enemy.defeated && kind === 'observer') this._observerRings(enemy, y, w, h);
-    if (!enemy.defeated && kind === 'warden') {
-      const open = enemy.shielded === false || recovering;
-      for (const side of [-1, 1]) {
-        const px = enemy.x + side * w * (.40 + (open ? .075 : 0));
-        this._bossSprite(5, px, y + h * .10, 18, h * .55, side * (open ? .16 : -.04), side > 0);
-      }
-      this._pressureGauge(enemy.x - enemy.facing * w * .32, y - h * .38, 22, enemy.shielded ? 1 : .15, open);
-    }
     ctx.save();
     if (enemy.defeated) ctx.globalAlpha = .75;
     const recoilDirection = enemy.impactFacing || memory?.direction || -enemy.facing;
@@ -569,6 +627,81 @@ export class GameRenderer {
     }
     if (warning) this._glow(enemy.x + (flying ? 0 : enemy.facing * w * .29), y - 2, 19, `rgba(231,155,92,${.08 + (enemy.warning?.progress || 0) * .15})`);
     if (enemy.hitFlash) this._glow(enemy.x, y, w * .55, 'rgba(246,223,161,.18)');
+  }
+
+  _wardenPart(name, point, scale, angle = 0, widthScale = 1) {
+    const part = this.assets.wardenMeta?.parts?.[name], image = this.assets.warden;
+    if (!part || !ready(image)) return false;
+    const [sx, sy, sw, sh] = part.sourceRect, [px, py] = part.pivot, ctx = this.ctx;
+    ctx.save(); ctx.translate(point.x, point.y); if (angle) ctx.rotate(angle); ctx.scale(scale * widthScale, scale);
+    ctx.drawImage(image, sx, sy, sw, sh, sx - px, sy - py, sw, sh); ctx.restore();
+    return true;
+  }
+
+  _wardenLink(name, from, to, widthScale = 1) {
+    const part = this.assets.wardenMeta?.parts?.[name];
+    if (!part) return;
+    const dx = part.tip[0] - part.pivot[0], dy = part.tip[1] - part.pivot[1];
+    const tx = to.x - from.x, ty = to.y - from.y;
+    const scale = Math.hypot(tx, ty) / Math.max(1, Math.hypot(dx, dy));
+    const [sx, sy, sw, sh] = part.sourceRect, ctx = this.ctx;
+    ctx.save(); ctx.translate(from.x, from.y); ctx.rotate(Math.atan2(ty, tx)); ctx.scale(scale, scale * widthScale); ctx.rotate(-Math.atan2(dy, dx));
+    ctx.drawImage(this.assets.warden, sx, sy, sw, sh, sx - part.pivot[0], sy - part.pivot[1], sw, sh); ctx.restore();
+  }
+
+  _wardenTorso(pose) {
+    const image = this.assets.warden, meta = this.assets.wardenMeta, ctx = this.ctx;
+    const frame = meta.parts[pose.open ? 'torsoOpen' : 'torsoClosed'];
+    const [sx, sy, sw, sh] = frame.sourceRect, [px, py] = frame.pivot;
+    const cutY = frame.bodyStartY, scale = pose.torsoScale;
+    // The painted lid is deliberately omitted from this crop. The same lid
+    // is drawn once below, registered to the full physical stomp surface.
+    ctx.drawImage(image, sx, cutY, sw, sy + sh - cutY,
+      pose.torso.x + (sx - px) * pose.torsoScaleX, pose.torso.y + (cutY - py) * scale, sw * pose.torsoScaleX, (sy + sh - cutY) * scale);
+    const cap = meta.parts.cap, [cx, cy, cw, ch] = cap.sourceRect;
+    const scaleX = pose.cap.width / (cap.contactX[1] - cap.contactX[0]);
+    ctx.drawImage(image, cx, cy, cw, ch,
+      pose.cap.x + (cx - cap.pivot[0]) * scaleX, pose.cap.y + (cy - cap.pivot[1]) * scale, cw * scaleX, ch * scale);
+  }
+
+  _warden(enemy) {
+    const ctx = this.ctx, meta = this.assets.wardenMeta, memory = this.enemyMemory.get(enemy.id);
+    const shotAge = Number.isFinite(memory?.shotTime) ? (this.lastState?.time ?? this.clock) - memory.shotTime : Infinity;
+    const pose = getWardenPose(enemy, { distance: memory?.distance || 0, shotAge, reducedMotion: this.reducedMotion }, meta);
+    ctx.save(); ctx.translate(pose.origin.x, pose.origin.y); ctx.scale(pose.facing, 1);
+    ctx.fillStyle = '#030b104f'; ctx.beginPath(); ctx.ellipse(0, 1, pose.w * .43, 3, 0, 0, TAU); ctx.fill();
+    if (!ready(this.assets.warden) || !meta?.parts) {
+      ctx.fillStyle = '#14252c'; for (const leg of pose.legs) ctx.fillRect(leg.foot.x - 7, -20, 14, 20);
+      ctx.fillStyle = '#264a4e'; ctx.fillRect(-34, -pose.h + 8, 68, 44);
+      ctx.fillStyle = '#b6985b'; ctx.fillRect(-pose.w / 2, -pose.h, pose.w, 8);
+      ctx.fillStyle = '#dba64b'; ctx.fillRect(24, -pose.h + 16, 6, 7); ctx.restore(); return;
+    }
+    if (pose.wreck < 1) {
+      ctx.save(); ctx.globalAlpha = 1 - pose.wreck;
+      for (const leg of pose.legs) {
+        ctx.save(); if (leg.rear) ctx.globalAlpha *= .78;
+        this._wardenLink('upperLeg', leg.hip, leg.knee, leg.widthScale);
+        this._wardenPart('lowerLegBoot', leg.foot, leg.lowerScale, leg.angle, leg.widthScale);
+        ctx.restore();
+      }
+      this._wardenTorso(pose);
+      this._wardenLink('ramArm', pose.shoulder, pose.armTip);
+      ctx.restore();
+    }
+    if (pose.wreck > 0) {
+      ctx.save(); ctx.globalAlpha = pose.wreck;
+      const wreck = meta.parts.wreck;
+      this._wardenPart('wreck', { x: 0, y: 0 }, (wreck.logicalWidth || 112) * pose.w / 104 / wreck.sourceRect[2]);
+      ctx.restore();
+    }
+    if (pose.flash > 0) {
+      const x = Number.isFinite(memory?.shotX) ? (memory.shotX - enemy.x) * pose.facing : pose.muzzle.x;
+      const y = Number.isFinite(memory?.shotY) ? memory.shotY - pose.floor : pose.muzzle.y;
+      const angle = Math.atan2((enemy.target?.y ?? pose.floor + y) - (pose.floor + y), ((enemy.target?.x ?? enemy.x + pose.facing * 200) - (enemy.x + x * pose.facing)) * pose.facing);
+      ctx.save(); ctx.translate(x, y); ctx.rotate(angle); ctx.globalAlpha = pose.flash;
+      ctx.fillStyle = '#f6dd9e'; ctx.beginPath(); ctx.moveTo(-2, -3); ctx.lineTo(8, -5); ctx.lineTo(17, 0); ctx.lineTo(8, 5); ctx.lineTo(-2, 3); ctx.closePath(); ctx.fill(); ctx.restore();
+    }
+    ctx.restore();
   }
 
   _enemyTopArmor(enemy) {
@@ -639,16 +772,18 @@ export class GameRenderer {
     for (const enemy of enemies) {
       const warning = enemy.warning;
       if (!warning || enemy.defeated || !this._visible(enemy.x, enemy.y, 450, 300)) continue;
-      const dx = warning.toX - warning.x, dy = warning.toY - warning.y;
+      const warden = (enemy.kind || enemy.type) === 'warden';
+      const origin = warden && warning.kind === 'shot' ? { x: enemy.x + (enemy.facing < 0 ? -1 : 1) * (enemy.w / 2 + 8), y: enemy.y - 8 } : warning;
+      const dx = warning.toX - origin.x, dy = warning.toY - origin.y;
       const length = Math.max(1, Math.hypot(dx, dy)), p = clamp(warning.progress || 0, 0, 1);
       ctx.save(); ctx.strokeStyle = `rgba(224,161,110,${.20 + p * .3})`; ctx.lineWidth = 1;
       ctx.setLineDash([4, 8]);
-      ctx.beginPath(); ctx.moveTo(warning.x + dx / length * enemy.w * .4, warning.y + dy / length * enemy.w * .4);
+      ctx.beginPath(); ctx.moveTo(origin.x + (warden && warning.kind === 'shot' ? 0 : dx / length * enemy.w * .4), origin.y + (warden && warning.kind === 'shot' ? 0 : dy / length * enemy.w * .4));
       ctx.lineTo(warning.toX, warning.toY); ctx.stroke(); ctx.setLineDash([]);
       const r = warning.kind === 'dive' ? enemy.w * .45 : 8;
       ctx.beginPath(); ctx.arc(warning.toX, warning.toY, r, -.8, .8); ctx.arc(warning.toX, warning.toY, r, Math.PI - .8, Math.PI + .8); ctx.stroke();
       ctx.fillStyle = '#e1b77f';
-      for (let i = 0; i < 3; i++) if (p >= i / 3) ctx.fillRect(enemy.x - 8 + i * 6, enemy.y - enemy.h / 2 - 7, 3, 2);
+      if (!warden) for (let i = 0; i < 3; i++) if (p >= i / 3) ctx.fillRect(enemy.x - 8 + i * 6, enemy.y - enemy.h / 2 - 7, 3, 2);
       ctx.restore();
     }
   }

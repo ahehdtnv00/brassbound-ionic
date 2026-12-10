@@ -120,3 +120,7 @@ v4의 배관·보상 보관함·회로·파열·접지판은 기존 아틀라스
 ## v4.2 열린 토관
 
 `assets/service-pipe.png`는 이 게임을 위해 내장 이미지 생성기로 새로 만든 투명 픽셀 그림입니다. 청록 강철 몸체, 닳은 황동 테두리와 어두운 내부를 표현합니다. 원본 RGBA는 그대로 보존하고, `assets/service-pipe.json`의 영역·입구 위치를 사용해 실제 충돌 크기에 맞춰 그립니다. 캐릭터를 관 속으로 가리는 순서와 입출구 동작은 게임 코드가 처리합니다. 최종 프롬프트와 파일 기록은 [source-assets/SERVICE-PIPE-PROMPT.md](source-assets/SERVICE-PIPE-PROMPT.md)에 있습니다.
+
+## v4.3 운송감독관
+
+`assets/warden-rig.png`는 이 게임을 위해 새로 생성한 투명 부품 원화입니다. 같은 캐릭터의 닫힌 몸통·열린 몸통·유압 팔·윗다리·아랫다리와 발·정지한 잔해를 포함합니다. 원본 이미지를 그대로 보존하고, `assets/warden-rig.json`의 부착점을 사용해 실제 상판·발바닥·포구 위치에 맞추어 조립합니다. 걷기와 사격 반동은 실제 이동 및 발사 이벤트를 따르며 장갑 노출은 실제 취약 상태를 따릅니다. 생성 프롬프트와 제작 기록은 [source-assets/WARDEN-ART-PROMPT.md](source-assets/WARDEN-ART-PROMPT.md)에 있습니다.

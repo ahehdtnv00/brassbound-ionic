@@ -620,7 +620,7 @@ room('gatehouse').tutorials = [
   { x: 3440, y: 385, text: '출구 →', kind: 'exit' },
 ];
 room('gatehouse').objective = '오른쪽의 푸른 출구로 이동하세요';
-room('freight').enemies.find(enemy => enemy.kind === 'warden').visualScale = 1.2;
+room('freight').enemies.find(enemy => enemy.kind === 'warden').visualScale = 1;
 room('observatory').enemies.find(enemy => enemy.kind === 'observer').visualScale = 1.25;
 room('engine').boss.crownMaxHp = 6;
 export default LEVELS;
