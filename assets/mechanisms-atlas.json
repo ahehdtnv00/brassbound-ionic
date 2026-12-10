@@ -1,0 +1,139 @@
+{
+  "image": "mechanisms-atlas.png",
+  "width": 1774,
+  "height": 887,
+  "columns": 4,
+  "rows": 2,
+  "cellFrames": [
+    {
+      "index": 0,
+      "name": "conveyor",
+      "sourceRect": [
+        0,
+        0,
+        444,
+        444
+      ],
+      "opaqueBounds": [
+        15,
+        207,
+        417,
+        109
+      ]
+    },
+    {
+      "index": 1,
+      "name": "lift",
+      "sourceRect": [
+        444,
+        0,
+        443,
+        444
+      ],
+      "opaqueBounds": [
+        13,
+        194,
+        417,
+        114
+      ]
+    },
+    {
+      "index": 2,
+      "name": "lever",
+      "sourceRect": [
+        887,
+        0,
+        443,
+        444
+      ],
+      "opaqueBounds": [
+        121,
+        41,
+        216,
+        350
+      ]
+    },
+    {
+      "index": 3,
+      "name": "steam-nozzle",
+      "sourceRect": [
+        1330,
+        0,
+        444,
+        444
+      ],
+      "opaqueBounds": [
+        91,
+        81,
+        296,
+        309
+      ]
+    },
+    {
+      "index": 4,
+      "name": "fragile",
+      "sourceRect": [
+        0,
+        444,
+        444,
+        443
+      ],
+      "opaqueBounds": [
+        15,
+        190,
+        415,
+        84
+      ]
+    },
+    {
+      "index": 5,
+      "name": "pressure-gauge",
+      "sourceRect": [
+        444,
+        444,
+        443,
+        443
+      ],
+      "opaqueBounds": [
+        86,
+        40,
+        273,
+        358
+      ]
+    },
+    {
+      "index": 6,
+      "name": "checkpoint-sign",
+      "sourceRect": [
+        887,
+        444,
+        443,
+        443
+      ],
+      "opaqueBounds": [
+        107,
+        26,
+        231,
+        375
+      ]
+    },
+    {
+      "index": 7,
+      "name": "bridge-support",
+      "sourceRect": [
+        1330,
+        444,
+        444,
+        443
+      ],
+      "opaqueBounds": [
+        34,
+        63,
+        376,
+        311
+      ]
+    }
+  ],
+  "transparentBackground": true,
+  "notes": "Original pixels are preserved. opaqueBounds derive from alpha>=128 for runtime Canvas sprite crops."
+}
