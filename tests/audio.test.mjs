@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { GameAudio, FOLEY_SAMPLES } from '../game-audio.js';
+import { GameAudio, FOLEY_SAMPLES, COMBAT_SAMPLES, SFX_SAMPLES } from '../game-audio.js';
 
 // A Web Audio graph stand-in verifies lifecycle and scheduled sources without
 // claiming to audition a browser's audio output. PCM assets are checked below.
@@ -33,7 +33,22 @@ class Context {
   createBiquadFilter() { return new Node(this, 'filter'); }
   createStereoPanner() { return new Node(this, 'panner'); }
   createDynamicsCompressor() { return new Node(this, 'compressor'); }
+  createWaveShaper() { return new Node(this, 'safety'); }
   createBuffer(channels, length, sampleRate) { return { duration: length / sampleRate, getChannelData: () => new Float32Array(length) }; }
+  async decodeAudioData(bytes) {
+    const view = new DataView(bytes);
+    assert.equal(String.fromCharCode(...new Uint8Array(bytes, 0, 4)), 'RIFF');
+    let offset = 12, byteRate = 0, size = 0;
+    while (offset + 8 <= view.byteLength) {
+      const tag = String.fromCharCode(...new Uint8Array(bytes, offset, 4)), length = view.getUint32(offset + 4, true);
+      if (tag === 'fmt ') byteRate = view.getUint32(offset + 16, true);
+      if (tag === 'data') size = length;
+      offset += 8 + length + length % 2;
+    }
+    assert.ok(byteRate > 0 && size > 0);
+    this.decoded = (this.decoded || 0) + 1;
+    return { duration: size / byteRate, decodedBytes: size };
+  }
   resume() { this.state = 'running'; return Promise.resolve(); }
   suspend() { this.state = 'suspended'; return Promise.resolve(); }
   close() { this.state = 'closed'; return Promise.resolve(); }
@@ -261,4 +276,105 @@ test('all bundled Foley references are actual short mono PCM WAV recordings with
     assert.ok(bytes.length > 4000 && bytes.length < 80000);
     assert.ok(attribution.files.some(file => file.file === `${name}.wav` && file.duration > .05 && file.peak > .1));
   }
+});
+
+const prepareRecorded = async () => {
+  const originalFetch = globalThis.fetch, requests = [];
+  globalThis.fetch = async url => {
+    const name = String(url).split('/').pop(); requests.push(name);
+    const bytes = await readFile(new URL('../sfx/' + name, import.meta.url));
+    return { ok: true, arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) };
+  };
+  const audio = new GameAudio();
+  try { await audio.unlock(); await audio.sampleReady; }
+  finally { globalThis.fetch = originalFetch; }
+  audio.update(snapshot(), 0, { listenerX: 0, listenerY: 597 });
+  return { audio, requests };
+};
+
+test('default startup fetches and decodes every material and original combat WAV into its real buffer bank', async () => {
+  const { audio, requests } = await prepareRecorded();
+  const names = [...new Set(Object.values(SFX_SAMPLES).flat())];
+  assert.equal(names.length, 42); assert.equal(requests.length, 42);
+  assert.equal(audio.sampleBuffers.size, 42); assert.equal(audio.context.decoded, 42);
+  for (const name of names) {
+    assert.ok(requests.includes(name + '.wav'));
+    assert.ok(audio.sampleBuffers.get(name).decodedBytes > 1000);
+  }
+  assert.ok(audio.safety.curve.every(value => Math.abs(value) < .86), 'output safety curve bounds transient overload below clipping');
+  assert.ok(Math.abs(audio.safety.curve[1126] - (1126 / 2047 * 2 - 1)) < .00001, 'ordinary low-level effects remain linear');
+  audio.destroy();
+});
+
+test('loaded action cues use 24 distinct physical sound designs, including kick, five enemy motors and boss mechanisms', async () => {
+  const { audio } = await prepareRecorded(), ctx = audio.context, heard = new Set();
+  const commands = [
+    () => audio.attackReady(), () => audio.attack({ combo: 1 }), () => audio.attack({ combo: 2 }),
+    () => audio.attack({ style: 'kick' }), () => audio.metalHit({ style: 'kick' }), () => audio.armorHit(),
+    ...['walker', 'drone', 'turret', 'warden', 'observer'].map(enemyKind => () => audio.enemyWarning({ enemyKind, kind: 'shot' })),
+    () => audio.enemyAttack({ enemyKind: 'turret', kind: 'shot' }), () => audio.enemyAttack({ enemyKind: 'observer', kind: 'shot' }),
+    () => audio.bossMotion({ action: 'rush' }), () => audio.bossMotion({ action: 'turn' }), () => audio.bossMotion({ action: 'land' }),
+    () => audio.bossHit(), () => audio.bossOverload({ action: 'charged' }), () => audio.bossOverload({ action: 'discharge' }),
+    () => audio.bossOverload({ action: 'collapse' }), () => audio.bossDebris({ action: 'warning' }),
+    () => audio.bossDebris({ action: 'impact' }), () => audio.bossDebris({ action: 'drop' }), () => audio.death({ source: 'pit' }),
+  ];
+  for (const play of commands) {
+    ctx.advance(2); const start = ctx.starts.length; play();
+    const voices = ctx.starts.slice(start);
+    assert.ok(voices.length > 0);
+    assert.ok(voices.every(voice => voice.kind !== 'tone'), 'loaded combat is recorded mechanical texture, not fallback alert tones');
+    for (const voice of voices) for (const [name, buffer] of audio.sampleBuffers) if (voice.buffer === buffer) heard.add(name);
+  }
+  const combatNames = Object.values(COMBAT_SAMPLES).flat();
+  assert.equal(combatNames.length, 24);
+  assert.ok(combatNames.every(name => heard.has(name)), 'each new sound is exercised by an actual public event method');
+  ctx.advance(2); assert.equal(audio.sources.size, 0); assert.equal(audio.voiceNodes.size, 0);
+  audio.destroy();
+});
+
+test('new recorded combat preserves distance, transient budget, mute/pause cancellation and leak-free completion', async () => {
+  const { audio } = await prepareRecorded(), ctx = audio.context;
+  const begin = ctx.starts.length;
+  audio.enemyWarning({ enemyKind: 'drone', x: 4000, y: 597 });
+  audio.bossOverload({ action: 'discharge', x: 4000, y: 597 });
+  assert.equal(ctx.starts.length, begin, 'remote combat does not use a centered fallback after attenuation');
+  for (let i = 0; i < 100; i++) {
+    ctx.advance(.04); audio.setEmitter({ x: 80, y: 597 });
+    audio.attack({ combo: i % 3 + 1, style: i % 4 === 0 ? 'kick' : '' });
+    audio.enemyAttack({ enemyKind: 'turret', id: 'turret-' + i % 3, x: 160, y: 597, kind: 'shot' });
+    audio.bossVolley({ count: 9, phase: 3, x: 300, y: 597 });
+    audio.bossDebris({ action: 'impact', x: 240, y: 597 });
+    audio.bossOverload({ action: 'pulse', x: 200, y: 597 });
+    assert.ok(audio.sources.size <= 24); assert.equal(audio.loops.size, 6);
+  }
+  ctx.advance(2); audio.stopShots(); audio.cooldowns.clear();
+  audio.bossVolley({ count: 4, x: 600, y: 597 });
+  assert.ok([...audio.sources].some(voice => voice.startAt > ctx.currentTime));
+  const nodes = [...audio.sources].flatMap(voice => [voice, ...audio.voiceNodes.get(voice)]);
+  audio.setPaused(true);
+  assert.equal(audio.sources.size, 0); assert.ok(nodes.every(node => node.connections.size === 0));
+  const pausedStarts = ctx.starts.length; audio.bossMotion({ action: 'rush' }); audio.setPaused(false);
+  assert.equal(ctx.starts.length, pausedStarts);
+  audio.setMuted(true); audio.enemyWarning({ enemyKind: 'observer' }); audio.setMuted(false);
+  assert.equal(ctx.starts.length, pausedStarts);
+  audio.destroy(); assert.ok(ctx.nodes.every(node => node.connections.size === 0));
+});
+
+test('24 original combat files are unique bounded mono PCM with quiet boundaries and component provenance', async () => {
+  const manifest = JSON.parse(await readFile(new URL('../sfx/combat-attribution.json', import.meta.url), 'utf8'));
+  const names = Object.values(COMBAT_SAMPLES).flat(), hashes = new Set();
+  assert.equal(manifest.files.length, 24); assert.equal(manifest.componentLicense, 'CC0 1.0');
+  for (const name of names) {
+    const row = manifest.files.find(file => file.file === name + '.wav'); assert.ok(row);
+    const bytes = await readFile(new URL('../sfx/' + name + '.wav', import.meta.url));
+    assert.equal(bytes.toString('ascii', 0, 4), 'RIFF'); assert.equal(bytes.toString('ascii', 8, 12), 'WAVE');
+    assert.equal(bytes.readUInt16LE(22), 1); assert.equal(bytes.readUInt32LE(24), 22050); assert.equal(bytes.readUInt16LE(34), 16);
+    let peak = 0, sum = 0, energy = 0; const count = (bytes.length - 44) / 2;
+    for (let i = 44; i < bytes.length; i += 2) { const value = bytes.readInt16LE(i) / 32768; peak = Math.max(peak, Math.abs(value)); sum += value; energy += value * value; }
+    assert.ok(peak <= .8 && peak > .5); assert.ok(Math.sqrt(energy / count) > .045);
+    assert.ok(Math.abs(sum / count) < .005); assert.equal(bytes.readInt16LE(44), 0); assert.equal(bytes.readInt16LE(bytes.length - 2), 0);
+    assert.ok(row.duration >= .1 && row.duration <= 1); assert.ok(row.components.length >= 1);
+    hashes.add(row.sha256);
+  }
+  assert.equal(hashes.size, 24);
 });

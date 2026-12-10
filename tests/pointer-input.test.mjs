@@ -26,7 +26,7 @@ function fixture() {
     pointer: null, pointerClient: null, primaryPointer: null, attackPointer: null,
     grappleSource: null, attackQueued: false, queuedAttackFacing: null,
     jumpQueued: false, interactQueued: false, dashQueued: false, repairQueued: false,
-    keys: new Set(), touchPointers: new Map(),
+    keys: new Set(), touchPointers: new Map(), touchQueueOwners: new Map(),
     document: { querySelectorAll: () => [] },
     audio: { setPaused: value => calls.push(['audioPaused', value]) },
     $: () => ({ focus() {} }),

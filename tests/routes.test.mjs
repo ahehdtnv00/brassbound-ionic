@@ -290,7 +290,7 @@ const routes = {
     bot.jumpTo(465, { precise: true });
     bot.walkTo(475);
     bot.fight('g1-watchman');
-    bot.crossGap('g1-training-gap', 'g1-anchor-a');
+    bot.crossGap('g1-training-gap', 'g1-anchor-a', { settle: true });
     bot.fight('g1-training-turret');
     bot.gate('g1-gate-lever');
     bot.serviceBranch();

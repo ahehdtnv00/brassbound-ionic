@@ -257,6 +257,24 @@ test('a descending sole landing near the edge of a soft head still counts as a s
   } finally { world.destroy(); }
 });
 
+test('the folded observer accepts a stomp on its central cap, while its outer wing remains a body contact', () => {
+  for (const [x, safe] of [[420, true], [475, false]]) {
+    const world = makeWorld([{ id: 'folded-observer', kind: 'observer', x: 420, y: 582, floorY: 620, activationX: 1500 }], { spawn: { x, y: 420 } });
+    try {
+      // Start this collision fixture at the legitimate post-shield recovery
+      // state; the complete reflected-shot shield route is tested separately.
+      const unit = world.enemies.units[0];
+      unit.shieldCharges = 0; unit.state = 'recover'; unit.stateDuration = 3;
+      const result = simulate(world, 90, () => ({}), state => state.enemies[0].hp < 6 || state.combat.hp < 5);
+      assert.equal(result.state.enemies[0].stompWidth, 68);
+      assert.equal(result.events.some(event => event.type === 'enemyStomp'), safe);
+      assert.equal(result.state.enemies[0].hp, safe ? 4 : 6);
+      assert.equal(result.state.combat.hp, safe ? 5 : 4);
+      if (safe) assert.ok(result.state.player.vy < -400);
+    } finally { world.destroy(); }
+  }
+});
+
 test('jumping into the underside of a safe head is contact damage, never a stomp', () => {
   const world = makeWorld([{ id: 'underside', kind: 'turret', x: 420, y: 490, floorY: 620, activationX: 1500, topArmor: 'soft', stompable: true, stompBehavior: 'kill' }], { spawn: { x: 420, y: 570 } });
   try {

@@ -100,12 +100,12 @@ test('physical projectiles stop at stage solids and expire without leaving Matte
  }finally{world.destroy();}
 });
 
-test('a held wrench cycles three swings, preserves one damage per hit, and resets after a pause',()=>{
+test('a held attack cycles forehand, backhand and a boot strike, preserving damage and combo reset',()=>{
  const world=new PhysicsWorld(Matter,level());try{
   const target=dummy(world);advance(world,.5);
   const attacks=advance(world,.9,{attack:true}).filter(event=>event.type==='playerAttack');
   assert.deepEqual(attacks.map(event=>event.combo),[1,2,3]);
-  assert.deepEqual(attacks.map(event=>event.style),['swing','backhand','overhead']);
+  assert.deepEqual(attacks.map(event=>event.style),['swing','backhand','kick']);
   assert.ok(attacks[2].power>attacks[0].power);
   assert.equal(target.hp,5,'a stronger third shove does not multiply the HP damage or bypass boss hit budgets');
   assert.deepEqual(target.hits.map(hit=>hit.combo),[1,2,3]);

@@ -49,6 +49,9 @@ function controls(w,s,memory={}){
   const plate=b.mechanisms.find(m=>m.kind==='conductor'&&m.required);goal=plate?.x??720;
   if(p.y>450){const lift=b.arena.lifts[p.x<900?0:1];goal=lift.x;if(p.grounded&&p.y<460)goal=900;}
   if(b.core.open){goal=b.core.x+(p.x<b.core.x?-62:62);attack=true;}
+  if(b.pattern==='debris'&&b.safeLanes?.length){
+   const lane=[...b.safeLanes].sort((a,c)=>Math.abs(a.x-p.x)-Math.abs(c.x-p.x))[0];goal=lane.x;
+  }
  }
  if(['heart','crown'].includes(b.stage)&&b.attackState==='active'&&['orbit','dive'].includes(b.pattern)&&Math.abs(p.x-b.x)<140&&Math.abs(p.y-b.y)<160&&s.combat.dash.ready){dash=true;goal=p.x+(p.x<b.x?220:-220);}
  const wave=s.combat.projectiles.find(q=>q.kind==='shockwave'&&q.team==='enemy'&&Math.abs(q.x-p.x)<145&&(q.x-p.x)*q.vx<0);
@@ -73,6 +76,25 @@ function play(world,stop,{seconds=120,input=controls,memory={}}={}){
  return {state,events,frames,memory};
 }
 function reach(world,stage){const result=play(world,state=>state.boss.stage===stage);assert.equal(result.state.boss.stage,stage,`did not reach ${stage}: ${result.state.boss.stage}, hp ${result.state.combat.hp}`);return result;}
+
+// Isolated attack fixtures skip earlier puzzle solving; the full route below
+// still enters every phase using only normal controls and real mechanisms.
+function attackArena(phase=3){
+ const world=new PhysicsWorld(Matter,arena());world.interactNear();world.boss._releaseHeart(0);
+ if(phase===3){world.boss._raiseArena();world.boss._releaseCrown(0);}
+ advance(world,phase===2?2.05:.1);
+ world.boss._clearAttacks();world.boss.nextPatternBeat=Infinity;
+ return world;
+}
+function stand(world,x,floor=world.boss.combatFloorY){
+ const shape=world.player.parts.find(part=>part!==world.player&&!part.isSensor);
+ Matter.Body.translate(world.player,{x:x-world.player.position.x,y:floor-shape.bounds.max.y-.1});
+ Matter.Body.setVelocity(world.player,{x:0,y:0});
+}
+function startPattern(world,pattern){
+ const choices=world.boss.phase===2?['barrage','orbit','barrage','dive']:['debris','orbit','storm','dive'];
+ world.boss.patternIndex=choices.indexOf(pattern)-1;world.boss._startPattern(Math.max(0,world.boss.beatIndex)+1);
+}
 
 test('the authored score still interpolates real onsets and the 286-beat audio loop',()=>{
  const world=new PhysicsWorld(Matter,arena());try{
@@ -251,14 +273,132 @@ test('normal inputs finish all three arenas from the unhealed main-route HP4 wit
   assert.ok(events.some(e=>e.type==='bossMechanism'&&e.kind==='counterweight'));
   assert.ok(events.some(e=>e.type==='bossMechanism'&&e.kind==='relay'));
   const grounds=events.filter(e=>e.type==='bossMechanism'&&e.kind==='conductor');assert.deepEqual(grounds.map(e=>e.mechanismId.at(-1)),['1','2','1']);
-  assert.ok(events.some(e=>e.type==='bossHit'&&e.method==='reflected'));assert.ok(events.some(e=>e.type==='bossHit'&&e.method==='melee'));
+  assert.ok(events.some(e=>e.type==='parry'));assert.ok(events.some(e=>e.type==='bossHit'&&e.method==='melee'));
   assert.equal(events.some(e=>e.type==='bossHit'&&e.method==='grapple'),false);assert.equal(events.some(e=>e.type==='heal'),false);assert.equal(events.some(e=>e.type==='repair'),false);
-  assert.ok(events.some(e=>e.type==='bossAttack'&&e.phase===3&&e.pattern==='storm'));
+  assert.ok(events.some(e=>e.type==='bossAttack'&&e.phase===3&&e.pattern==='debris'));
+  assert.ok(events.some(e=>e.type==='bossDebris'&&e.action==='drop'));
   const hitTime=events.filter(e=>e.type==='bossHit').at(-1).time,finishTime=events.find(e=>e.type==='bossFinish'&&e.action==='triggered').time,defeatTime=events.find(e=>e.type==='bossDefeated').time;
   assert.ok(finishTime>hitTime);assert.ok(defeatTime-finishTime>=3.2);
   assert.ok(result.frames.some(s=>s.boss.arena.mode==='fractured'));assert.ok(result.frames.some(s=>s.boss.arena.mode==='rooftop'));
   const sequences=events.map(e=>e.seq);assert.ok(sequences.every((v,i)=>!i||v>sequences[i-1]));
   t.diagnostic(`Input-only three-arena victory from HP4, no supplies: ${world.time.toFixed(2)}s; HP ${result.state.combat.hp}/5; ${new Set(events.filter(e=>e.type==='bossAttack').map(e=>e.pattern)).size} distinct attacks.`);
+ }finally{world.destroy();}
+});
+
+test('grounding cancels live storm shots and queued attacks for the whole real punish window',()=>{
+ const world=attackArena();try{
+  stand(world,900);startPattern(world,'storm');
+  let state=world.getState();
+  while(!state.combat.projectiles.length&&world.time<5)state=world.update(1/120,{musicTime:world.time+1/120});
+  assert.ok(state.combat.projectiles.length>0);assert.ok(world.boss.burstBeats.some(beat=>beat>world.boss.beatIndex));
+  stand(world,720);let grounded=false;
+  for(let n=0;n<80&&!grounded;n++)grounded=world.update(1/120,{musicTime:world.time+1/120}).events.some(e=>e.type==='bossMechanism'&&e.action==='grounded');
+  assert.ok(grounded);assert.equal(world.boss.core.open,true);assert.equal(world.boss.attackState,'recover');
+  assert.equal(world.combat.projectiles.length,0);assert.equal(world.boss.burstBeats.length,0);
+  assert.equal(world.boss.heartMotion,null);assert.equal(world.boss.getState().contactDanger,false);
+  const hp=world.combat.hp,deadline=world.boss.exposureUntil;const events=[];
+  while(world.time+1/120<deadline){
+   const s=world.update(1/120,{musicTime:world.time+1/120});events.push(...s.events);
+   assert.equal(s.boss.attackState,'recover');assert.equal(s.boss.contactDanger,false);assert.equal(s.combat.projectiles.length,0);
+  }
+  assert.equal(world.combat.hp,hp);assert.equal(events.some(e=>['bossVolley','bossAttack'].includes(e.type)),false);
+  assert.ok(Math.abs(world.boss.heartBody.bounds.max.y-world.boss.combatFloorY)<2);
+  assert.ok(Math.abs(world.boss.x-810)<2);
+ }finally{world.destroy();}
+});
+
+test('two committed passes return to a real low landing with a harmless melee opening',()=>{
+ const world=attackArena(2);try{
+  world.boss.counterweight.latched=true;world.boss.counterweight.active=false;world.boss.relay.charged=true;
+  stand(world,900);startPattern(world,'orbit');const committed=world.boss.pendingOrbit.return.x;
+  const events=[],phases=new Set();let state=world.getState(),warningReturn=null;
+  for(let n=0;n<8*120&&!state.boss.landing?.active;n++){
+   phases.add(state.boss.attackSequence?.phase);
+   const phase=state.boss.attackSequence?.phase;
+   const move=phase==='windup'?-1:phase==='turn'?1:0;
+   state=world.update(1/120,{move,musicTime:world.time+1/120});events.push(...state.events);
+   if(state.boss.attackSequence?.phase==='turn')warningReturn=state.boss.telegraphs.find(line=>line.kind==='orbit');
+   assert.equal(world.boss.pendingOrbit.return.x,committed);
+  }
+  assert.ok(phases.has('windup')&&phases.has('rush')&&phases.has('turn')&&phases.has('return'));
+  assert.ok(warningReturn);assert.equal(warningReturn.endBeat-warningReturn.startBeat,1);assert.equal(warningReturn.toX,committed);
+  assert.equal(state.boss.attackSequence.phase,'landed');assert.equal(state.boss.attackState,'recover');assert.equal(state.boss.contactDanger,false);
+  assert.equal(state.boss.core.open,true);assert.equal(state.boss.landing.floorY,520);
+  advance(world,.25);assert.ok(Math.abs(world.boss.heartBody.bounds.max.y-520)<12);
+  stand(world,committed-62);const before=world.boss.hp;
+  const strikes=advance(world,.65,{attack:true,move:.001});
+  assert.ok(strikes.some(e=>e.type==='bossHit'&&e.method==='melee'));assert.ok(world.boss.hp<before);
+  assert.deepEqual(events.filter(e=>e.type==='bossMotion'&&['rush','turn','return'].includes(e.action)).map(e=>e.action),['rush','turn','return']);
+ }finally{world.destroy();}
+});
+
+test('falling debris commits fixed safe lanes and physical impacts stay on beat at 30/60/120Hz',t=>{
+ const errors=[];
+ for(const hz of [30,60,120])for(const massive of [false,true]){
+  const world=attackArena();try{
+   if(massive)world.boss.hp=world.boss.crownHp=2;
+   stand(world,massive?1140:1044);startPattern(world,'debris');
+   const initial=world.getState().boss,targets=initial.debris.map(item=>item.targetX),hp=world.combat.hp;
+   assert.equal(initial.debris.length,massive?1:3);assert.ok(initial.safeLanes.every(lane=>lane.w>=160));
+   const events=[];let sawFalling=false;
+   for(let n=0;n<3*hz;n++){
+    const s=world.update(1/hz,{musicTime:world.time+1/hz});events.push(...s.events);
+    for(const item of world.boss.debris){
+     assert.ok(targets.includes(item.targetX));assert.equal(item.body.position.x,item.targetX);
+     if(item.state==='falling'){
+      sawFalling=true;assert.equal(item.body.isStatic,false);assert.equal(item.body.isSensor,false);
+      assert.ok(Matter.Composite.allBodies(world.world).includes(item.body));
+     }
+    }
+   }
+   assert.ok(sawFalling);assert.equal(world.combat.hp,hp);
+   const impacts=events.filter(e=>e.type==='bossDebris'&&e.action==='impact');assert.equal(impacts.length,targets.length);
+   assert.equal(events.filter(e=>e.type==='bossDebris'&&e.action==='drop').length,targets.length);
+   for(const event of impacts){assert.equal(event.playerContact,false);assert.ok(event.y>=389.5);const error=Math.abs(event.musicTime-event.targetTime);errors.push(error);assert.ok(error<.05);}
+   assert.equal(Matter.Composite.allBodies(world.world).filter(body=>body.plugin.brassbound?.kind==='bossDebris').length,0);
+  }finally{world.destroy();}
+ }
+ t.diagnostic(`Maximum physical debris impact error: ${(Math.max(...errors)*1000).toFixed(2)} ms.`);
+});
+
+test('debris hurts on actual falling contact and is cancelled by grounding, seek, and phase cleanup',()=>{
+ const world=attackArena();try{
+  stand(world,900);startPattern(world,'debris');const hp=world.combat.hp;
+  const events=advance(world,2.4,{musicTime:undefined});
+  assert.equal(world.combat.hp,hp-1);assert.ok(events.some(e=>e.type==='bossDebris'&&e.action==='impact'&&e.playerContact));
+  startPattern(world,'debris');stand(world,720);const ground=advance(world,.4);
+  assert.ok(ground.some(e=>e.type==='bossMechanism'&&e.action==='grounded'));assert.equal(world.boss.debris.length,0);assert.equal(world.boss.safeLanes.length,0);
+  startPattern(world,'debris');world.update(1/120,{musicTime:world.boss.musicTime+4});
+  assert.equal(world.boss.debris.length,0);assert.equal(world.boss.safeLanes.length,0);
+  startPattern(world,'debris');world.boss._finishReady();
+  assert.equal(world.boss.debris.length,0);assert.equal(world.boss.getState().attackSequence,null);
+  assert.equal(Matter.Composite.allBodies(world.world).filter(body=>body.plugin.brassbound?.kind==='bossDebris').length,0);
+ }finally{world.destroy();}
+});
+
+test('a physically parried cog can still damage an exposed heart but a cable cannot',()=>{
+ const world=attackArena(2);try{
+  const boss=world.boss;boss.counterweight.latched=true;boss.relay.charged=true;
+  Matter.Body.setPosition(boss.heartBody,{x:1000,y:410});Matter.Body.setVelocity(boss.heartBody,{x:0,y:0});
+  boss.heartTarget={x:1000,y:410};boss._expose(6);boss._interruptForPunish();stand(world,825);
+  assert.equal(world.setGrapple(1000,410),false);
+  world.combat.spawnProjectile({ownerId:boss.core.id,x:940,y:483,vx:-320,vy:0,reflectable:true,reflectedDamage:2,ttl:3});
+  const hp=boss.hp,events=advance(world,1,{move:.001,attackPressed:true});
+  assert.ok(events.some(e=>e.type==='parry'));assert.ok(events.some(e=>e.type==='bossHit'&&e.method==='reflected'));assert.ok(boss.hp<hp);
+ }finally{world.destroy();}
+});
+
+test('overload tells one charged state then distinct discharge pulses and one final collapse',()=>{
+ const world=attackArena();try{
+  const boss=world.boss;boss.hp=boss.crownHp=3;boss.exposureUntil=100;boss.core.open=true;
+  assert.equal(boss._receiveHit(1,{kind:'melee'}),true);assert.equal(boss.getState().overload.active,true);
+  assert.equal(world.getState().events.filter(e=>e.type==='bossOverload'&&e.action==='charged').length,1);
+  boss._finishReady();stand(world,900);assert.equal(boss.getState().overload.stage,'ready');assert.equal(world.interactNear(),true);
+  assert.equal(boss.getState().overload.stage,'discharge');
+  const events=advance(world,4);
+  assert.deepEqual(events.filter(e=>e.type==='bossOverload'&&e.action==='pulse').map(e=>e.index),[1,2,3]);
+  assert.equal(events.filter(e=>e.type==='bossOverload'&&e.action==='collapse').length,1);assert.equal(boss.getState().overload.stage,'collapse');
+  assert.equal(world.boss.defeated,true);
  }finally{world.destroy();}
 });
 

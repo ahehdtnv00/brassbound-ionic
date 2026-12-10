@@ -40,7 +40,7 @@ function fixture() {
     roomWorlds: new Map(), pendingRoom: null, pipeTransit: null, pausedMode: 'playing', mode: 'playing',
     practiceMode: false, save: { journey: { levelId: 'main' } },
     document: { hidden: false, querySelectorAll: () => [] },
-    keys: new Set(), touchPointers: new Map(), primaryPointer: null, attackPointer: null,
+    keys: new Set(), touchPointers: new Map(), touchQueueOwners: new Map(), primaryPointer: null, attackPointer: null,
     jumpQueued: false, interactQueued: false, pipeQueued: false, attackQueued: false,
     queuedAttackFacing: null, dashQueued: false, repairQueued: false, grappleSource: null,
     canvas: { focus() {}, hasPointerCapture: () => false, releasePointerCapture() {} },
