@@ -318,3 +318,47 @@ test('a wrench hit moves a real machine and preserves the hit direction, strengt
     assert.equal(after.state.enemies[0].contactDanger, false);
   } finally { world.destroy(); }
 });
+
+test('guardian guidance follows the real cargo interruption and counts down only the reachable opening', () => {
+  const world = makeWorld([{ id: 'guided-warden', kind: 'warden', x: 550, y: 578, floorY: 620, left: 350, right: 700 }], {
+    spawn: { x: 390, y: 564 }, props: [{ id: 'cargo', kind: 'crate', x: 450, y: 586, w: 64, h: 68, mass: 6 }],
+  });
+  try {
+    let result = simulate(world, 360, () => ({}), state => state.enemies[0].state === 'windup');
+    assert.equal(result.state.enemies[0].cue.kind, 'brace');
+    assert.equal(result.state.enemies[0].cue.weakPoint, null, 'a warning must not imply the closed armour is already vulnerable');
+    result = simulate(world, 240, () => ({}), state => state.enemies[0].vulnerable);
+    const guardian = result.state.enemies[0], opening = guardian.cue;
+    assert.equal(opening.kind, 'opening');
+    assert.equal(guardian.contactDanger, false);
+    assert.equal(guardian.hp, 3, 'the cue changes because the real crate absorbed the rush');
+    assert.ok(opening.remaining > 1.5);
+    assert.equal(opening.weakPoint.x, guardian.x);
+    assert.equal(opening.weakPoint.y, guardian.y);
+    assert.ok(result.events.some(event => event.type === 'guardianOpening' && event.reason === 'cargo'));
+    const later = simulate(world, 20).state.enemies[0].cue;
+    assert.ok(later.remaining < opening.remaining);
+    assert.ok(later.progress < opening.progress);
+    assert.equal(world.getState().combat.hp, 5);
+  } finally { world.destroy(); }
+});
+
+test('one physically returned cog remains shield progress after the observatory firing recovery', () => {
+  const world = makeWorld([{ id: 'shield-memory', kind: 'observer', x: 650, y: 495, floorY: 620, left: 360, right: 740 }], { spawn: { x: 300, y: 564 } });
+  try {
+    // Begin at a legitimate shot, then send one already-returned cog through
+    // the shared projectile solver. The test observes a full recovery cycle,
+    // rather than setting shield flags or calling the hit callback directly.
+    let result = simulate(world, 480, () => ({}), state => state.enemies[0].state === 'fire');
+    const guardian = result.state.enemies[0];
+    world.combat.spawnProjectile({ ownerId: guardian.id, team: 'player', x: guardian.x - 135, y: guardian.y, vx: 620, vy: 0, kind: 'cog', damage: 2 });
+    result = simulate(world, 100, () => ({}), state => state.enemies[0].shieldCharges === 1);
+    assert.equal(result.state.enemies[0].shieldCharges, 1);
+    assert.equal(result.state.enemies[0].shielded, true);
+    result = simulate(world, 360, () => ({}), state => state.enemies[0].state === 'patrol');
+    assert.equal(result.state.enemies[0].state, 'patrol');
+    assert.equal(result.state.enemies[0].shieldCharges, 1, 'ordinary firing recovery cannot erase a successfully returned shot');
+    assert.ok(result.state.enemies[0].cue.detail.includes('1'));
+    assert.equal(result.state.dead, false);
+  } finally { world.destroy(); }
+});
