@@ -210,3 +210,93 @@ test('returning the observatory fan breaks two real shield charges before its co
     assert.equal(result.state.dead, false);
   } finally { world.destroy(); }
 });
+
+test('an actual descending sole contact destroys a soft head and rebounds at every display rate', () => {
+  for (const hz of [30, 60, 120]) {
+    const world = makeWorld([{ id: 'soft-head', kind: 'walker', x: 420, y: 599, floorY: 620, activationX: 1500 }], { spawn: { x: 420, y: 420 } });
+    try {
+      const events = [];
+      let state = world.getState();
+      for (let n = 0; n < hz && !events.some(event => event.type === 'enemyStomp'); n++) {
+        state = world.update(1 / hz);
+        events.push(...state.events);
+      }
+      assert.equal(state.enemies[0].defeated, true, `${hz} Hz: downward material contact, with no attack input, defeats the soft machine`);
+      assert.equal(state.combat.hp, 5);
+      assert.ok(state.player.vy < -400, 'stomping produces a physical rebound, not just an animation');
+      assert.equal(events.filter(event => event.type === 'enemyStomp').length, 1);
+      assert.equal(events.find(event => event.type === 'enemyStomp').kind, 'kill');
+      assert.equal(events.some(event => event.type === 'playerHit'), false);
+      assert.equal(events.some(event => event.type === 'playerAttack'), false);
+    } finally { world.destroy(); }
+  }
+});
+
+test('spikes and live rotors punish a downward contact instead of treating every enemy as a platform', () => {
+  for (const [kind, h, topArmor] of [['turret', 58, 'spikes'], ['drone', 38, 'blade'], ['observer', 76, 'blade']]) {
+    const world = makeWorld([{ id: 'dangerous-head', kind, x: 420, y: 620 - h / 2, floorY: 620, activationX: 1500 }], { spawn: { x: 420, y: 420 } });
+    try {
+      const result = simulate(world, 90, () => ({}), state => state.combat.hp < 5);
+      assert.equal(result.state.enemies[0].topArmor, topArmor);
+      assert.equal(result.state.enemies[0].topDanger, true);
+      assert.equal(result.state.enemies[0].hp, result.state.enemies[0].maxHp);
+      assert.equal(result.state.combat.hp, 4);
+      assert.equal(result.events.some(event => event.type === 'enemyStomp'), false);
+    } finally { world.destroy(); }
+  }
+});
+
+test('a descending sole landing near the edge of a soft head still counts as a stomp', () => {
+  const world = makeWorld([{ id: 'edge-head', kind: 'walker', x: 420, y: 599, floorY: 620, activationX: 1500 }], { spawn: { x: 442, y: 420 } });
+  try {
+    const result = simulate(world, 90, () => ({}), state => state.enemies[0].defeated || state.combat.hp < 5);
+    assert.equal(result.state.enemies[0].defeated, true, 'a real top contact with half the sole supported does not require the player centre to be over the cap centre');
+    assert.equal(result.state.combat.hp, 5);
+    assert.ok(result.events.some(event => event.type === 'enemyStomp'));
+    assert.ok(result.state.player.vy < -400);
+  } finally { world.destroy(); }
+});
+
+test('jumping into the underside of a safe head is contact damage, never a stomp', () => {
+  const world = makeWorld([{ id: 'underside', kind: 'turret', x: 420, y: 490, floorY: 620, activationX: 1500, topArmor: 'soft', stompable: true, stompBehavior: 'kill' }], { spawn: { x: 420, y: 570 } });
+  try {
+    simulate(world, 30);
+    const result = simulate(world, 90, () => ({ jump: true }), state => state.combat.hp < 5);
+    assert.equal(result.state.combat.hp, 4);
+    assert.equal(result.state.enemies[0].hp, 2);
+    assert.equal(result.events.some(event => event.type === 'enemyStomp'), false);
+  } finally { world.destroy(); }
+});
+
+test('a supervisor head stomp opens armour and rebounds without becoming an endless HP attack', () => {
+  const world = makeWorld([{ id: 'supervisor-cap', kind: 'warden', x: 420, y: 578, floorY: 620, activationX: 1500 }], { spawn: { x: 420, y: 420 } });
+  try {
+    const first = simulate(world, 90, () => ({}), state => state.enemies[0].state === 'stunned');
+    const guardian = world.enemies.units[0], jamEnd = guardian.jammedUntil;
+    assert.equal(first.state.combat.hp, 5);
+    assert.equal(first.state.enemies[0].vulnerable, true);
+    assert.equal(first.state.enemies[0].hp, 6, 'the pressure cap opens the armour for a follow-up rather than removing guardian HP');
+    assert.ok(first.state.player.vy < -400);
+    const bounce = simulate(world, 48);
+    assert.ok(bounce.events.some(event => event.type === 'enemyStomp' && event.kind === 'bounce'));
+    assert.equal(guardian.jammedUntil, jamEnd, 'a second bounce inside the opening cannot keep extending its stun');
+    assert.equal(guardian.hp, 6);
+  } finally { world.destroy(); }
+});
+
+test('a wrench hit moves a real machine and preserves the hit direction, strength and brief recoil', () => {
+  const world = makeWorld([{ id: 'recoil-machine', kind: 'walker', x: 300, y: 599, floorY: 620, hp: 4, activationX: 1500 }], { spawn: { x: 220, y: 570 } });
+  try {
+    simulate(world, 30);
+    const result = simulate(world, 20, () => ({ attackPressed: true }), state => state.enemies[0].hp < 4);
+    const hit = result.events.find(event => event.type === 'enemyHit');
+    assert.equal(hit.hitKind, 'melee'); assert.equal(hit.direction, 1); assert.equal(hit.combo, 1);
+    assert.ok(hit.strength >= 1); assert.ok(hit.knockback.x > 100);
+    const body = world.enemies.units[0].body, x = body.position.x;
+    assert.ok(body.velocity.x > 2, 'the hit has an actual outward body velocity');
+    const after = simulate(world, 5);
+    assert.ok(body.position.x > x + 8);
+    assert.equal(after.state.enemies[0].state, 'stunned');
+    assert.equal(after.state.enemies[0].contactDanger, false);
+  } finally { world.destroy(); }
+});

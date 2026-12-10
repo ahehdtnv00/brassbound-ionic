@@ -96,7 +96,8 @@ test('a vertical lift carries the player and crate down as well as up without lo
 test('a lift reverses safely before pushing a passenger into a ceiling', () => {
   const world = new PhysicsWorld(Matter, stage({
     solids: [{ id: 'ceiling', x: 350, y: 450, w: 700, h: 30 }],
-    lifts: [{ id: 'lift', x: 350, y: 620, w: 500, h: 20, axis: 'y', travel: -250, period: 4 }],
+    levers: [{ id: 'switch', x: 200, y: 570, initial: true, parentLiftId: 'lift', localOffset: { x: -150, y: -50 } }],
+    lifts: [{ id: 'lift', x: 350, y: 620, w: 500, h: 20, axis: 'y', travel: -250, period: 4, leverId: 'switch' }],
   }));
   try {
     let blocked = 0, minimumHead = Infinity, highestPlatform = Infinity;
@@ -105,11 +106,77 @@ test('a lift reverses safely before pushing a passenger into a ceiling', () => {
       blocked += Number(world.lifts[0].blocked);
       minimumHead = Math.min(minimumHead, ...world.player.parts[1].vertices.map(vertex => vertex.y));
       highestPlatform = Math.min(highestPlatform, world.lifts[0].y);
+      close(world.levers[0].y, world.lifts[0].body.position.y - 50, .001, 'the control follows the actual deck through a blocked reversal');
     }
     assert.ok(blocked > 0, 'motor detects an obstructed passenger');
     assert.ok(minimumHead >= 465, `head is never inside the ceiling: ${minimumHead}`);
     assert.ok(highestPlatform > 510, 'motor stops its travel before crushing clearance');
     assert.ok(!world.dead && world.grounded);
+  } finally { world.destroy(); }
+});
+
+test('deck controls remain in reach while riding and F stops and resumes either motor axis', () => {
+  for (const axis of ['x', 'y']) {
+    const world = new PhysicsWorld(Matter, stage({
+      spawn: { x: 350, y: 550 },
+      levers: [{ id: 'switch', x: 300, y: 570, radius: 80, parentLiftId: 'lift', localOffset: { x: -50, y: -50 } }],
+      lifts: [{ id: 'lift', x: 350, y: 620, w: 300, h: 20, axis, travel: axis === 'x' ? 200 : -200, period: 4, leverId: 'switch' }],
+    }));
+    try {
+      advance(world, .5);
+      world.update(1 / 120, { interactPressed: true });
+      advance(world, 1.2);
+      const lift = world.lifts[0], control = world.getState().levers[0];
+      assert.ok(lift.progress > .6, `${axis}: the passenger actually travelled away from the dock`);
+      assert.ok(control.inRange, `${axis}: F follows the visible moving control`);
+      assert.ok(Math.hypot(world.player.position.x - 300, world.player.position.y - 570) > control.radius, 'the original dock coordinates are no longer in reach');
+      close(control.x, lift.body.position.x - 50, .001);
+      close(control.y, lift.body.position.y - 50, .001);
+      const stopped = { x: lift.x, y: lift.y, phase: lift.phase };
+      const stop = world.update(1 / 120, { interactPressed: true });
+      assert.equal(stop.levers[0].active, false, 'a fresh F press aboard the moving lift stops it');
+      advance(world, .65);
+      close(lift.x, stopped.x, .001); close(lift.y, stopped.y, .001); close(lift.phase, stopped.phase, .001);
+      world.update(1 / 120, { interactPressed: true });
+      assert.equal(world.levers[0].active, true, 'F aboard the stopped lift resumes its trip');
+      let outbound = false, inbound = false;
+      for (let n = 0; n < 252; n++) {
+        const state = world.update(1 / 120);
+        const speed = lift.velocity[axis] * Math.sign(lift.travel);
+        outbound ||= speed > 1; inbound ||= speed < -1;
+        close(state.levers[0].x, lift.body.position.x - 50, .001);
+        close(state.levers[0].y, lift.body.position.y - 50, .001);
+        assert.ok(state.levers[0].inRange, 'the interaction target stays aboard through the endpoint turn');
+      }
+      assert.ok(outbound && inbound, 'the resumed trip reaches the endpoint and reverses');
+      assert.ok(world.grounded && !world.dead);
+    } finally { world.destroy(); }
+  }
+});
+
+test('checkpoint and serialized restoration place a mounted control on the rebuilt lift', () => {
+  const definition = stage({
+    spawn: { x: 100, y: 550 }, solids: [floor],
+    checkpoints: [{ id: 'lantern', x: 100, y: 560, w: 70, h: 110 }],
+    levers: [{ id: 'switch', x: 850, y: 540, initial: true, parentLiftId: 'lift', localOffset: { x: -50, y: -50 } }],
+    lifts: [{ id: 'lift', x: 900, y: 590, w: 180, h: 20, axis: 'y', travel: -180, period: 4, phase: .25, leverId: 'switch' }],
+  });
+  const world = new PhysicsWorld(Matter, definition);
+  try {
+    advance(world, 1);
+    assert.equal(world.checkpoint?.id, 'lantern');
+    const snapshot = JSON.parse(JSON.stringify(world.exportCheckpoint()));
+    const reset = world.reset({ checkpoint: true });
+    close(reset.lifts[0].y, 500, .001, 'the lift rebuilds at its authored initial phase');
+    close(reset.levers[0].y, 450, .001, 'the control immediately follows that phase before another frame');
+    assert.equal(reset.levers[0].active, true, 'the saved motor switch stays powered');
+    const resumed = new PhysicsWorld(Matter, definition);
+    try {
+      const restored = resumed.restoreCheckpoint(snapshot);
+      close(restored.levers[0].x, restored.lifts[0].x - 50, .001);
+      close(restored.levers[0].y, restored.lifts[0].y - 50, .001);
+      assert.equal(restored.levers[0].active, true);
+    } finally { resumed.destroy(); }
   } finally { world.destroy(); }
 });
 
@@ -132,6 +199,38 @@ test('a short interaction is buffered near a lever and a held press toggles only
     assert.equal(world.levers[0].active, false);
     assert.equal(heldEvents.filter(event => event.type === 'lever').length, 1, 'holding the interaction does not repeatedly toggle');
     assert.equal(world.doors[0].open, false);
+  } finally { world.destroy(); }
+});
+
+test('clearing paused or transit input drops waiting actions without canceling an active attack, dash or cable', () => {
+  const world = new PhysicsWorld(Matter, stage({
+    solids: [floor], anchors: [{ id: 'ring', x: 200, y: 400 }],
+    levers: [{ id: 'switch', x: 200, y: 580, radius: 95 }],
+  }));
+  try {
+    advance(world, .5);
+    assert.equal(world.setGrapple(200, 400), true);
+    world.update(1 / 120, { attack: true, attackPressed: true });
+    const activeAttack = world.combat.attack, cable = world.rope;
+    assert.ok(activeAttack);
+    world.update(0);
+    world.update(0, { jumpPressed: true, interactPressed: true, attack: true, attackPressed: true, dash: true, dashPressed: true });
+    assert.ok(world.jumpBuffer > 0 && world.interactBuffer > 0 && world.combat.attackQueued && world.combat.dashQueued);
+    world.clearInputState();
+    assert.equal(world.combat.attack, activeAttack, 'the swing already in progress is preserved');
+    assert.equal(world.rope, cable, 'pausing does not detach the attached cable');
+    const resumed = advance(world, .5);
+    assert.equal(resumed.some(event => ['playerAttack', 'playerDash', 'jump', 'lever'].includes(event.type)), false, 'resuming without input cannot replay a buffered action');
+    assert.equal(world.combat.attackSerial, 1);
+    assert.equal(world.levers[0].active, false);
+    assert.equal(world.rope, cable);
+    world.update(1 / 120, { dash: true, dashPressed: true });
+    const activeDash = world.combat.dashRemaining;
+    assert.ok(activeDash > 0, 'a deliberate fresh input still starts a dash');
+    world.clearInputState();
+    assert.equal(world.combat.dashRemaining, activeDash, 'the dash already in progress is preserved');
+    world.update(1 / 120);
+    assert.ok(world.combat.dashRemaining > 0);
   } finally { world.destroy(); }
 });
 

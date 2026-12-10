@@ -87,6 +87,61 @@ test('mute and pause silence pending hits and all ambience; resuming does not re
   audio.destroy();
 });
 
+test('room and death transitions stop machinery but let their final one-shot finish', async () => {
+  const audio = await prepare(), ctx = audio.context;
+  audio.update(snapshot(), 1 / 60, { reel: 1 });
+  assert.ok([...audio.loops.values()].some(loop => loop.gain.gain.value > 0));
+  audio.death();
+  const deathSources = [...audio.sources];
+  assert.ok(deathSources.length > 0);
+  audio.setAmbiencePaused(true);
+  audio.update({ ...snapshot(), dead: true }, 1 / 60, { paused: false });
+  assert.equal(ctx.state, 'running');
+  assert.ok(deathSources.every(source => source.running));
+  assert.ok([...audio.loops.values()].every(loop => loop.gain.gain.value === 0));
+  ctx.advance(.4);
+  assert.equal(audio.sources.size, 0, 'death finishes normally during its transition');
+  audio.checkpoint();
+  ctx.advance(.5);
+  assert.equal(audio.sources.size, 0, 'the delayed completion note also finishes');
+  audio.setAmbiencePaused(false);
+  audio.update(snapshot(), 1 / 60, { reel: 1 });
+  assert.ok(audio.loops.get('rope').gain.gain.value > 0);
+  audio.enemyStomp({ x: 0, y: 597, kind: 'stun' });
+  audio.setPaused(true);
+  assert.equal(ctx.state, 'suspended');
+  assert.equal(audio.sources.size, 0, 'explicit pause still cuts every effect immediately');
+  audio.destroy();
+});
+
+test('physical collisions and stomps remain spatial, rate limited, and within the voice budget', async () => {
+  const audio = await prepare(), ctx = audio.context;
+  audio.update(snapshot(), 0);
+  audio.materialImpact({ x: 0, y: 597, strength: .08 });
+  assert.equal(audio.sources.size, 0, 'resting contacts must not chatter');
+  audio.materialImpact({ x: 120, y: 597, strength: 1.1, bodyKind: 'crate' });
+  const firstCount = ctx.starts.length;
+  assert.ok(audio.sources.size > 0);
+  audio.materialImpact({ x: 120, y: 597, strength: 1.1 });
+  assert.equal(ctx.starts.length, firstCount, 'contacts in one frame share a short cooldown');
+  ctx.advance(.08);
+  audio.materialImpact({ x: 4000, y: 597, strength: 1.1 });
+  audio.enemyStomp({ x: 4000, y: 597, kind: 'kill' });
+  assert.equal(ctx.starts.length, firstCount, 'offscreen distant impacts remain silent');
+  for (let i = 0; i < 90; i++) {
+    ctx.advance(.08);
+    audio.materialImpact({ x: 120, y: 597, strength: 1.4, bodyKind: i % 2 ? 'plank' : 'crate' });
+    audio.enemyStomp({ x: 120, y: 597, kind: i % 2 ? 'stun' : 'kill' });
+    assert.ok(audio.sources.size <= 24);
+  }
+  audio.setMuted(true);
+  const mutedCount = ctx.starts.length;
+  ctx.advance(.2);
+  audio.materialImpact({ strength: 1.4 }); audio.enemyStomp({ kind: 'kill' });
+  assert.equal(ctx.starts.length, mutedCount);
+  audio.destroy();
+});
+
 test('distance controls attenuation and stereo direction for the same metal hit', async () => {
   const audio = await prepare(); audio.update(snapshot(), 0, { listenerX: 100, listenerY: 597, width: 800 });
   const near = audio.spatial({ x: 120, y: 597 }), right = audio.spatial({ x: 700, y: 597 }), left = audio.spatial({ x: -500, y: 597 });

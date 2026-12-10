@@ -3,14 +3,15 @@ import assert from 'node:assert/strict';
 import Matter from 'matter-js';
 import { PhysicsWorld, PHYSICS } from '../game-physics.js';
 import { LEVELS } from '../levels.js';
+import { BONUS_ROOMS } from '../bonus-rooms.js';
 
 // Every route starts at the real spawn. It uses only walking, jumping,
 // grappling/reeling, wrench attacks and the same nearby-lever action as F. No teleports, body
 // forces, altered map data or pre-completed puzzle state are used.
-function pilot(level, runState) {
+function pilot(level, runState, { visitService = false } = {}) {
   const world = new PhysicsWorld(Matter, level, { runState });
   let state = world.getState(), blockedFrames = 0;
-  const visited = { checkpoints: new Set(), levers: new Set(), conveyors: new Set(), fragiles: new Set(), lifts: new Set(), steam: new Set(), enemies: new Set(), parries: new Set(), cargoStrikes: new Set(), portals: new Set(), hits: [] };
+  const visited = { checkpoints: new Set(), levers: new Set(), conveyors: new Set(), fragiles: new Set(), lifts: new Set(), steam: new Set(), enemies: new Set(), parries: new Set(), cargoStrikes: new Set(), portals: new Set(), serviceApproaches: new Set(), hits: [] };
   const step = (input = {}) => {
     const p = state.player;
     const nearby = state.enemies?.some(enemy => !enemy.defeated && Math.abs(enemy.x - p.x) < 125 && Math.abs(enemy.y - p.y) < 75);
@@ -28,7 +29,10 @@ function pilot(level, runState) {
     for (const item of state.conveyors) if (Math.abs(state.player.y + 25 - (item.y - item.h / 2)) < 12 && Math.abs(state.player.x - item.x) < item.w / 2) visited.conveyors.add(item.id);
     for (const item of state.lifts) if (item.active && Math.abs(state.player.y + 25 - (item.y - item.h / 2)) < 14 && Math.abs(state.player.x - item.x) < item.w / 2) visited.lifts.add(item.id);
     for (const item of state.steamJets) if (item.active && Math.abs(state.player.x - item.x) < item.w / 2 + 14 && Math.abs(state.player.y - item.y) < item.h / 2 + 22) visited.steam.add(item.id);
-    for (const item of state.portals || []) if (item.inRange) visited.portals.add(item.id);
+    for (const item of state.portals || []) {
+      if (item.inRange) visited.portals.add(item.id);
+      if (Math.abs(item.x - state.player.x) < 320 && Math.abs(item.y - state.player.y) < 280) visited.serviceApproaches.add(item.id);
+    }
     return state;
   };
   return {
@@ -98,7 +102,7 @@ function pilot(level, runState) {
       assert.ok(state.won || state.player.x >= x, `${level.id}: reach x=${x}, stopped at ${state.player.x.toFixed(1)},${state.player.y.toFixed(1)}`);
     },
     crossGap(hazardId, anchorId, { settle = false } = {}) {
-      const hazard = level.hazards.find(item => item.id === hazardId), anchor = level.anchors.find(item => item.id === anchorId);
+      const hazard = [...level.hazards, ...(level.practiceGaps || [])].find(item => item.id === hazardId), anchor = level.anchors.find(item => item.id === anchorId);
       assert.ok(hazard && anchor, 'the route uses an authored gap and anchor');
       const left = hazard.x - hazard.w / 2, right = hazard.x + hazard.w / 2;
       this.walkTo(left - 65);
@@ -139,7 +143,7 @@ function pilot(level, runState) {
     },
     gate(id) {
       const target = level.levers.find(item => item.id === id);
-      this.walkTo(target.x - 12);
+      this.moveTo(target.x - 12);
       this.wait(18);
       this.toggle(id);
       this.wait(40);
@@ -175,6 +179,48 @@ function pilot(level, runState) {
       assert.ok(visited.lifts.has(id), `${id}: player must physically ride the moving platform`);
       this.walkTo(arrivalX);
     },
+    serviceBranch() {
+      if (!visitService) return;
+      const portal = level.portals?.[0];
+      assert.ok(portal?.branch && portal.supportId, 'an optional entrance belongs to authored service architecture');
+      this.moveTo(portal.branch.approachX);
+      for (let n = 0; n < 120 && !state.player.grounded; n++) step();
+      this.moveTo(portal.branch.approachX);
+      this.wait(18);
+      assert.equal(state.portals[0].inRange, false, 'walking the main corridor does not enter the raised branch');
+      this.jumpTo(portal.x, { precise: true });
+      this.moveTo(portal.x, { autoJump: false });
+      this.wait(8);
+      assert.ok(state.player.grounded && Math.abs(state.player.y + 25 - portal.branch.floorY) < 8, 'one ordinary jump lands on the actual service deck');
+      assert.equal(state.portals[0].inRange, true, 'F is available in front of the supported doorway');
+      const hp = state.combat.hp;
+      const entry = step({ interactPressed: true, attack: false });
+      assert.ok(entry.events.some(event => event.type === 'portal' && event.roomId === portal.roomId));
+      const annex = new PhysicsWorld(Matter, BONUS_ROOMS[portal.roomId], { runState: world.exportRunState() });
+      try {
+        let roomState;
+        for (let n = 0; n < 30; n++) roomState = annex.update(1 / 60);
+        assert.equal(roomState.portals[0].inRange, true, 'the matching return pipe is available without solving the room');
+        roomState = annex.update(1 / 60, { interactPressed: true });
+        assert.ok(roomState.events.some(event => event.type === 'portal' && event.return));
+        // The host keeps the parent world intact, then applies the shared run.
+        world.portalPending = false;
+        world.applyRunState(annex.exportRunState());
+        world.combat.grantInvulnerability(.65);
+        state = world.getState();
+      } finally { annex.destroy(); }
+      this.wait(8);
+      assert.equal(state.combat.hp, hp, 'entering and returning introduce no contact or fall damage');
+      assert.ok(state.player.grounded && Math.abs(state.player.y + 25 - portal.branch.floorY) < 8, 'returning preserves the safe landing in front of the same doorway');
+      this.walkTo(portal.branch.toX + 40);
+      for (let n = 0; n < 120 && (!state.player.grounded || Math.abs(state.player.vx) > 35); n++) {
+        const dx = portal.branch.toX + 40 - state.player.x, stopping = state.player.vx ** 2 / 1260 + 14;
+        let move = Math.abs(dx) > 10 ? Math.sign(dx) : 0;
+        if (Math.sign(state.player.vx) === Math.sign(dx) && Math.abs(dx) < stopping) move = -Math.sign(state.player.vx);
+        step({ move });
+      }
+      assert.equal(state.dead, false);
+    },
     finish() {
       this.walkTo(level.exit.x + 10);
       for (let n = 0; n < 180 && !state.won && !state.dead; n++) {
@@ -187,7 +233,10 @@ function pilot(level, runState) {
       assert.equal(state.dead, false);
       assert.ok(state.time < level.parTime, `${level.id}: route takes ${state.time.toFixed(1)} seconds`);
       assert.equal(visited.checkpoints.size, level.checkpoints.length, `${level.id}: the route must reach every deliberately spaced checkpoint`);
-      for (const portal of level.portals || []) assert.ok(visited.portals.has(portal.id), `${portal.id}: the optional pipe is within interaction reach from the main route`);
+      for (const portal of level.portals || []) {
+        assert.ok(visited.serviceApproaches.has(portal.id), `${portal.id}: the main corridor passes within view of its optional service branch`);
+        if (visitService) assert.ok(visited.portals.has(portal.id), `${portal.id}: ordinary movement reaches the supported doorway`);
+      }
       assert.equal(state.sideRoom, false, 'the main route can finish without entering a bonus room');
     },
   };
@@ -232,10 +281,14 @@ function heartPuzzle(bot) {
 
 const routes = {
   gatehouse(bot) {
+    bot.walkTo(275);
+    bot.jumpTo(465, { precise: true });
+    bot.walkTo(475);
     bot.fight('g1-watchman');
-    bot.crossGap('g1-pit-a', 'g1-anchor-a');
+    bot.crossGap('g1-training-gap', 'g1-anchor-a');
     bot.fight('g1-training-turret');
     bot.gate('g1-gate-lever');
+    bot.serviceBranch();
     bot.walkTo(2780);
     bot.crossGap('g1-pit-b', 'g1-anchor-b');
     assert.ok(bot.visited.conveyors.has('g1-training-belt'));
@@ -246,7 +299,11 @@ const routes = {
     bot.crossGap('g2-pit-a', 'g2-anchor-a');
     bot.fight('g2-return-turret');
     bot.rideLift('g2-workshop-lift', 2900);
-    bot.walkTo(3980);
+    bot.serviceBranch();
+    bot.walkTo(3210);
+    bot.fight('g2-stair-walker');
+    bot.moveTo(3560); bot.wait(45);
+    bot.walkTo(3980, { autoJump: false });
     bot.crossGap('g2-pit-b', 'g2-anchor-b');
     assert.ok(bot.visited.conveyors.has('g2-return-belt'));
     assert.ok(bot.visited.fragiles.size >= 2);
@@ -260,11 +317,16 @@ const routes = {
     bot.jumpTo(1260);
     bot.walkTo(1400);
     bot.jumpTo(1600, { brake: false });
+    // Land, then visit the lantern deliberately; an earlier aerial encounter
+    // can change the pendulum phase and carry the landing past the light.
+    bot.moveTo(1660);
+    bot.wait(10);
     bot.walkTo(1740);
     bot.jumpTo(1960);
     bot.jumpTo(2190);
     bot.fight('g3-ferry-drone');
     bot.rideLift('g3-ferry', 3240);
+    bot.serviceBranch();
     bot.gate('g3-gate-lever');
     bot.fight('g3-bridge-turret');
     bot.walkTo(4260);
@@ -289,6 +351,7 @@ const routes = {
     assert.equal(bot.level.levers.some(lever => lever.id === 'fr-lift-lever'), false, 'no misleading second power switch remains');
     bot.rideLift('fr-cargo-lift', 2570);
     assert.equal(bot.state.lifts[0].awaitingPassenger, false, 'actual passenger contact starts the automatic ride');
+    bot.serviceBranch();
     bot.gate('fr-gate-lever');
     bot.walkTo(3450);
     bot.fight('fr-belt-turret');
@@ -312,6 +375,7 @@ const routes = {
     assert.equal(bot.state.plates[0].active, true, 'push the transported casting onto the upper scale');
     assert.equal(bot.state.doors[0].open, true);
     bot.step({ move: 1, jump: true });
+    bot.serviceBranch();
     bot.fight('fo-heat-turret');
     bot.walkTo(2340);
     for (let n = 0; n < 900; n++) {
@@ -333,6 +397,7 @@ const routes = {
     bot.walkTo(2420);
     bot.fight('bo-valve-turret');
     bot.sequence('bo-valve-lock');
+    bot.serviceBranch();
     bot.rideLift('bo-pressure-lift', 3910);
     bot.fight('bo-upper-drone');
     bot.walkTo(4560);
@@ -425,6 +490,14 @@ for (const level of LEVELS.filter(level => !level.boss)) {
   });
 }
 
+for (const level of LEVELS.filter(level => level.portals?.length)) {
+  test(`${level.id}: ordinary input visits the raised service branch, returns safely and completes the main route`, () => {
+    const bot = pilot(level, undefined, { visitService: true });
+    try { bot.wait(30); routes[level.id](bot); bot.finish(); }
+    finally { bot.world.destroy(); }
+  });
+}
+
 test('all eight exploration chapters form a continuous campaign without mandatory bonus rewards or free checkpoint healing', () => {
   let runState;
   const health = [];
@@ -442,6 +515,72 @@ test('all eight exploration chapters form a continuous campaign without mandator
   }
   assert.ok(runState.hp > 0, `the full optional-room-free campaign must survive: ${JSON.stringify(health)}`);
   if (process.env.ROUTE_HP_REPORT) console.log('Campaign health:', JSON.stringify(health));
+});
+
+test('the first movement lesson stops safely at its step before any enemy can touch the repairer', () => {
+  const world = new PhysicsWorld(Matter, LEVELS.find(level => level.id === 'gatehouse'));
+  try {
+    let state;
+    for (let n = 0; n < 600; n++) state = world.update(1 / 120, { move: 1 });
+    assert.equal(state.combat.hp, 5);
+    assert.equal(state.dead, false);
+    assert.ok(state.player.x > 300 && state.player.x < 320, 'walking reaches the low practice step without crossing it');
+    assert.equal(state.enemies.find(enemy => enemy.id === 'g1-watchman').active, false);
+  } finally { world.destroy(); }
+});
+
+test('one ordinary jump can teach the first stomp, and a missed first grapple has a walkable recovery', () => {
+  const world = new PhysicsWorld(Matter, LEVELS.find(level => level.id === 'gatehouse'));
+  try {
+    let state = world.getState(), jumped = false;
+    const events = [];
+    for (let n = 0; n < 360 && !state.enemies.find(enemy => enemy.id === 'g1-watchman').defeated; n++) {
+      const jump = !jumped && state.player.x >= 275;
+      jumped ||= jump;
+      state = world.update(1 / 120, { move: 1, jump });
+      events.push(...state.events);
+    }
+    assert.ok(events.some(event => event.type === 'enemyStomp' && event.id === 'g1-watchman'));
+    assert.equal(state.combat.hp, 5);
+    // Brake the rebound and deliberately walk into the trench without E.
+    for (let n = 0; n < 120; n++) {
+      const dx = 560 - state.player.x, stopping = state.player.vx ** 2 / 1260 + 14;
+      let move = Math.abs(dx) > 10 ? Math.sign(dx) : 0;
+      if (Math.sign(state.player.vx) === Math.sign(dx) && Math.abs(dx) < stopping) move = -Math.sign(state.player.vx);
+      state = world.update(1 / 120, { move });
+    }
+    let touchedCatchFloor = false, recovered = false, blocked = 0;
+    for (let n = 0; n < 900; n++) {
+      touchedCatchFloor ||= state.player.x > 680 && state.player.x < 800 && state.player.y > 680;
+      blocked = state.player.grounded && Math.abs(state.player.vx) < 25 ? blocked + 1 : 0;
+      const jump = blocked > 10;
+      if (jump) blocked = 0;
+      state = world.update(1 / 120, { move: 1, jump });
+      if (state.player.x > 900 && state.player.grounded) { recovered = true; break; }
+    }
+    assert.ok(touchedCatchFloor, 'the route genuinely drops into the first inspection trench');
+    assert.ok(recovered, 'ordinary jumps climb the real recovery steps without a grapple');
+    assert.equal(state.dead, false);
+    assert.equal(state.combat.hp, 5);
+  } finally { world.destroy(); }
+});
+
+test('the first enemy also permits one deliberate aerial wrench click after the movement step', () => {
+  const world = new PhysicsWorld(Matter, LEVELS.find(level => level.id === 'gatehouse'));
+  try {
+    let state = world.getState(), jumped = false, clicked = false;
+    const events = [];
+    for (let n = 0; n < 360 && !state.enemies.find(enemy => enemy.id === 'g1-watchman').defeated; n++) {
+      const jump = !jumped && state.player.x >= 275, attackPressed = !clicked && state.player.x >= 455;
+      jumped ||= jump; clicked ||= attackPressed;
+      state = world.update(1 / 120, { move: 1, jump, attackPressed, attackFacing: 1 });
+      events.push(...state.events);
+    }
+    assert.ok(events.some(event => event.type === 'enemyDefeated' && event.id === 'g1-watchman'));
+    assert.equal(events.filter(event => event.type === 'playerAttack').length, 1);
+    assert.equal(events.some(event => event.type === 'enemyStomp'), false, 'this route teaches a click rather than relying on the alternate stomp');
+    assert.equal(state.combat.hp, 5);
+  } finally { world.destroy(); }
 });
 
 test('the observatory balance stays unsolved with its centered cargo during thirty seconds of idle play', () => {

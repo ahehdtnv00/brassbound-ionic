@@ -137,13 +137,36 @@ test('six optional pipes lead to distinct real puzzle annexes without adding req
   assert.equal(LEVELS.filter(level => !level.boss).reduce((n, level) => n + level.checkpoints.length, 0), 20);
   for (const entrance of entrances) {
     const room = BONUS_ROOMS[entrance.roomId];
+    const main = LEVELS.find(level => level.portals?.some(portal => portal.id === entrance.id));
+    const support = main.solids.find(solid => solid.id === entrance.supportId);
     assert.ok(room, `${entrance.id}: authored destination exists`);
+    assert.ok(support, `${entrance.id}: the doorway is mounted on a real collision surface`);
+    assert.equal(support.y - support.h / 2, entrance.branch.floorY);
+    assert.equal(entrance.y + entrance.h / 2, entrance.branch.floorY);
+    assert.ok(Math.abs(entrance.x - support.x) + 35 <= support.w / 2, 'the doorway leaves standing room on its support');
+    assert.ok(Math.abs(entrance.y - (entrance.branch.approachFloorY - 23)) > entrance.radius, 'F cannot reach the doorway from the main floor beneath it');
+    assert.ok([...main.doors, ...main.lifts].some(device => device.id === entrance.connectedMachineId), 'the branch serves an actual nearby machine');
+    assert.equal(room.connection.levelId, main.id);
+    assert.equal(room.connection.portalId, entrance.id);
+    assert.equal(room.portals[0].branch.fixture, entrance.branch.fixture, 'both sides use the same service installation');
+    assert.ok(room.solids.some(solid => solid.id === room.portals[0].supportId));
     assert.equal(room.sideRoom, true);
     assert.equal(room.exit, undefined);
     assert.equal(room.collectibles.length, 0);
     assert.ok(room.portals[0].return);
     assert.equal(room.rewardPickups.length, 1);
     assert.ok(Object.keys(room.rewardPickups[0].requires).length, 'the cabinet is gated by a real mechanism');
+  }
+});
+
+test('every manually controlled authored lift has its switch attached inside the moving deck', () => {
+  for (const level of [...LEVELS, ...Object.values(BONUS_ROOMS)]) {
+    for (const lift of (level.lifts || []).filter(item => item.leverId)) {
+      const control = level.levers.find(item => item.id === lift.leverId);
+      assert.equal(control?.parentLiftId, lift.id, `${lift.id}: the platform carries its own F control`);
+      assert.ok(Math.abs(control.localOffset.x) <= lift.w / 2 - 15, `${lift.id}: the control has physical deck support`);
+      assert.equal(control.localOffset.y, -lift.h / 2 - 40);
+    }
   }
 });
 

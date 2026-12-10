@@ -81,6 +81,110 @@ test('checkpoint death rolls resources and reward claims back together so retry 
   } finally { world.destroy(); }
 });
 
+test('returning a maintenance reward commits at the existing lantern and survives death, retry and revisits without duplication', () => {
+  const definition = level({
+    checkpoints: [{ id: 'lamp', x: 100, y: 565 }],
+    levers: [{ id: 'switch', x: 250, y: 580, radius: 95 }],
+    sequenceLocks: [{ id: 'circuit', levers: ['switch'] }],
+    collectibles: [{ id: 'main-core', x: 320, y: 590 }],
+    enemies: [{ id: 'guard', kind: 'walker', x: 500, y: 599, floorY: 620, hp: 1, left: 480, right: 540, activationX: 410 }],
+  });
+  const annexDefinition = level({ id: 'annex', rewardPickups: [{ id: 'annex-kit', x: 100, y: 590, kind: 'repair' }] });
+  const main = new PhysicsWorld(Matter, definition, { runState: { hp: 3, capacitors: 1 } });
+  let annex;
+  try {
+    advance(main, .6);
+    const lamp = { ...main.checkpoint };
+    advance(main, .4, { move: 1 });
+    assert.equal(main.interactNear(), true);
+    advance(main, 1.2, { move: 1, attack: true });
+    assert.equal(main.enemies.getState()[0].defeated, true);
+    assert.ok(main.collected.has('main-core'));
+    annex = new PhysicsWorld(Matter, annexDefinition, { runState: main.exportRunState() });
+    advance(annex, .6);
+    assert.equal(annex.combat.inventory.repairKits, 1);
+    main.applyRunState(annex.exportRunState());
+    const committed = main.commitReturnProgress();
+    assert.deepEqual(committed.checkpoint, lamp, 'returning does not move or add a lantern');
+    assert.equal(committed.runState.repairKits, 1);
+    assert.deepEqual(committed.runState.claimedRewards, ['annex-kit']);
+    assert.deepEqual(committed.collected, ['main-core']);
+    assert.equal(new Map(committed.levers).get('switch'), true);
+    assert.equal(new Map(committed.sequences).get('circuit').complete, true);
+    assert.ok(committed.enemies.defeated.includes('guard'));
+    assert.equal(main.combat.useRepairKit(), true);
+    advance(main, 1); main.combat.damagePlayer({ damage: 100 });
+    advance(main, 1); main.combat.damagePlayer({ damage: 100 });
+    assert.equal(main.dead, true);
+    main.reset({ checkpoint: true });
+    assert.deepEqual(main.exportRunState(), committed.runState, 'death restores earned inventory and its claims atomically');
+    assert.deepEqual(main.checkpoint, lamp);
+    assert.equal(main.player.position.x, lamp.x);
+    assert.equal(main.levers[0].active, true);
+    assert.equal(main.sequenceLocks[0].complete, true);
+    assert.equal(main.enemies.getState()[0].defeated, true);
+    assert.deepEqual([...main.collected], ['main-core']);
+    main.reset({ checkpoint: true });
+    assert.deepEqual(main.exportRunState(), committed.runState, 'repeated R cannot add another copy');
+    annex.destroy();
+    annex = new PhysicsWorld(Matter, annexDefinition, { runState: main.exportRunState() });
+    advance(annex, .6);
+    assert.equal(annex.combat.inventory.repairKits, 1, 'rebuilding the annex cannot claim the same reward again');
+    assert.equal(annex.combat.useRepairKit(), true);
+    main.applyRunState(annex.exportRunState());
+    const spent = main.commitReturnProgress();
+    main.reset({ checkpoint: true });
+    assert.deepEqual(main.exportRunState(), spent.runState);
+    assert.equal(main.combat.inventory.repairKits, 0, 'a later return commits the consumed kit rather than reviving the older snapshot');
+    assert.deepEqual([...main.claimedRewards], ['annex-kit']);
+  } finally { annex?.destroy(); main.destroy(); }
+});
+
+test('a return before the first lantern restores at authored entry, ignores save coordinates and later yields to a real checkpoint', () => {
+  const definition = level({
+    checkpoints: [{ id: 'later-lamp', x: 600, y: 565 }],
+    levers: [{ id: 'switch', x: 130, y: 580 }],
+    collectibles: [{ id: 'entry-core', x: 100, y: 590 }],
+    rewardPickups: [{ id: 'early-kit', x: 100, y: 590, kind: 'repair' }],
+  });
+  const world = new PhysicsWorld(Matter, definition, { runState: { hp: 2 } });
+  const entryPosition = { ...world.player.position };
+  try {
+    advance(world, .6);
+    assert.equal(world.interactNear(), true);
+    const committed = world.commitReturnProgress();
+    assert.equal(committed.anchor, 'entry');
+    assert.equal(committed.checkpoint, null);
+    assert.equal(world.getState().checkpoint, null, 'the entry fallback does not invent a visible lantern');
+    world.combat.useRepairKit();
+    world.reset({ checkpoint: true });
+    assert.deepEqual(world.exportRunState(), committed.runState);
+    assert.deepEqual(world.spawn, definition.spawn);
+    assert.deepEqual(world.player.position, entryPosition);
+    assert.equal(world.levers[0].active, true);
+    assert.deepEqual([...world.collected], ['entry-core']);
+    const restored = new PhysicsWorld(Matter, definition, { runState: world.entryRunState });
+    try {
+      const json = JSON.parse(JSON.stringify(committed));
+      json.checkpoint = { id: 'later-lamp', x: 99999, y: -5000 };
+      restored.restoreCheckpoint(json);
+      assert.deepEqual(restored.spawn, definition.spawn, 'entry restore never trusts serialized respawn XY');
+      assert.deepEqual(restored.player.position, entryPosition);
+      assert.deepEqual(restored.exportRunState(), committed.runState);
+      assert.equal(restored.checkpoint, null);
+      advance(restored, .5);
+      assert.equal(restored.combat.inventory.repairKits, 1, 'the restored reward claim suppresses the pickup at spawn');
+      advance(restored, 1.7, { move: 1 });
+      assert.equal(restored.checkpoint?.id, 'later-lamp');
+      restored.reset({ checkpoint: true });
+      assert.equal(restored.player.position.x, 600);
+      assert.equal(restored.exportCheckpoint().anchor, undefined, 'the ordinary lantern supersedes the entry fallback');
+      assert.equal(restored.combat.inventory.repairKits, 1);
+      assert.deepEqual([...restored.claimedRewards], ['early-kit']);
+    } finally { restored.destroy(); }
+  } finally { world.destroy(); }
+});
+
 test('pipe entry uses local contact range and an interaction press; the main exit remains independent', () => {
   const world = new PhysicsWorld(Matter, level({ portals: [{ id: 'service', x: 300, y: 590, radius: 65, roomId: 'workshop' }], exit: { x: 1100, y: 565, w: 70, h: 110 } }));
   try {
@@ -93,6 +197,36 @@ test('pipe entry uses local contact range and an interaction press; the main exi
     advance(world, 1, { move: 1 }); assert.equal(world.player.position.x, at, 'parent scene stays frozen in transit');
     world.portalPending = false;
     advance(world, 4, { move: 1 }); assert.equal(world.won, true, 'skipping the bonus never blocks the route');
+  } finally { world.destroy(); }
+});
+
+test('a pipe freezes before a nearby lantern and returning saves the carried rewards at that lantern', () => {
+  const definition = level({ checkpoints: [{ id: 'lamp', x: 210, y: 565, w: 74, h: 105 }], portals: [{ id: 'pipe', x: 210, y: 565, radius: 65, roomId: 'workshop' }] });
+  const world = new PhysicsWorld(Matter, definition, { runState: { hp: 2 } });
+  try {
+    // This is an ordinary walking position just inside the pipe radius and just
+    // outside the adjacent lantern. One fixed step used to emit both events.
+    Matter.Body.setPosition(world.player, { x: 159, y: 594 });
+    Matter.Body.setVelocity(world.player, { x: 5.8, y: 0 });
+    const entry = world.update(1 / 120, { move: 1, interactPressed: true });
+    assert.ok(entry.events.some(event => event.type === 'portal'));
+    assert.equal(entry.events.some(event => event.type === 'checkpoint'), false, 'no source-scene save event can follow the transition request');
+    assert.equal(entry.checkpoint, null);
+    assert.equal(entry.player.x, 159, 'the source position freezes as soon as the pipe accepts F');
+    advance(world, .5, { move: 1 });
+    assert.equal(world.player.position.x, 159);
+
+    world.portalPending = false;
+    world.applyRunState({ hp: 2, repairKits: 1, claimedRewards: ['sd-repair-kit'] });
+    const returned = world.update(1 / 120);
+    assert.ok(returned.events.some(event => event.type === 'checkpoint' && event.id === 'lamp'));
+    const snapshot = world.exportCheckpoint();
+    assert.equal(snapshot.runState.hp, 2);
+    assert.equal(snapshot.runState.repairKits, 1);
+    assert.deepEqual(snapshot.runState.claimedRewards, ['sd-repair-kit']);
+    world.combat.useRepairKit();
+    world.reset({ checkpoint: true });
+    assert.deepEqual(world.exportRunState(), snapshot.runState, 'retry restores the reward and its claim together');
   } finally { world.destroy(); }
 });
 

@@ -99,3 +99,95 @@ test('physical projectiles stop at stage solids and expire without leaving Matte
   assert.equal(Matter.Composite.allBodies(world.world).length,baseline);
  }finally{world.destroy();}
 });
+
+test('a held wrench cycles three swings, preserves one damage per hit, and resets after a pause',()=>{
+ const world=new PhysicsWorld(Matter,level());try{
+  const target=dummy(world);advance(world,.5);
+  const attacks=advance(world,.9,{attack:true}).filter(event=>event.type==='playerAttack');
+  assert.deepEqual(attacks.map(event=>event.combo),[1,2,3]);
+  assert.deepEqual(attacks.map(event=>event.style),['swing','backhand','overhead']);
+  assert.ok(attacks[2].power>attacks[0].power);
+  assert.equal(target.hp,5,'a stronger third shove does not multiply the HP damage or bypass boss hit budgets');
+  assert.deepEqual(target.hits.map(hit=>hit.combo),[1,2,3]);
+  advance(world,.8);
+  const next=advance(world,.12,{attackPressed:true}).find(event=>event.type==='playerAttack');
+  assert.equal(next.combo,1);
+ }finally{world.destroy();}
+});
+
+test('mouse attack direction can face behind movement without altering keyboard attack direction',()=>{
+ const world=new PhysicsWorld(Matter,level());try{
+  const target=dummy(world,130);advance(world,.5);
+  const mouse=advance(world,.12,{move:1,attackPressed:true,attackFacing:-1});
+  assert.equal(mouse.find(event=>event.type==='playerAttack').facing,-1);
+  assert.equal(target.hp,7,'the physical wrench hits the side selected by the pointer');
+  advance(world,.5);
+  const keyboard=advance(world,.12,{move:1,attackPressed:true});
+  assert.equal(keyboard.find(event=>event.type==='playerAttack').facing,1);
+ }finally{world.destroy();}
+});
+
+test('holding through a three-swing combo does not renew the fresh-press reflection window',()=>{
+ const world=new PhysicsWorld(Matter,level());try{
+  advance(world,.5);advance(world,.4,{attack:true});
+  world.combat.spawnProjectile({ownerId:'hostile',x:310,y:590,vx:-320,vy:0,r:9,kind:'cog'});
+  const events=advance(world,.55,{attack:true});
+  assert.equal(events.some(event=>event.type==='parry'),false);
+  assert.equal(world.combat.hp,4);
+ }finally{world.destroy();}
+});
+
+test('a released click buffered during recovery retains its chosen direction until it starts',()=>{
+ const world=new PhysicsWorld(Matter,level());try{
+  const target=dummy(world,130);advance(world,.5);
+  advance(world,.1,{attackPressed:true,attackFacing:1});
+  world.update(1/120);
+  world.update(1/120,{attackPressed:true,attackFacing:-1});
+  const released=advance(world,.4);
+  assert.equal(released.find(event=>event.type==='playerAttack').facing,-1);
+  assert.equal(target.hp,7,'release frames do not erase the buffered attack direction');
+  const held=advance(world,.6,{attack:true,attackFacing:1});
+  assert.ok(held.filter(event=>event.type==='playerAttack').every(event=>event.facing===1),'continued held attacks follow the current pointer direction');
+ }finally{world.destroy();}
+});
+
+test('clearing a buffered click also clears its aim without changing an in-progress swing',()=>{
+ const world=new PhysicsWorld(Matter,level());try{
+  advance(world,.5);
+  world.update(1/120,{attackPressed:true,attackFacing:1});
+  world.update(1/120);
+  world.update(1/120,{attackPressed:true,attackFacing:-1});
+  world.combat.clearInputState();
+  assert.equal(world.combat.attack.facing,1);
+  assert.equal(advance(world,.5).some(event=>event.type==='playerAttack'),false);
+  const next=advance(world,.1,{attackPressed:true});
+  assert.equal(next.find(event=>event.type==='playerAttack').facing,1,'a later keyboard attack does not inherit a cancelled pointer click');
+ }finally{world.destroy();}
+});
+
+test('pointer cancellation removes a waiting mouse click while preserving the active swing',()=>{
+ const world=new PhysicsWorld(Matter,level());try{
+  advance(world,.5);
+  world.update(1/120,{attackPressed:true,attackFacing:1});
+  world.update(1/120);
+  world.update(1/120,{attackPressed:true,attackFacing:-1});
+  const active=world.combat.attack, cooldown=world.combat.attackCooldown;
+  assert.equal(world.combat.cancelQueuedPointerAttack(),true);
+  assert.equal(world.combat.attack,active);
+  assert.equal(world.combat.attackCooldown,cooldown);
+  assert.equal(advance(world,.5).some(event=>event.type==='playerAttack'),false);
+ }finally{world.destroy();}
+});
+
+test('pointer cancellation preserves a waiting keyboard attack',()=>{
+ const world=new PhysicsWorld(Matter,level());try{
+  advance(world,.5);
+  world.update(1/120,{attackPressed:true,attackFacing:1});
+  world.update(1/120);
+  world.update(1/120,{attackPressed:true});
+  assert.equal(world.combat.cancelQueuedPointerAttack(),false);
+  const events=advance(world,.5).filter(event=>event.type==='playerAttack');
+  assert.equal(events.length,1);
+  assert.equal(events[0].facing,1);
+ }finally{world.destroy();}
+});
