@@ -1,0 +1,142 @@
+{
+  "image": "repairer-atlas.png",
+  "width": 1774,
+  "height": 887,
+  "columns": 4,
+  "rows": 2,
+  "cellFrames": [
+    {
+      "index": 0,
+      "sourceRect": [
+        0,
+        0,
+        444,
+        444
+      ],
+      "opaqueBounds": [
+        106,
+        17,
+        193,
+        386
+      ],
+      "opaquePixels": 38849
+    },
+    {
+      "index": 1,
+      "sourceRect": [
+        444,
+        0,
+        443,
+        444
+      ],
+      "opaqueBounds": [
+        87,
+        29,
+        253,
+        374
+      ],
+      "opaquePixels": 43325
+    },
+    {
+      "index": 2,
+      "sourceRect": [
+        887,
+        0,
+        443,
+        444
+      ],
+      "opaqueBounds": [
+        93,
+        33,
+        196,
+        370
+      ],
+      "opaquePixels": 36457
+    },
+    {
+      "index": 3,
+      "sourceRect": [
+        1330,
+        0,
+        444,
+        444
+      ],
+      "opaqueBounds": [
+        86,
+        37,
+        270,
+        366
+      ],
+      "opaquePixels": 40856
+    },
+    {
+      "index": 4,
+      "sourceRect": [
+        0,
+        444,
+        444,
+        443
+      ],
+      "opaqueBounds": [
+        102,
+        36,
+        200,
+        377
+      ],
+      "opaquePixels": 36784
+    },
+    {
+      "index": 5,
+      "sourceRect": [
+        444,
+        444,
+        443,
+        443
+      ],
+      "opaqueBounds": [
+        103,
+        19,
+        218,
+        301
+      ],
+      "opaquePixels": 34646
+    },
+    {
+      "index": 6,
+      "sourceRect": [
+        887,
+        444,
+        443,
+        443
+      ],
+      "opaqueBounds": [
+        65,
+        43,
+        286,
+        347
+      ],
+      "opaquePixels": 42336
+    },
+    {
+      "index": 7,
+      "sourceRect": [
+        1330,
+        444,
+        444,
+        443
+      ],
+      "opaqueBounds": [
+        78,
+        48,
+        311,
+        367
+      ],
+      "opaquePixels": 47264
+    }
+  ],
+  "alphaPixels": {
+    "transparent": 1138037,
+    "partial": 435116,
+    "opaque": 385
+  }
+}

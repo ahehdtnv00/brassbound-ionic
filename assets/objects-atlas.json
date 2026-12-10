@@ -1,0 +1,206 @@
+{
+  "image": "objects-atlas.png",
+  "width": 1448,
+  "height": 1086,
+  "columns": 4,
+  "rows": 3,
+  "cellFrames": [
+    {
+      "index": 0,
+      "sourceRect": [
+        0,
+        0,
+        362,
+        362
+      ],
+      "opaqueBounds": [
+        44,
+        43,
+        278,
+        278
+      ],
+      "opaquePixels": 71547
+    },
+    {
+      "index": 1,
+      "sourceRect": [
+        362,
+        0,
+        362,
+        362
+      ],
+      "opaqueBounds": [
+        45,
+        45,
+        274,
+        276
+      ],
+      "opaquePixels": 70056
+    },
+    {
+      "index": 2,
+      "sourceRect": [
+        724,
+        0,
+        362,
+        362
+      ],
+      "opaqueBounds": [
+        40,
+        12,
+        273,
+        317
+      ],
+      "opaquePixels": 43098
+    },
+    {
+      "index": 3,
+      "sourceRect": [
+        1086,
+        0,
+        362,
+        362
+      ],
+      "opaqueBounds": [
+        39,
+        42,
+        279,
+        276
+      ],
+      "opaquePixels": 54767
+    },
+    {
+      "index": 4,
+      "sourceRect": [
+        0,
+        362,
+        362,
+        362
+      ],
+      "opaqueBounds": [
+        28,
+        125,
+        310,
+        146
+      ],
+      "opaquePixels": 34473
+    },
+    {
+      "index": 5,
+      "sourceRect": [
+        362,
+        362,
+        362,
+        362
+      ],
+      "opaqueBounds": [
+        30,
+        1,
+        305,
+        331
+      ],
+      "opaquePixels": 50822
+    },
+    {
+      "index": 6,
+      "sourceRect": [
+        724,
+        362,
+        362,
+        362
+      ],
+      "opaqueBounds": [
+        24,
+        23,
+        304,
+        299
+      ],
+      "opaquePixels": 63241
+    },
+    {
+      "index": 7,
+      "sourceRect": [
+        1086,
+        362,
+        362,
+        362
+      ],
+      "opaqueBounds": [
+        5,
+        121,
+        347,
+        105
+      ],
+      "opaquePixels": 34946
+    },
+    {
+      "index": 8,
+      "sourceRect": [
+        0,
+        724,
+        362,
+        362
+      ],
+      "opaqueBounds": [
+        71,
+        27,
+        217,
+        303
+      ],
+      "opaquePixels": 34006
+    },
+    {
+      "index": 9,
+      "sourceRect": [
+        362,
+        724,
+        362,
+        362
+      ],
+      "opaqueBounds": [
+        12,
+        11,
+        338,
+        331
+      ],
+      "opaquePixels": 66802
+    },
+    {
+      "index": 10,
+      "sourceRect": [
+        724,
+        724,
+        362,
+        362
+      ],
+      "opaqueBounds": [
+        9,
+        61,
+        326,
+        224
+      ],
+      "opaquePixels": 33589
+    },
+    {
+      "index": 11,
+      "sourceRect": [
+        1086,
+        724,
+        362,
+        362
+      ],
+      "opaqueBounds": [
+        14,
+        62,
+        338,
+        253
+      ],
+      "opaquePixels": 58336
+    }
+  ],
+  "alphaPixels": {
+    "transparent": 740016,
+    "partial": 831934,
+    "opaque": 578
+  }
+}
