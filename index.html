@@ -1,6 +1,108 @@
 <!doctype html>
 <html lang="ko"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0b151e">
+<title>BRASSBOUND</title><meta name="description" content="멈춘 시계탑의 마지막 수리공. 자석 갈고리와 무게, 관성으로 길을 여는 픽셀 물리 어드벤처. 강서준/Joy K · Ionic Studio.">
+<meta property="og:type" content="website"><meta property="og:title" content="BRASSBOUND"><meta property="og:description" content="렌치로 톱니탄을 반사하고, 갈고리와 화물로 기계를 해제하세요. 여덟 탐험 구역, 두 감독관, 외피를 찢고 깨어나는 통제핵 초침. 강서준/Joy K · Ionic Studio."><meta property="og:image" content="https://ahehdtnv00.github.io/brassbound-ionic/assets/cover.png"><meta property="og:image:width" content="1672"><meta property="og:image:height" content="941"><meta property="og:image:alt" content="붉은 코트의 수리공과 거대한 황동 시계탑"><meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="https://ahehdtnv00.github.io/brassbound-ionic/"><meta property="og:url" content="https://ahehdtnv00.github.io/brassbound-ionic/"><meta property="og:image:type" content="image/png"><meta name="twitter:image" content="https://ahehdtnv00.github.io/brassbound-ionic/assets/cover.png"><meta name="twitter:title" content="BRASSBOUND">
+<link rel="icon" type="image/svg+xml" href="./favicon.svg"><link rel="preload" href="./assets/cover.png" as="image"><link rel="stylesheet" href="./style.css?v=5.1.0">
+</head><body data-mode="loading"><main id="game-shell" aria-label="BRASSBOUND 게임">
+<div class="screen-art" aria-hidden="true"></div>
+<div id="loading-screen" class="loading-screen"><span class="loading-gear" aria-hidden="true">✣</span><p id="loading-label">불러오는 중</p><span id="loading-detail">BRASSBOUND</span><button id="reload-button" hidden>다시 불러오기</button></div>
+<section id="title-screen" class="title-screen" aria-labelledby="game-title" hidden>
+  <div class="title-content">
+    <h1 id="game-title">BRASSBOUND</h1>
+    <p class="korean-title">브라스바운드</p>
+    <nav class="menu-list title-menu" aria-label="메인 메뉴">
+      <button id="continue-button" hidden>계속하기</button>
+      <button id="start-button">새 게임</button>
+      <button id="chapters-button">구간 선택</button>
+      <button id="music-button">설정</button>
+      <button id="credits-button">제작진</button>
+    </nav>
+    <p id="continue-detail" class="continue-detail"></p>
+  </div>
+  <footer class="title-footer"><span>Ionic Studio</span><span>5.1</span></footer>
+</section>
+<section id="play-screen" class="play-screen" hidden aria-label="플레이 화면"><div id="game-frame" class="game-frame">
+  <canvas id="game" width="1280" height="720" tabindex="0" aria-label="시계탑 게임 화면. A와 D로 이동, Space로 점프, J 또는 Z로 렌치 타격과 탄 반사, Shift 또는 K로 회피, E로 가까운 고리 잡기, W와 S로 줄 길이 조절, F로 가까운 장치 조작, 토관 위에서 S나 아래 방향키로 내려가기. 마우스 왼쪽은 타격, 오른쪽은 갈고리입니다. 볼트 윗판은 밟아 제압하고 가시와 회전날은 피하세요."></canvas>
+  <header class="game-hud"><div class="chapter-heading"><span id="chapter-number">01 / 09</span><h2 id="chapter-name">시계탑 입구</h2><p id="chapter-objective">푸른 출구까지 이동하세요</p><span id="section-name" class="section-name sr-only">1 / 3 · 첫 발걸음</span></div><div class="hud-right"><div id="core-counter" class="core-counter sr-only" aria-label="이 구역에서 찾은 부품"><span class="core-symbol" aria-hidden="true">◆</span><span id="core-count">0 / 6</span></div><button id="workshop-button" class="workshop-shortcut" aria-label="정비 · 보유 부품 0개"><span>부품</span><span id="parts-count">0</span></button><span id="player-health" class="player-health" aria-label="남은 체력 5 / 5">▰▰▰▰▰</span><div id="supply-controls" class="supply-controls" hidden aria-label="보급품"><button id="repair-button" class="repair-button" hidden aria-label="수리 키트 사용 · H"><span aria-hidden="true">✚</span><b id="repair-count">0</b><kbd>H</kbd></button><span id="shield-counter" class="shield-counter" hidden aria-label="축전기"><span aria-hidden="true">◇</span><b id="shield-count">0</b></span></div><span id="dash-indicator" class="dash-indicator ready" aria-label="회피 준비됨"><span>회피</span><i><b id="dash-ready-fill"></b></i></span><button id="mute-button" hidden class="hud-button" aria-label="소리 끄기" aria-pressed="false">소리 켜짐</button><button id="pause-button" class="hud-button" aria-label="일시 정지">Ⅱ</button></div><div class="journey-track" aria-hidden="true"><span id="journey-progress"></span></div></header>
+  <aside id="boss-hud" class="boss-hud" hidden><div class="boss-heading"><strong id="boss-name">봉인기관</strong><span id="boss-phase">외피</span></div><div id="boss-health" class="boss-health" role="progressbar" aria-label="봉인기관 내구도" aria-valuemin="0" aria-valuemax="6" aria-valuenow="6"><span id="boss-health-fill"></span></div><p id="boss-hint"></p></aside><div id="game-toast" class="sr-only" role="status" aria-live="polite"></div><div id="field-notice" class="field-notice" aria-hidden="true"></div><div id="hit-flash" class="hit-flash" aria-hidden="true"></div><div id="death-flash" class="death-flash" aria-hidden="true"></div>
+  <div class="control-strip" id="control-strip" aria-label="기본 조작"><span><kbd>A</kbd><kbd>D</kbd> 이동</span><span><kbd>SPACE</kbd> 점프</span><span><kbd>클릭</kbd> 타격·반사</span><span><kbd>SHIFT</kbd> 회피</span><span><kbd>E</kbd><kbd>W</kbd> 갈고리·감기</span><span><kbd>F</kbd> 장치</span></div>
+  <button id="interact-button" class="interact-button" hidden>F · 레버 당기기</button><div class="touch-controls" id="touch-controls" aria-label="터치 조작"><div class="touch-move"><button data-touch="left" aria-label="왼쪽 이동">◀</button><button data-touch="right" aria-label="오른쪽 이동">▶</button></div><div class="touch-actions"><button data-touch="dash" class="touch-small" aria-label="회피 대시">회피</button><button data-touch="reel" class="touch-small" aria-label="줄 감기">감기</button><button data-touch="grapple" class="touch-small" aria-label="가까운 고리 잡기">고리</button><button data-touch="attack" aria-label="렌치 타격과 탄 반사">타격</button><button data-touch="jump" aria-label="점프">점프</button></div></div>
+<section id="scene-dialogue" class="scene-dialogue" aria-label="대화" hidden>
+    <div class="scene-line" aria-live="polite" aria-atomic="true"><p id="scene-speaker"></p><p id="scene-text"></p></div>
+    <div class="scene-actions"><button id="scene-skip" type="button">건너뛰기 <kbd>Esc</kbd></button><button id="scene-next" type="button">다음 <kbd>Enter</kbd></button></div>
+  </section>
+</div></section>
+<section id="pause-screen" class="modal-screen" hidden aria-labelledby="pause-title" role="dialog" aria-modal="true">
+  <div class="pause-menu">
+    <p class="pause-location"><span id="pause-location">시계탑 입구</span><span id="run-time">00:00</span></p>
+    <h2 id="pause-title">일시정지</h2>
+    <nav class="menu-list" aria-label="일시정지 메뉴">
+      <button id="resume-button">계속하기</button>
+      <button id="pause-workshop-button">정비</button>
+      <button id="restart-button">랜턴에서 다시 시작</button>
+      <button id="pause-music-button">설정</button>
+      <button id="home-button">메인 메뉴</button>
+    </nav>
+    <p class="menu-keys"><kbd>↑</kbd><kbd>↓</kbd> 선택 <kbd>Enter</kbd> 확인 <kbd>Esc</kbd> 돌아가기</p>
+  </div>
+</section>
+<dialog id="workshop-dialog" class="equipment-dialog" aria-labelledby="workshop-title">
+  <form method="dialog"><button class="back-button" aria-label="정비 닫기">← 돌아가기</button></form>
+  <div class="workshop-heading"><h2 id="workshop-title" tabindex="-1">정비</h2><p>부품 <b id="workshop-parts">0</b></p></div>
+  <div id="workshop-list" class="workshop-list"></div>
+  <p id="workshop-message" class="workshop-message" role="status" aria-live="polite"></p>
+</dialog>
+<dialog id="difficulty-dialog" class="compact-dialog" aria-labelledby="difficulty-title">
+  <form method="dialog"><button class="back-button">← 돌아가기</button></form>
+  <h2 id="difficulty-title">난이도</h2>
+  <fieldset class="difficulty-picker"><legend class="sr-only">새 게임 난이도</legend>
+    <div class="difficulty-options menu-list">
+      <button type="button" data-difficulty="easy" aria-pressed="false">쉬움</button>
+      <button type="button" data-difficulty="normal" aria-pressed="true">보통</button>
+      <button type="button" data-difficulty="hard" aria-pressed="false">어려움</button>
+    </div>
+    <p id="difficulty-description">피해량과 반격 시간이 기본값입니다.</p>
+  </fieldset>
+  <p id="new-game-warning" class="quiet-note" hidden>진행 중인 게임을 새로 시작합니다. 구간 기록은 남습니다.</p>
+  <button id="begin-button" class="confirm-button">시작</button>
+</dialog>
+<section id="ending-screen" class="ending-screen" hidden aria-labelledby="ending-title"><div class="ending-copy"><h2 id="ending-title">탑이 멈췄다.</h2><p>골목에서 시계 소리가 들려왔다.<br>하나, 그리고 또 하나.</p><div class="ending-record"><strong id="ending-cores">0 / 48</strong><span>찾은 부품</span></div><div class="ending-actions"><button id="ending-replay" class="text-button">새 게임</button><button id="ending-chapters" class="text-button">구간 선택</button></div><p class="ending-credit">강서준/Joy K · Ionic Studio</p></div></section>
+<dialog id="help-dialog" aria-labelledby="help-title"><form method="dialog"><button class="back-button">← 돌아가기</button></form><h2 id="help-title">조작</h2>
+<p class="mobile-help">왼쪽으로 이동하고, 오른쪽으로 점프·공격합니다. 고리를 누른 채 감기를 누르면 줄이 짧아집니다.</p>
+<dl class="control-list">
+  <div><dt>이동</dt><dd><kbd>A</kbd><kbd>D</kbd> 또는 <kbd>←</kbd><kbd>→</kbd></dd></div>
+  <div><dt>점프</dt><dd><kbd>Space</kbd> 짧게 누르면 낮게 뜁니다.</dd></div>
+  <div><dt>공격</dt><dd><kbd>J</kbd> / 왼쪽 클릭. 날아오는 탄을 맞춰 반사할 수 있습니다.</dd></div>
+  <div><dt>회피</dt><dd><kbd>Shift</kbd> / <kbd>K</kbd></dd></div>
+  <div><dt>갈고리</dt><dd><kbd>E</kbd> 또는 고리를 오른쪽 클릭. <kbd>W</kbd> 감기 · <kbd>S</kbd> 풀기</dd></div>
+  <div><dt>장치</dt><dd><kbd>F</kbd> 토관에서는 <kbd>↓</kbd>로 내려갑니다.</dd></div>
+  <div><dt>수리</dt><dd><kbd>H</kbd> 수리 키트 1개로 체력 2칸 회복</dd></div>
+  <div><dt>돌아가기</dt><dd><kbd>R</kbd> 마지막 랜턴 · <kbd>Esc</kbd> 일시정지</dd></div>
+</dl>
+<p class="quiet-note">쓰러지면 현재 구간의 입구에서 체력 절반으로 다시 시작합니다. 모은 부품과 장비, 보스의 도달 단계는 유지됩니다.</p>
+</dialog>
+<dialog id="chapters-dialog" aria-labelledby="chapters-title"><form method="dialog"><button class="back-button">← 돌아가기</button></form><h2 id="chapters-title">구간 선택</h2>
+<div class="practice-options"><label for="practice-difficulty">난이도</label><select id="practice-difficulty"><option value="easy">쉬움</option><option value="normal">보통</option><option value="hard">어려움</option></select></div>
+<div id="chapter-list" class="chapter-list"></div><p class="quiet-note">선택한 구간만 연습합니다. 본편의 진행 상황은 바뀌지 않습니다.</p></dialog>
+<dialog id="credits-dialog" aria-labelledby="credits-title"><form method="dialog"><button class="back-button">← 돌아가기</button></form><h2 id="credits-title">제작진</h2><h3 class="credits-wordmark">BRASSBOUND</h3>
+<dl class="credits-list"><div><dt>기획 · 제작</dt><dd>강서준/Joy K<br>Ionic Studio</dd></div><div><dt>음악</dt><dd>강서준/Joy K · Suno</dd></div><div><dt>이미지</dt><dd>AI 도구 활용</dd></div><div><dt>물리</dt><dd>Matter.js · Liam Brummitt<br>MIT License</dd></div><div><dt>효과음</dt><dd>Kenney · CC0 1.0<br>Ionic Studio</dd></div></dl>
+</dialog>
+<dialog id="music-dialog" class="settings-dialog" aria-labelledby="music-title"><form method="dialog"><button class="back-button">← 돌아가기</button></form><h2 id="music-title">설정</h2>
+<button id="music-toggle" class="setting-toggle" aria-pressed="false"><span>전체 소리</span><strong id="sound-state">켜짐</strong></button>
+<label class="volume-label" for="music-volume"><span>음악</span><output id="music-volume-value" for="music-volume">28%</output></label><input id="music-volume" type="range" min="0" max="100" step="1" value="28">
+<label class="volume-label" for="sfx-volume"><span>효과음</span><output id="sfx-volume-value" for="sfx-volume">72%</output></label><input id="sfx-volume" type="range" min="0" max="100" step="1" value="72">
+<label class="setting-check"><span>화면 흔들림 줄이기</span><input id="motion-toggle" type="checkbox"></label>
+<label class="setting-check"><span>조작 안내 표시</span><input id="hints-toggle" type="checkbox" checked></label>
+<button id="howto-button" class="setting-link">조작 보기 <span aria-hidden="true">→</span></button>
+<p id="music-status" class="sr-only" role="status"></p>
+</dialog>
+<noscript>이 게임을 플레이하려면 JavaScript를 켜 주세요.</noscript>
+</main><script src="./vendor/matter.min.js"></script><script type="module" src="./game.js?v=5.1.0"></script></body></html>
+<!doctype html>
+<html lang="ko"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0b151e">
 <title>BRASSBOUND · 태엽의 심장</title><meta name="description" content="멈춘 시계탑의 마지막 수리공. 자석 갈고리와 무게, 관성으로 길을 여는 픽셀 물리 어드벤처. 강서준/Joy K · Ionic Studio.">
 <meta property="og:type" content="website"><meta property="og:title" content="BRASSBOUND · 태엽의 심장"><meta property="og:description" content="렌치로 톱니탄을 반사하고, 갈고리와 화물로 기계를 해제하세요. 여덟 탐험 구역, 두 감독관, 외피를 찢고 깨어나는 통제핵 초침. 강서준/Joy K · Ionic Studio."><meta property="og:image" content="https://ahehdtnv00.github.io/brassbound-ionic/assets/cover.png"><meta property="og:image:width" content="1672"><meta property="og:image:height" content="941"><meta property="og:image:alt" content="붉은 코트의 수리공과 거대한 황동 시계탑"><meta name="twitter:card" content="summary_large_image">
 <link rel="canonical" href="https://ahehdtnv00.github.io/brassbound-ionic/"><meta property="og:url" content="https://ahehdtnv00.github.io/brassbound-ionic/"><meta property="og:image:type" content="image/png"><meta name="twitter:image" content="https://ahehdtnv00.github.io/brassbound-ionic/assets/cover.png"><meta name="twitter:title" content="BRASSBOUND · 태엽의 심장">
