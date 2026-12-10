@@ -1,6 +1,7 @@
 // BRASSBOUND — a canvas stage built from the project's generated pixel atlases.
 // The renderer never modifies physics state. All object centres, angles and
 // cable endpoints come directly from PhysicsWorld.getState().
+import { getPlayerPose, PLAYER_BOOT, PLAYER_SOLE_OFFSET } from './game-player-motion.js?v=4.4.0';
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const TAU = Math.PI * 2;
 const GOLD = '#d7b778';
@@ -10,6 +11,94 @@ const hash = (a, b = 0) => {
   return n - Math.floor(n);
 };
 const ready = image => !!image && (image.naturalWidth || image.width) > 0;
+
+// Defender frames share a source registration for each machine. The physical
+// surface, feet and projectile origin stay fixed while its own painted parts
+// change pose; no extra cap, spikes or orbit rings are pasted over the sprite.
+export function getDefenderPose(enemy, motion = {}, atlas = {}) {
+  const kind = enemy.kind || enemy.type, unit = atlas.units?.[kind] || {};
+  const defaults = { walker: [48, 42], drone: [58, 38], turret: [52, 58], observer: [124, 76] };
+  const [defaultW, defaultH] = defaults[kind] || [48, 42];
+  const w = enemy.w || defaultW, h = enemy.h || defaultH;
+  const facing = enemy.facing < 0 ? -1 : 1, dead = !!enemy.defeated;
+  const flying = kind === 'drone' || kind === 'observer', reduced = !!motion.reducedMotion;
+  const recovering = enemy.state === 'recover' || enemy.state === 'stunned';
+  const progress = clamp(enemy.stateProgress || 0, 0, 1);
+  const smooth = value => { const p = clamp(value, 0, 1); return p * p * (3 - 2 * p); };
+  // An unshielded observer can still have live cutters. Only the gameplay
+  // stompable flag authorizes its folded, safe landing surface.
+  const folded = kind === 'observer' && !!enemy.stompable && !dead;
+  const speed = Math.abs(enemy.vx || 0), moving = !reduced && !dead && speed > 4;
+  const step = Math.floor((motion.distance || 0) / (unit.stepDistance || 14)) % 2;
+  let frameName = 'idle';
+  if (dead) frameName = 'wreck';
+  else if (kind === 'observer') frameName = folded ? 'recover' : ['windup', 'dive', 'fire'].includes(enemy.state) ? 'attack' : 'idle';
+  else if (recovering) frameName = 'recover';
+  else if (kind === 'walker' && unit.legs) frameName = 'idle';
+  else if (kind === 'walker' && moving) frameName = step ? 'attack' : 'idle';
+  else if (['charge', 'dive', 'fire'].includes(enemy.state) || enemy.state === 'windup' && progress >= .35) frameName = 'attack';
+  const frame = unit.frames?.[frameName] || unit.frames?.idle;
+  const floor = motion.floorY ?? enemy.y + h / 2;
+  const scale = h / (unit.sourceHeight || h);
+  const shotAge = Math.max(0, motion.shotAge ?? Infinity);
+  const hasMuzzle = kind === 'turret' || kind === 'observer';
+  const recoil = !hasMuzzle || dead || reduced || !Number.isFinite(shotAge) || shotAge >= .18 ? 0 : Math.sin(shotAge / .18 * Math.PI);
+  const flash = !hasMuzzle || dead || !Number.isFinite(shotAge) ? 0 : clamp(1 - shotAge / .07, 0, 1);
+  const muzzle = hasMuzzle ? { x: w / 2 + 8, y: -h / 2 - 3 } : null;
+  const world = point => ({ x: enemy.x + point.x * facing, y: floor + point.y });
+  const source = point => ({ x: (point[0] - (frame?.pivot?.[0] || 0)) * scale, y: (point[1] - (frame?.pivot?.[1] || 0)) * scale });
+  const rigPivot = unit.rigPivot || frame?.pivot || [0, 0];
+  const rigPoint = point => ({ x: (point[0] - rigPivot[0]) * scale, y: (point[1] - rigPivot[1]) * scale });
+  const windup = enemy.state === 'windup' ? smooth(progress) : 0;
+  const brace = dead ? smooth((enemy.offlineTime || 0) / .2) : enemy.state === 'charge' ? 1 : enemy.state === 'recover' ? 1 - smooth(progress) : windup;
+  const gait = (motion.distance || 0) / ((unit.stepDistance || 14) * 2) * TAU;
+  const travel = moving ? clamp(speed / 85, 0, 1) : 0;
+  const legs = (unit.legs || []).map((part, index) => {
+    const rest = rigPoint(part.pivot), phase = gait + part.phase;
+    const lift = Math.max(0, Math.sin(phase)) * (enemy.state === 'charge' ? 2.6 : 1.8) * travel;
+    const stride = Math.cos(phase) * (enemy.state === 'charge' ? 3 : 2) * travel;
+    const spread = index < 2 ? -1 : 1;
+    return { part, point: { x: rest.x + stride + spread * brace * .75, y: -lift },
+      angle: lift > .05 ? Math.cos(phase) * .12 * travel : 0, planted: lift <= .05 };
+  });
+  const hit = reduced ? 0 : clamp(motion.hitRecoil || 0, 0, 1.6);
+  const bodyOffset = kind === 'walker' ? { x: -brace * .65 + (motion.impactDirection || 0) * facing * hit, y: brace * .8 + (dead ? brace * 2 : 0) } : { x: 0, y: 0 };
+  const bladeAngle = reduced || dead ? 0 : enemy.state === 'windup' ? -.16 * windup : enemy.state === 'dive' ? -.16 + progress * .05 : recovering ? -.11 * (1 - smooth(progress)) : Math.sin((motion.time || 0) * 12) * .025;
+  const attackKind = enemy.attackKind || enemy.warning?.kind;
+  const recoveryEnvelope = recovering ? smooth(progress / .24) * smooth((1 - progress) / .18) : 0;
+  const wings = (unit.wings || []).map(part => {
+    const mount = rigPoint(part.mount), tip = { x: part.tip[0] - part.pivot[0], y: part.tip[1] - part.pivot[1] };
+    const target = { x: part.side * (w / 2 + 8), y: -h / 2 - 3 };
+    const dx = target.x - mount.x, dy = target.y - mount.y;
+    const partScale = Math.hypot(dx, dy) / Math.hypot(tip.x, tip.y);
+    const aim = Math.atan2(dy, dx) - Math.atan2(tip.y, tip.x);
+    // Normalize the left arm's equivalent full turn before interpolation.
+    const aimAngle = aim > Math.PI ? aim - TAU : aim < -Math.PI ? aim + TAU : aim;
+    const front = part.side === 1, rest = part.restAngle;
+    let angle = rest;
+    if (dead) angle = rest + (part.side * 1.9 - rest) * smooth((enemy.offlineTime || 0) / .2);
+    else if (folded) {
+      const start = attackKind === 'dive' ? part.side * .8 : front && attackKind === 'shot' ? aimAngle : rest;
+      angle = start + (part.side * 1.65 - start) * smooth(progress / .3);
+      if (progress > .82) angle += (rest - angle) * smooth((progress - .82) / .18);
+    } else if (enemy.state === 'windup') angle = rest + ((attackKind === 'shot' ? front ? aimAngle : rest : part.side * .8) - rest) * windup;
+    else if (enemy.state === 'dive') angle = part.side * (.8 + Math.sin(progress * Math.PI) * .1);
+    else if (front && (enemy.state === 'fire' || Number.isFinite(shotAge) && shotAge < .18)) angle = aimAngle - recoil * .09;
+    else if (recovering && front && attackKind === 'shot') angle = aimAngle + (rest - aimAngle) * smooth(progress);
+    if (!reduced && !dead) angle += part.side * hit * .045;
+    const tipAt = { x: mount.x + (tip.x * Math.cos(angle) - tip.y * Math.sin(angle)) * partScale, y: mount.y + (tip.x * Math.sin(angle) + tip.y * Math.cos(angle)) * partScale };
+    return { part, point: mount, angle, scale: partScale, tip: tipAt, front };
+  });
+  return { kind, unit, frame, frameName, w, h, facing, dead, flying, folded, moving, step, scale, floor,
+    origin: { x: enemy.x, y: floor }, topWorld: { left: enemy.x - w / 2, right: enemy.x + w / 2, y: floor - h },
+    stompable: !dead && !!enemy.stompable, topDanger: !dead && !!enemy.topDanger,
+    muzzle, muzzleWorld: muzzle ? world(muzzle) : null, recoil, flash, world, source,
+    legs, bodyOffset, bladeAngle: bladeAngle + hit * .06, wings,
+    barrelCocking: kind === 'turret' && !reduced && !dead ? windup * .85 : 0,
+    charges: clamp(enemy.shieldCharges ?? (enemy.shielded ? 2 : 0), 0, 2),
+    recoverBlend: recoveryEnvelope, openBlend: folded ? recoveryEnvelope : 0,
+    wreckBlend: dead ? smooth((enemy.offlineTime || 0) / .22) : 0 };
+}
 
 // The warden's art is registered to its physical top, feet and projectile
 // origin. This pure pose description is shared by rendering and geometry QA.
@@ -95,9 +184,11 @@ export class GameRenderer {
     this.shellSnapshot = null;
     this.playerAfterimages = [];
     this.heartAfterimages = [];
+    this.heartArt = { spread: .4, blade: 0 };
     this.combatSeenAt = -1;
     this.enemyMemory = new Map();
     this.victoryTime = 0;
+    this.deathClock = 0;
     this.playerMotion = { land: 0, recoil: 0, lean: 0 };
     this.guidanceByLevel = new Map();
     this.guidance = null;
@@ -135,6 +226,7 @@ export class GameRenderer {
     this.shellSnapshot = null;
     this.playerAfterimages.length = 0;
     this.heartAfterimages.length = 0;
+    this.heartArt = { spread: .4, blade: 0 };
     this.enemyMemory.clear();
     this.combatSeenAt = -1;
     this.victoryTime = 0;
@@ -209,7 +301,8 @@ export class GameRenderer {
     const playing = (options.mode || 'playing') === 'playing';
     const pipeTransit = this._pipeTransitPose(state, options.pipeTransit);
     const step = clamp(Number.isFinite(dt) ? dt : 0, 0, .08);
-    const animationStep = playing ? step : 0;
+    const animationStep = playing || options.mode === 'dying' ? step : 0;
+    this.deathClock = state.dead ? this.deathClock + step : 0;
     this._updateGuidance(state, options);
     this.clock += animationStep;
     this.runDistance += Math.abs(state.player.vx) * animationStep;
@@ -258,6 +351,7 @@ export class GameRenderer {
     for (const plate of state.plates || []) this._plate(plate);
     for (const body of state.bodies || []) if (!body.isStatic) this._body(body);
     this._bossPistons(state.boss);
+    this._bossDebris(state.boss);
     this._bossMechanisms(state.boss);
     for (const enemy of state.enemies || []) this._enemy(enemy);
     for (const portal of state.portals || []) this._portal(portal, playing);
@@ -273,8 +367,10 @@ export class GameRenderer {
     } else {
       this._rope(state.rope);
       this._dashAfterimages();
-      this._player(state.player, state.rope, state.dead);
-      this._wrench(state.player, state.combat?.attack);
+      const falling = state.dead && ['pit', 'fall'].includes(state.death?.source);
+      const traveller = falling ? { ...state.player, y: state.player.y + Math.min(180, this.deathClock * this.deathClock * 350), vy: 400, grounded: false } : state.player;
+      this._player(traveller, state.rope, state.dead);
+      if (!state.dead) this._wrench(state.player, state.combat?.attack);
     }
     this._projectiles(state.combat?.projectiles || []);
     this._enemyWarnings(state.enemies || []);
@@ -572,61 +668,116 @@ export class GameRenderer {
     if (!this._visible(enemy.x, enemy.y, enemy.w + 80, enemy.h + 100)) return;
     const ctx = this.ctx, kind = enemy.kind || enemy.type;
     if (kind === 'warden') { this._warden(enemy); return; }
-    const recovering = enemy.state === 'recover' || enemy.state === 'stunned';
-    let frame = ({ walker: 0, drone: 4, turret: 8, observer: 14 })[kind] ?? 0;
-    const base = frame;
-    if (enemy.defeated) frame += frame < 12 ? 3 : 1;
-    else if (frame < 12) {
-      if (recovering || enemy.hitFlash) frame += 2;
-      else if (['charge', 'dive', 'fire'].includes(enemy.state)) frame += 1;
-      else if (kind === 'walker' && enemy.state === 'patrol' && !this.reducedMotion && Math.floor(this.clock * 8) % 2) frame += 1;
-    } else if (recovering || enemy.hitFlash) frame += 1;
-    const flying = kind === 'drone' || kind === 'observer', warning = enemy.state === 'windup';
-    const progress = clamp(enemy.stateProgress || 0, 0, 1);
-    const anticipation = this.reducedMotion || enemy.defeated ? 0 : warning ? Math.sin(progress * Math.PI / 2) : 0;
-    const settle = this.reducedMotion || !recovering ? 0 : Math.sin(progress * Math.PI * 3) * Math.exp(-progress * 4);
     const memory = this.enemyMemory.get(enemy.id);
-    const recoil = this.reducedMotion ? 0 : memory?.recoil || 0;
-    const visualScale = enemy.visualScale || (kind === 'observer' ? 1.16 : enemy.miniboss ? 1.12 : 1.05);
-    const w = enemy.w * visualScale * (1 + anticipation * .055 - settle * .025);
-    const h = enemy.h * visualScale * (kind === 'observer' ? 1.18 : 1) * (1 - anticipation * .065 + settle * .035);
-    const deadH = frame < 12 ? h * (base === 8 ? .9 : .52) : h * .75;
-    const height = enemy.defeated ? deadH : h;
-    let y = enemy.y + enemy.h / 2 - height / 2;
-    if (enemy.defeated && flying) {
+    const key = kind === 'walker' || kind === 'turret' ? 'groundDefenders' : 'airDefenders';
+    const meta = this.assets[`${key}Meta`], image = this.assets[key];
+    let floorY = enemy.y + enemy.h / 2;
+    if (enemy.defeated && (kind === 'drone' || kind === 'observer')) {
       const below = (this.level.solids || []).filter(body => enemy.x >= body.x - body.w / 2 && enemy.x <= body.x + body.w / 2 && body.y - body.h / 2 >= enemy.y + enemy.h / 2 - 2).sort((a, b) => a.y - a.h / 2 - (b.y - b.h / 2))[0];
       const floor = below ? below.y - below.h / 2 : this.level.height + 100;
-      y = Math.min(floor - height / 2, y + 450 * Math.pow(enemy.offlineTime || 0, 2));
+      floorY = Math.min(floor, floorY + 450 * Math.pow(enemy.offlineTime || 0, 2));
     }
-    if (!flying || enemy.defeated) {
-      ctx.fillStyle = 'rgba(3,10,14,.35)'; ctx.beginPath(); ctx.ellipse(enemy.x, y + height / 2 + 1, w * .44, 3, 0, 0, TAU); ctx.fill();
-    }
-    if (!enemy.defeated && kind === 'observer') this._observerRings(enemy, y, w, h);
+    const shotAge = Number.isFinite(memory?.shotTime) ? (this.lastState?.time ?? this.clock) - memory.shotTime : Infinity;
+    const pose = getDefenderPose(enemy, { floorY, distance: memory?.distance || 0, shotAge, time: this.lastState?.time ?? this.clock,
+      hitRecoil: memory?.recoil || 0, impactDirection: memory?.direction || 0, reducedMotion: this.reducedMotion }, meta);
     ctx.save();
-    if (enemy.defeated) ctx.globalAlpha = .75;
-    const recoilDirection = enemy.impactFacing || memory?.direction || -enemy.facing;
-    const poseAngle = (enemy.angle || 0) * .5 + (this.reducedMotion ? 0 : enemy.facing * (anticipation * -.04 + settle * .018) + recoilDirection * recoil * .045);
-    const recoilY = memory?.kind === 'stomp' ? recoil * 3 : 0;
-    this._atlasSprite('enemies', frame, enemy.x - enemy.facing * anticipation * 2.5 + recoilDirection * recoil * 4, y + recoilY, w * (1 + recoilY * .008), height * (1 - recoilY * .012), enemy.defeated ? (enemy.angle || 0) : poseAngle, enemy.facing < 0);
-    ctx.restore();
-    if (enemy.defeated) {
-      if (enemy.miniboss) this._controlMark(enemy.x + (enemy.facing < 0 ? -1 : 1) * w * .13, y - height * .1, 9, '#a8d6bc');
-      this._glow(enemy.x, y, w * .25, 'rgba(137,206,176,.08)');
-      return;
+    ctx.translate(pose.origin.x, pose.origin.y); ctx.scale(pose.facing, 1);
+    if (!pose.flying || pose.dead) {
+      ctx.fillStyle = 'rgba(3,10,14,.35)'; ctx.beginPath(); ctx.ellipse(0, 1, pose.w * .44, 3, 0, 0, TAU); ctx.fill();
     }
-    this._enemyTopArmor(enemy);
-    const color = recovering ? '#bce1bd' : warning ? '#f1c08b' : '#bd6d43';
-    if (enemy.miniboss) {
-      this._controlMark(enemy.x, y - h * .16, 15, color);
-      // Rivet lamps on the housing, never a floating nameplate or health bar.
-      const count = Math.min(8, enemy.maxHp || 6);
-      for (let i = 0; i < count; i++) {
-        ctx.fillStyle = i < enemy.hp ? '#c9b47c' : '#253a3c';
-        ctx.fillRect(enemy.x - count * 3 + i * 6, y + h * .27, 3, 2);
+    if (ready(image) && pose.frame) {
+      this._defenderFrame(image, pose);
+      if (pose.flash > 0 && pose.muzzle) {
+        const x = Number.isFinite(memory?.shotX) ? (memory.shotX - enemy.x) * pose.facing : pose.muzzle.x;
+        const y = Number.isFinite(memory?.shotY) ? memory.shotY - pose.floor : pose.muzzle.y;
+        const angle = Math.atan2((enemy.target?.y ?? pose.floor + y) - (pose.floor + y), ((enemy.target?.x ?? enemy.x + pose.facing * 200) - (enemy.x + x * pose.facing)) * pose.facing);
+        ctx.save(); ctx.translate(x, y); ctx.rotate(angle); ctx.globalAlpha = pose.flash;
+        ctx.fillStyle = '#f5d99b'; ctx.beginPath(); ctx.moveTo(-2, -2); ctx.lineTo(6, -4); ctx.lineTo(13, 0); ctx.lineTo(6, 4); ctx.lineTo(-2, 2); ctx.closePath(); ctx.fill(); ctx.restore();
       }
     }
-    if (warning) this._glow(enemy.x + (flying ? 0 : enemy.facing * w * .29), y - 2, 19, `rgba(231,155,92,${.08 + (enemy.warning?.progress || 0) * .15})`);
-    if (enemy.hitFlash) this._glow(enemy.x, y, w * .55, 'rgba(246,223,161,.18)');
+    ctx.restore();
+  }
+
+  _defenderFrame(image, pose) {
+    const ctx = this.ctx, frame = pose.frame;
+    if (pose.dead) {
+      if (pose.wreckBlend < 1) {
+        ctx.save(); ctx.globalAlpha *= 1 - pose.wreckBlend;
+        this._defenderRig(image, pose, pose.unit.frames.idle); ctx.restore();
+      }
+      if (pose.wreckBlend > 0) {
+        ctx.save(); ctx.globalAlpha *= pose.wreckBlend;
+        this._defenderPart(image, { sourceRect: frame.sourceRect, pivot: frame.pivot }, { x: 0, y: 0 }, pose.scale); ctx.restore();
+      }
+      return;
+    }
+    this._defenderRig(image, pose, frame);
+  }
+
+  _defenderPart(image, part, point, scale, angle = 0) {
+    const [sx, sy, sw, sh] = part.sourceRect, [px, py] = part.pivot, ctx = this.ctx;
+    ctx.save(); ctx.translate(point.x, point.y); if (angle) ctx.rotate(angle); ctx.scale(scale, scale);
+    ctx.drawImage(image, sx, sy, sw, sh, sx - px, sy - py, sw, sh); ctx.restore();
+  }
+
+  _defenderRig(image, pose, frame) {
+    const ctx = this.ctx, scale = pose.scale;
+    const [sx, sy, sw, sh] = frame.sourceRect, [px, py] = frame.pivot;
+    const draw = (x, y, w, h) => {
+      if (w > 0 && h > 0) ctx.drawImage(image, x, y, w, h, (x - px) * scale, (y - py) * scale, w * scale, h * scale);
+    };
+    if (pose.legs.length) {
+      for (const leg of pose.legs) this._defenderPart(image, leg.part, leg.point, scale, leg.angle);
+      ctx.save(); ctx.translate(pose.bodyOffset.x, pose.bodyOffset.y);
+      if (pose.frameName === 'recover') {
+        const rest = pose.unit.frames.idle, [rx, ry, rw] = rest.sourceRect;
+        ctx.save();
+        ctx.drawImage(image, rx, ry, rw, pose.unit.bodyCutY - ry, (rx - rest.pivot[0]) * scale, (ry - rest.pivot[1]) * scale, rw * scale, (pose.unit.bodyCutY - ry) * scale); ctx.restore();
+        ctx.globalAlpha *= pose.recoverBlend;
+      }
+      draw(sx, sy, sw, pose.unit.bodyCutY - sy); ctx.restore(); return;
+    }
+    if (pose.wings.length) {
+      for (const wing of pose.wings) this._defenderPart(image, wing.part, wing.point, wing.scale, wing.angle);
+      this._defenderPart(image, pose.unit.body, { x: 0, y: 0 }, scale);
+      // The source exposed frame includes its own folded arms. Reuse only its
+      // native lid, keeping the core and bearings from the registered body.
+      // A mechanical centre-out reveal keeps the machine opaque throughout.
+      const opening = pose.openBlend, half = pose.unit.capOpen.sourceRect[2] * scale * opening / 2;
+      if (opening < 1) {
+        ctx.save();
+        if (opening > 0) { ctx.beginPath(); ctx.rect(-pose.w, -pose.h - 5, pose.w - half, pose.h); ctx.rect(half, -pose.h - 5, pose.w - half, pose.h); ctx.clip(); }
+        this._defenderPart(image, pose.unit.capClosed, { x: 0, y: 0 }, scale); ctx.restore();
+      }
+      if (opening > 0) {
+        ctx.save(); ctx.beginPath(); ctx.rect(-half, -pose.h - 5, half * 2, pose.h); ctx.clip();
+        this._defenderPart(image, pose.unit.capOpen, { x: 0, y: 0 }, scale); ctx.restore();
+      }
+      for (const bearing of pose.unit.bearings) this._defenderPart(image, bearing, { x: 0, y: 0 }, scale);
+      for (let i = pose.charges; i < pose.unit.capacitors.length; i++) {
+        const slot = pose.unit.capacitors[i], [x, y, w, h] = slot.sourceRect;
+        const [rx, ry] = pose.unit.rigPivot;
+        ctx.drawImage(image, x, y, w, h, (slot.center[0] - rx - w / 2) * scale, (slot.center[1] - ry - h / 2) * scale, w * scale, h * scale);
+      }
+      return;
+    }
+    if (frame.blade) {
+      const part = frame.blade;
+      this._defenderPart(image, part, { x: (part.pivot[0] - px) * scale, y: (part.pivot[1] - py) * scale }, scale, pose.bladeAngle);
+      draw(sx, pose.unit.bodyCutY, sw, sy + sh - pose.unit.bodyCutY); return;
+    }
+    const barrel = frame.barrel;
+    if (!barrel || !pose.muzzle) { draw(sx, sy, sw, sh); return; }
+    // The receiver remains part of the body; only the native painted barrel
+    // slides. Its front is omitted from the body crop so no second gun remains
+    // underneath the registered muzzle or its event-driven kickback.
+    const [cx, cy, cw, ch] = barrel.cutout;
+    draw(sx, sy, sw, cy - sy); draw(sx, cy, cx - sx, ch);
+    draw(cx + cw, cy, sx + sw - cx - cw, ch); draw(sx, cy + ch, sw, sy + sh - cy - ch);
+    const [bx, by, bw, bh] = barrel.sourceRect, [mx, my] = barrel.muzzle;
+    const kick = pose.recoil * 2 + pose.barrelCocking;
+    ctx.drawImage(image, bx, by, bw, bh,
+      pose.muzzle.x - kick + (bx - mx) * scale, pose.muzzle.y + (by - my) * scale, bw * scale, bh * scale);
   }
 
   _wardenPart(name, point, scale, angle = 0, widthScale = 1) {
@@ -704,86 +855,22 @@ export class GameRenderer {
     ctx.restore();
   }
 
-  _enemyTopArmor(enemy) {
-    const ctx = this.ctx, armor = enemy.topArmor || ({ walker: 'soft', drone: 'blade', turret: 'spikes', warden: 'shell', observer: 'blade' })[enemy.kind];
-    if (!armor) return;
-    const danger = enemy.topDanger ?? (['spikes', 'blade'].includes(armor) && !enemy.stompable);
-    const width = clamp(enemy.w * .58, 25, 62), x = Math.round(enemy.x), top = Math.round(enemy.y - enemy.h / 2 + 3);
-    ctx.save();
-    if (danger && armor === 'blade') {
-      const r = Math.min(18, width * .43);
-      ctx.translate(x, top);
-      ctx.fillStyle = '#17262c'; ctx.fillRect(-width * .52, 0, width * 1.04, 6);
-      ctx.strokeStyle = '#a68158'; ctx.lineWidth = 3;
-      ctx.beginPath(); ctx.moveTo(-width * .43, 4); ctx.lineTo(-r * .65, -1); ctx.moveTo(width * .43, 4); ctx.lineTo(r * .65, -1); ctx.stroke();
-      ctx.rotate(this.reducedMotion ? .3 : this.clock * 11);
-      for (let i = 0; i < 6; i++) {
-        ctx.rotate(TAU / 6); ctx.fillStyle = i % 2 ? '#b4aaa0' : '#d2c5a2';
-        ctx.beginPath(); ctx.moveTo(2, -3); ctx.lineTo(r + 3, -5); ctx.lineTo(r - 1, 3); ctx.lineTo(3, 4); ctx.closePath(); ctx.fill();
-        ctx.fillStyle = '#a75f42'; ctx.fillRect(r - 5, -4, 5, 2);
-      }
-      ctx.fillStyle = '#27363a'; ctx.beginPath(); ctx.arc(0, 0, 5, 0, TAU); ctx.fill();
-      ctx.fillStyle = '#d59c65'; ctx.fillRect(-2, -2, 4, 4);
-    } else if (danger) {
-      ctx.fillStyle = '#15242a'; ctx.fillRect(x - width / 2 - 3, top, width + 6, 8);
-      ctx.fillStyle = '#9b704b'; ctx.fillRect(x - width / 2, top + 4, width, 3);
-      const count = Math.max(3, Math.floor(width / 11));
-      for (let i = 0; i < count; i++) {
-        const px = x - width / 2 + (i + .5) * width / count;
-        ctx.fillStyle = '#c3b595'; ctx.beginPath(); ctx.moveTo(px - 5, top + 3); ctx.lineTo(px, top - 10); ctx.lineTo(px + 5, top + 3); ctx.closePath(); ctx.fill();
-        ctx.fillStyle = '#6e5541'; ctx.beginPath(); ctx.moveTo(px, top - 8); ctx.lineTo(px + 4, top + 3); ctx.lineTo(px, top + 3); ctx.closePath(); ctx.fill();
-      }
-    } else {
-      const shell = armor === 'shell';
-      if (!shell) for (const side of [-1, 1]) {
-        const boltX = x + side * width * .31;
-        ctx.fillStyle = '#293b3b'; ctx.fillRect(boltX - 3, top + 2, 6, 12);
-        ctx.fillStyle = '#9e956d'; ctx.fillRect(boltX - 2, top + 2, 2, 11);
-      }
-      ctx.fillStyle = '#101f26'; ctx.fillRect(x - width / 2 - 3, top - 4, width + 6, shell ? 12 : 9);
-      ctx.fillStyle = shell ? '#b7a477' : '#93b4a7'; ctx.fillRect(x - width / 2, top - 4, width, 4);
-      ctx.fillStyle = shell ? '#655f47' : '#49655e'; ctx.fillRect(x - width / 2, top, width, shell ? 6 : 4);
-      for (let px = x - width / 2 + 5; px < x + width / 2; px += 8) { ctx.fillStyle = '#223c39'; ctx.fillRect(px, top - 3, 2, 5); }
-      ctx.fillStyle = shell ? '#d9cda2' : '#d2e8ce';
-      ctx.beginPath(); ctx.moveTo(x - 5, top - 9); ctx.lineTo(x + 5, top - 9); ctx.lineTo(x, top - 4); ctx.closePath(); ctx.fill();
-      if (shell) { ctx.strokeStyle = '#182a2b'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(x + 2, top); ctx.lineTo(x - 2, top + 3); ctx.lineTo(x + 2, top + 6); ctx.stroke(); }
-    }
-    ctx.restore();
-  }
-
-  _observerRings(enemy, y, w, h) {
-    const ctx = this.ctx, charges = enemy.shieldCharges ?? (enemy.shielded ? 2 : 0);
-    ctx.save(); ctx.translate(enemy.x, y);
-    for (let i = 0; i < 2; i++) {
-      const charged = i < charges, angle = (i ? -1 : 1) * (.35 + (this.reducedMotion ? 0 : this.clock * .19));
-      ctx.save(); ctx.rotate(angle); ctx.strokeStyle = charged ? '#c3a66b' : '#4f625e'; ctx.lineWidth = charged ? 2 : 1;
-      ctx.beginPath(); ctx.ellipse(0, 0, w * (.67 + i * .07), h * (.47 + i * .1), 0, charged ? 0 : .5, charged ? TAU : Math.PI * 1.45); ctx.stroke();
-      for (let j = 0; j < (charged ? 4 : 2); j++) {
-        const a = j * Math.PI / 2, x = Math.cos(a) * w * (.67 + i * .07), py = Math.sin(a) * h * (.47 + i * .1);
-        ctx.fillStyle = charged ? '#e4cf95' : '#63877a'; ctx.fillRect(x - 2, py - 2, 4, 4);
-      }
-      ctx.restore();
-    }
-    ctx.restore();
-  }
-
   _enemyWarnings(enemies) {
     const ctx = this.ctx;
     for (const enemy of enemies) {
       const warning = enemy.warning;
       if (!warning || enemy.defeated || !this._visible(enemy.x, enemy.y, 450, 300)) continue;
-      const warden = (enemy.kind || enemy.type) === 'warden';
-      const origin = warden && warning.kind === 'shot' ? { x: enemy.x + (enemy.facing < 0 ? -1 : 1) * (enemy.w / 2 + 8), y: enemy.y - 8 } : warning;
+      const kind = enemy.kind || enemy.type, warden = kind === 'warden';
+      const fromMuzzle = warning.kind === 'shot' && ['warden', 'turret', 'observer'].includes(kind);
+      const origin = fromMuzzle ? { x: enemy.x + (enemy.facing < 0 ? -1 : 1) * (enemy.w / 2 + 8), y: enemy.y - (warden ? 8 : 3) } : warning;
       const dx = warning.toX - origin.x, dy = warning.toY - origin.y;
       const length = Math.max(1, Math.hypot(dx, dy)), p = clamp(warning.progress || 0, 0, 1);
       ctx.save(); ctx.strokeStyle = `rgba(224,161,110,${.20 + p * .3})`; ctx.lineWidth = 1;
       ctx.setLineDash([4, 8]);
-      ctx.beginPath(); ctx.moveTo(origin.x + (warden && warning.kind === 'shot' ? 0 : dx / length * enemy.w * .4), origin.y + (warden && warning.kind === 'shot' ? 0 : dy / length * enemy.w * .4));
+      ctx.beginPath(); ctx.moveTo(origin.x + (fromMuzzle ? 0 : dx / length * enemy.w * .4), origin.y + (fromMuzzle ? 0 : dy / length * enemy.w * .4));
       ctx.lineTo(warning.toX, warning.toY); ctx.stroke(); ctx.setLineDash([]);
       const r = warning.kind === 'dive' ? enemy.w * .45 : 8;
       ctx.beginPath(); ctx.arc(warning.toX, warning.toY, r, -.8, .8); ctx.arc(warning.toX, warning.toY, r, Math.PI - .8, Math.PI + .8); ctx.stroke();
-      ctx.fillStyle = '#e1b77f';
-      if (!warden) for (let i = 0; i < 3; i++) if (p >= i / 3) ctx.fillRect(enemy.x - 8 + i * 6, enemy.y - enemy.h / 2 - 7, 3, 2);
       ctx.restore();
     }
   }
@@ -794,6 +881,10 @@ export class GameRenderer {
 
   _wrench(player, attack) {
     if (!attack || !this._visible(player.x, player.y, 200, 180)) return;
+    if (ready(this.assets.repairerRig) && this.assets.repairerRigMeta?.parts) {
+      this._articulatedStrike(player, attack);
+      return;
+    }
     const ctx = this.ctx, progress = clamp(attack.progress, 0, 1), facing = attack.facing || player.facing || 1;
     const smooth = value => value * value * (3 - 2 * value);
     const combo = attack.combo || 1, backhand = attack.style === 'backhand' || combo === 2, overhead = attack.style === 'overhead' || combo === 3;
@@ -1534,7 +1625,7 @@ export class GameRenderer {
         if (device.required && !boss.core.open) this._glyph('down', x, top - 20, 13, '#cce1b7');
         if (device.active) this._glow(x, top + 5, w * .5, 'rgba(167,225,185,.14)');
       } else if (device.kind === 'breaker') {
-        if (!device.active && !device.charged) continue;
+        if (boss.defeated || !device.active && !device.charged) continue;
         this._bossSprite(1, x, y, w + 26, h + 16);
         this._bossSprite(4, x, y + h * .56, 19, 33);
         this._mechanism(2, x, y - 1, 44, h + 3, device.charged ? .4 : 0);
@@ -1548,6 +1639,12 @@ export class GameRenderer {
   _bossEffects(boss, dt) {
     this.bossHitFlash = Math.max(0, this.bossHitFlash - dt * 4);
     if (!boss) { this.previousBoss = null; return; }
+    const rushing = boss.attackState === 'active' && ['dive', 'orbit'].includes(boss.pattern);
+    const spread = boss.core?.open ? .86 : rushing ? .05 : boss.landing?.active ? .28 : boss.attackState === 'warning' || boss.pattern === 'barrage' ? 1 : .58;
+    const blend = this.reducedMotion ? 1 : 1 - Math.exp(-12 * dt);
+    this.heartArt.spread += (spread - this.heartArt.spread) * blend;
+    const blade = rushing ? (boss.bodyAngle || 0) * -.65 : boss.landing?.active ? .12 : Math.sin(this.clock * 2.1) * .045;
+    this.heartArt.blade += (blade - this.heartArt.blade) * blend;
     const previous = this.previousBoss;
     if (previous?.stage === 'intro' && boss.stage !== 'intro') this.snapAfterIntro = true;
     if (!boss.stage || boss.stage === 'shell') this.shellSnapshot = { ...boss, core: { ...boss.core }, pistons: (boss.pistons || []).map(piston => ({ ...piston })) };
@@ -1706,37 +1803,10 @@ export class GameRenderer {
       if (details) this._glow(boss.x - 20, y - 3, 48, 'rgba(157,225,189,.1)');
       return;
     }
-    const attacking = boss.attackState === 'active' && ['dive', 'orbit'].includes(boss.pattern);
     const exposed = !!core.open;
-    const frame = exposed ? 3 : attacking ? 2 : boss.phase >= 3 || boss.pattern === 'barrage' || boss.attackState === 'warning' ? 1 : 0;
-    const meta = this.assets.heartMeta?.cellFrames?.[frame];
-    const width = (boss.visualW || 370) * [214 / 508, 1, 388 / 508, 434 / 508][frame];
-    const height = (boss.visualH || 280) * (frame === 2 ? 281 / 426 : 1);
-    const angle = this.reducedMotion ? 0 : (boss.bodyAngle || 0);
-    const mirror = frame === 2 && angle < -.015;
-    if (details && (boss.phase >= 3 || boss.stage === 'ascending') && boss.stage !== 'destroying') {
-      ctx.save(); ctx.translate(core.x, core.y - 12);
-      const rotation = this.reducedMotion ? 0 : this.clock * .07;
-      ctx.rotate(rotation); ctx.strokeStyle = exposed ? '#739b88' : '#aa8c5c'; ctx.lineWidth = 1;
-      ctx.beginPath(); ctx.arc(0, 0, 92, 0, TAU); ctx.stroke();
-      for (let i = 0; i < 12; i++) {
-        const a = i * TAU / 12; ctx.save(); ctx.rotate(a); ctx.fillStyle = i % 3 ? '#8b815b' : '#c2aa72'; ctx.fillRect(-1, -98, 2, i % 3 ? 5 : 10); ctx.restore();
-      }
-      ctx.restore();
-    }
-    this._atlasSprite('heart', frame, core.x, core.y, width, height, angle, mirror, meta?.coreAnchor || [.5, .4]);
+    this._heartArticulated(boss);
     if (!details) return;
     const musicLight = this._bossMusicLight(boss);
-    const color = exposed ? '#c7edcf' : '#e6b579';
-    this._controlMark(core.x, core.y, exposed ? 22 : 13, color);
-    if (!exposed && boss.shielded && !['finisher', 'destroying'].includes(boss.stage)) {
-      for (let i = 0; i < 3; i++) {
-        const a = i * TAU / 3 + (this.reducedMotion ? 0 : this.clock * .12);
-        ctx.strokeStyle = '#987548'; ctx.lineWidth = 3;
-        ctx.beginPath(); ctx.arc(core.x, core.y, core.r + 10, a - .38, a + .38); ctx.stroke();
-        ctx.fillStyle = '#d2b675'; ctx.fillRect(core.x + Math.cos(a) * (core.r + 10) - 2, core.y + Math.sin(a) * (core.r + 10) - 2, 4, 4);
-      }
-    }
     if (!exposed) this._glow(core.x, core.y, 39, `rgba(230,181,121,${.025 + musicLight * .035})`);
     if (exposed) {
       this._glow(core.x, core.y, 70, `rgba(174,229,197,${.11 + musicLight * .045})`);
@@ -1748,6 +1818,41 @@ export class GameRenderer {
       }
     }
     if (boss.hurtFlash > 0 || this.bossHitFlash > 0) this._glow(core.x, core.y, 75, `rgba(246,231,178,${Math.max(boss.hurtFlash || 0, this.bossHitFlash) * .22})`);
+  }
+
+  _heartArticulated(boss) {
+    const ctx = this.ctx, image = this.assets.heart, core = boss.core || boss;
+    if (!ready(image)) return;
+    const spread = this.heartArt.spread, exposed = !!core.open;
+    const beat = this._bossMusicLight(boss);
+    const shake = this.reducedMotion ? 0 : this.bossHitFlash * Math.sin(this.clock * 75) * .025;
+    const flap = this.reducedMotion ? 0 : Math.sin(this.clock * (boss.attackState === 'warning' ? 6 : 3.1)) * .045;
+    ctx.save(); ctx.translate(core.x, core.y); ctx.rotate((boss.bodyAngle || 0) + shake);
+    // The original atlas already includes a separate hinged wing and blade.
+    // Registered crops remove the baked wings from the cage: no duplicate
+    // silhouette or decorative orbit floats above the real machine.
+    for (const side of [-1, 1]) {
+      ctx.save(); ctx.translate(side * 42, -17); ctx.scale(-side, 1);
+      ctx.rotate(-1.03 * (1 - spread) + flap * (side < 0 ? 1 : .84));
+      ctx.drawImage(image, 33, 540, 424, 249, -385 * .32, -70 * .32, 424 * .32, 249 * .32);
+      ctx.restore();
+    }
+    ctx.save(); ctx.translate(0, 37); ctx.rotate(this.heartArt.blade);
+    ctx.drawImage(image, 618, 471, 81, 396, -7, -5, 14, 70);
+    ctx.restore();
+    const closed = { rect: [552, 129, 134, 141], pivot: [60, 46] };
+    const opened = { rect: [1471, 134, 141, 143], pivot: [70, 59] };
+    const part = exposed ? opened : closed, [sx, sy, sw, sh] = part.rect;
+    ctx.drawImage(image, sx, sy, sw, sh, -part.pivot[0] * .65, -part.pivot[1] * .65, sw * .65, sh * .65);
+    ctx.save(); ctx.translate(0, -30); ctx.rotate(this.reducedMotion ? 0 : Math.sin(this.clock * 1.6) * .018 - shake * .6);
+    ctx.drawImage(image, 578, 9, 84, 125, -42 * .60, -114 * .60, 84 * .60, 125 * .60);
+    ctx.restore();
+    // Small, embedded vent lamps show the overload; they belong to the cage.
+    if (boss.phase >= 3) for (const side of [-1, 1]) {
+      const hot = boss.overload?.active ? .65 + beat * .35 : .3 + beat * .2;
+      ctx.fillStyle = `rgba(231,139,80,${hot})`; ctx.fillRect(side * 31 - 1, -7, 3, 6); ctx.fillRect(side * 28 - 1, 7, 2, 4);
+    }
+    ctx.restore();
   }
 
   _shellBody(boss) {
@@ -1867,6 +1972,21 @@ export class GameRenderer {
     }
   }
 
+  _bossDebris(boss) {
+    if (!boss) return;
+    const ctx = this.ctx;
+    for (const block of boss.debris || []) {
+      if (block.state === 'warning') continue;
+      ctx.save(); ctx.translate(block.x, block.y); ctx.rotate(block.angle || 0);
+      this._bossSprite(7, 0, 0, block.w, block.h);
+      if (block.state === 'falling' && !this.reducedMotion) {
+        ctx.strokeStyle = 'rgba(195,174,129,.24)'; ctx.lineWidth = 1;
+        for (const side of [-1, 1]) { ctx.beginPath(); ctx.moveTo(side * block.w * .30, -block.h * .55); ctx.lineTo(side * block.w * .30 - 3, -block.h * .55 - 26); ctx.stroke(); }
+      }
+      ctx.restore();
+    }
+  }
+
   _bossWarnings(boss) {
     if (!boss || boss.defeated || boss.inputLocked || boss.stage === 'hatching') return;
     const ctx = this.ctx;
@@ -1876,7 +1996,16 @@ export class GameRenderer {
       ctx.save(); ctx.lineWidth = 1;
       ctx.strokeStyle = `rgba(217,161,112,${.21 + progress * .29})`;
       ctx.fillStyle = '#d3ad79';
-      if (warning.kind === 'dive') {
+      if (warning.kind === 'debris') {
+        const block = (boss.debris || []).find(item => item.id === warning.debrisId) || warning;
+        const floor = block.impactY ?? warning.y, width = block.w || warning.w || 120, x = block.targetX ?? warning.x;
+        const alpha = .15 + progress * .20;
+        ctx.fillStyle = `rgba(215,147,94,${alpha})`;
+        ctx.beginPath(); ctx.ellipse(x, floor - 2, width * .52, 7, 0, 0, TAU); ctx.fill();
+        ctx.strokeStyle = `rgba(227,176,111,${.35 + progress * .35})`;
+        ctx.beginPath(); ctx.moveTo(x - width / 2, floor - 4); ctx.lineTo(x + width / 2, floor - 4); ctx.stroke();
+        for (const side of [-1, 1]) { ctx.beginPath(); ctx.moveTo(x + side * width / 2, floor - 4); ctx.lineTo(x + side * width / 2, floor - 15); ctx.stroke(); }
+      } else if (warning.kind === 'dive') {
         const from = { x: warning.fromX, y: warning.fromY }, to = { x: warning.toX, y: warning.toY };
         const dx = to.x - from.x, dy = to.y - from.y, length = Math.max(1, Math.hypot(dx, dy));
         const nx = -dy / length, ny = dx / length, edge = (warning.w || 112) / 2;
@@ -2571,18 +2700,129 @@ export class GameRenderer {
     }
   }
 
+  _repairerPart(name, start, end = null, options = {}) {
+    const part = this.assets.repairerRigMeta?.parts?.[name], image = this.assets.repairerRig;
+    if (!part || !ready(image)) return;
+    const ctx = this.ctx, [sx, sy, sw, sh] = part.rect;
+    const pivot = part.pivot || [sw / 2, sh / 2], tip = part.tip || [pivot[0], sh];
+    const sourceLength = Math.hypot(tip[0] - pivot[0], tip[1] - pivot[1]) || sh;
+    const scale = end ? Math.hypot(end.x - start.x, end.y - start.y) / sourceLength : (options.height || sh) / sh;
+    const angle = end ? Math.atan2(end.y - start.y, end.x - start.x) - Math.atan2(tip[1] - pivot[1], tip[0] - pivot[0]) : options.angle || 0;
+    ctx.save(); ctx.translate(start.x, start.y); ctx.rotate(angle);
+    ctx.globalAlpha *= options.alpha ?? 1;
+    ctx.scale(scale * (options.widthScale || 1), scale);
+    ctx.drawImage(image, sx, sy, sw, sh, -pivot[0], -pivot[1], sw, sh);
+    ctx.restore();
+  }
+
+  _playerJointPose(player, rope, attack = this.lastState?.combat?.attack) {
+    return getPlayerPose(player, { rope, attack, dash: this.lastState?.combat?.dash, time: this.clock,
+      distance: this.runDistance, land: this.reducedMotion ? 0 : this.playerMotion.land, recoil: this.reducedMotion ? 0 : this.playerMotion.recoil,
+      deathProgress: this.lastState?.dead ? clamp(this.deathClock / .48, 0, 1) : 0 });
+  }
+
+  _repairerMeshBottom(pose) {
+    const parts = this.assets.repairerRigMeta.parts;
+    let bottom = -Infinity;
+    const include = (name, start, end = null, options = {}) => {
+      const part = parts[name], [, , sw, sh] = part.rect, [px, py] = part.pivot;
+      const [tx, ty] = part.tip, sourceLength = Math.hypot(tx - px, ty - py) || sh;
+      const scale = end ? Math.hypot(end.x - start.x, end.y - start.y) / sourceLength : (options.height || sh) / sh;
+      const angle = end ? Math.atan2(end.y - start.y, end.x - start.x) - Math.atan2(ty - py, tx - px) : options.angle || 0;
+      const sin = Math.sin(angle), cos = Math.cos(angle);
+      for (const [x, y] of part.opaqueHull || [[0, 0], [sw, 0], [sw, sh], [0, sh]]) bottom = Math.max(bottom, start.y + ((x - px) * sin + (y - py) * cos) * scale);
+    };
+    for (let i = 0; i < 2; i++) {
+      const leg = pose.legs[i], arm = pose.arms[i];
+      include('thigh', leg.start, leg.joint); include('shin', leg.joint, leg.end);
+      include('boot', leg.end, null, { height: PLAYER_BOOT.height, angle: pose.feet[i].angle });
+      include('upperArm', arm.start, arm.joint); include('forearm', arm.joint, arm.end);
+    }
+    include('torso', pose.hip, pose.neck);
+    include('helmet', { x: pose.head.x, y: pose.head.y + 9 }, null, { height: 23, angle: pose.lean * .35 });
+    include('scarf', pose.neck, { x: pose.neck.x - 23 * Math.cos(pose.scarfAngle), y: pose.neck.y + 23 * Math.sin(pose.scarfAngle) });
+    return bottom;
+  }
+
+  _articulatedPlayer(player, rope, dead, opacity = 1, poseOverride = null) {
+    const ctx = this.ctx, attack = opacity === 1 ? this.lastState?.combat?.attack : null;
+    const pose = this._playerJointPose(player, rope, attack);
+    const groundedDeath = dead && player.grounded && !['pit', 'fall'].includes(this.lastState?.death?.source);
+    const corpseLift = groundedDeath ? Math.max(0, this._repairerMeshBottom(pose) - PLAYER_SOLE_OFFSET) : 0;
+    const foot = player.y + (groundedDeath ? PLAYER_SOLE_OFFSET : player.h / 2);
+    if (player.grounded && opacity === 1 && !player.pipeTransit) {
+      ctx.fillStyle = 'rgba(3,9,13,.42)'; ctx.beginPath(); ctx.ellipse(player.x, foot + 1, 18, 3, 0, 0, TAU); ctx.fill();
+    }
+    const protectedPlayer = !player.pipeTransit && (this.lastState?.combat?.invulnerableFor > 0 || this.lastState?.boss?.invulnerable) && !this.lastState?.inputLocked && !this.lastState?.boss?.inputLocked && !this.reducedMotion;
+    ctx.save(); ctx.translate(player.x, player.y - corpseLift); ctx.scale(pose.facing, 1);
+    ctx.globalAlpha *= opacity * (dead ? .64 : protectedPlayer && Math.floor(this.clock * 8) % 2 ? .5 : 1);
+    const leg = (limb, rear) => {
+      this._repairerPart('thigh', limb.start, limb.joint, { alpha: rear ? .86 : 1 });
+      this._repairerPart('shin', limb.joint, limb.end, { alpha: rear ? .86 : 1 });
+      this._repairerPart('boot', limb.end, null, { height: PLAYER_BOOT.height, angle: pose.feet[rear ? 0 : 1].angle, alpha: rear ? .86 : 1 });
+    };
+    const arm = (limb, rear) => {
+      this._repairerPart('upperArm', limb.start, limb.joint, { alpha: rear ? .85 : 1 });
+      this._repairerPart('forearm', limb.joint, limb.end, { alpha: rear ? .85 : 1 });
+    };
+    const scarfEnd = { x: pose.neck.x - 23 * Math.cos(pose.scarfAngle), y: pose.neck.y + 23 * Math.sin(pose.scarfAngle) };
+    this._repairerPart('scarf', pose.neck, scarfEnd);
+    arm(pose.arms[0], true); leg(pose.legs[0], true);
+    this._repairerPart('torso', pose.hip, pose.neck);
+    leg(pose.legs[1], false);
+    this._repairerPart('helmet', { x: pose.head.x, y: pose.head.y + 9 }, null, { height: 23, angle: pose.lean * .35 });
+    arm(pose.arms[1], false);
+    if (pose.launcher) {
+      const launcher = pose.launcher;
+      this._repairerPart('launcher', launcher.wrist, launcher.muzzle);
+      const cast = rope.castAge ?? 1;
+      if (cast < .085 && !this.reducedMotion) {
+        ctx.save(); ctx.translate(launcher.muzzle.x, launcher.muzzle.y); ctx.rotate(launcher.angle);
+        ctx.fillStyle = '#e8d4a5'; ctx.fillRect(0, -1, 6 * (1 - cast / .085), 2); ctx.restore();
+      }
+    } else if (!attack && !dead) {
+      const hand = pose.arms[1].end;
+      this._repairerPart('wrench', hand, { x: hand.x + 7, y: hand.y + 19 });
+    }
+    ctx.restore();
+  }
+
+  _articulatedStrike(player, attack) {
+    const pose = this._playerJointPose(player, this.lastState?.rope, attack), ctx = this.ctx;
+    const p = attack.progress, active = p >= .26 && p <= .70;
+    ctx.save(); ctx.translate(player.x, player.y); ctx.scale(pose.facing, 1);
+    if (active && !this.reducedMotion) {
+      const current = pose.strike.contact;
+      for (const age of [.09, .045]) {
+        const past = getPlayerPose(player, { attack: { ...attack, progress: Math.max(0, p - age) } }).strike.contact;
+        ctx.strokeStyle = age > .05 ? 'rgba(217,187,134,.19)' : attack.parry ? 'rgba(207,233,210,.65)' : 'rgba(235,206,153,.43)';
+        ctx.lineWidth = pose.attack.kick ? 3 : 2;
+        ctx.beginPath(); ctx.moveTo((past.x - player.x) * pose.facing, past.y - player.y);
+        ctx.lineTo((current.x - player.x) * pose.facing, current.y - player.y); ctx.stroke();
+      }
+    }
+    if (pose.weapon) {
+      const { grip, angle, length } = pose.weapon;
+      this._repairerPart('wrench', grip, { x: grip.x + Math.cos(angle) * length, y: grip.y + Math.sin(angle) * length });
+      this._repairerPart('fist', grip, null, { height: 7, angle });
+    }
+    ctx.restore();
+  }
+
   _rope(rope) {
     if (!rope?.a || !rope?.b) return;
     const ctx = this.ctx;
-    const distance = Math.hypot(rope.b.x - rope.a.x, rope.b.y - rope.a.y);
+    const cast = clamp((rope.castAge ?? 1) / .085, 0, 1);
+    const tip = { x: rope.a.x + (rope.b.x - rope.a.x) * cast, y: rope.a.y + (rope.b.y - rope.a.y) * cast };
+    const distance = Math.hypot(tip.x - rope.a.x, tip.y - rope.a.y);
     const slack = clamp(rope.length - distance, 0, 160);
-    const sag = Math.min(80, slack * .6);
-    const midX = (rope.a.x + rope.b.x) / 2;
-    const midY = (rope.a.y + rope.b.y) / 2 + sag;
+    const sag = cast < 1 ? 0 : Math.min(80, slack * .6);
+    const midX = (rope.a.x + tip.x) / 2;
+    const midY = (rope.a.y + tip.y) / 2 + sag;
     ctx.lineCap = 'round';
     ctx.beginPath();
     ctx.moveTo(rope.a.x, rope.a.y);
-    ctx.quadraticCurveTo(midX, midY, rope.b.x, rope.b.y);
+    ctx.quadraticCurveTo(midX, midY, tip.x, tip.y);
     ctx.strokeStyle = '#0b1318';
     ctx.lineWidth = 5;
     ctx.stroke();
@@ -2593,12 +2833,18 @@ export class GameRenderer {
     ctx.lineWidth = 1;
     ctx.stroke();
     ctx.lineCap = 'butt';
-    ctx.fillStyle = '#f3dcaa';
-    ctx.fillRect(Math.round(rope.b.x - 2), Math.round(rope.b.y - 2), 4, 4);
+    ctx.save(); ctx.translate(tip.x, tip.y); ctx.rotate(Math.atan2(tip.y - rope.a.y, tip.x - rope.a.x));
+    ctx.strokeStyle = '#0e1a1d'; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.moveTo(-5, 0); ctx.lineTo(4, 0); ctx.lineTo(1, -4); ctx.moveTo(4, 0); ctx.lineTo(1, 4); ctx.stroke();
+    ctx.strokeStyle = '#c6b489'; ctx.lineWidth = 1.5; ctx.stroke(); ctx.restore();
   }
 
   _player(player, rope, dead, opacity = 1, poseOverride = null) {
     if (!this._visible(player.x, player.y, 100, 120)) return;
+    if (ready(this.assets.repairerRig) && this.assets.repairerRigMeta?.parts) {
+      this._articulatedPlayer(player, rope, dead, opacity, poseOverride);
+      return;
+    }
     const ctx = this.ctx;
     const image = this.assets.repairer;
     let frameIndex = 0;

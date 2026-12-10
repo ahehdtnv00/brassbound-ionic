@@ -12,8 +12,9 @@ const PATTERNS = {
   vent: { name: '압력 분출', hint: '끓는 배관에서 벗어나세요.' },
   dive: { name: '초침의 돌진', hint: '고정된 돌진선을 벗어나 반격하세요.' },
   barrage: { name: '날개 탄막', hint: '톱니탄이 닿기 직전에 렌치를 누르세요.' },
-  orbit: { name: '진자 횡단', hint: '접힌 날개를 대시로 통과하세요.' },
+  orbit: { name: '왕복 돌진', hint: '첫 횡단과 되돌아오는 돌진을 피한 뒤 낮게 멈춘 심장에 반격하세요.' },
   storm: { name: '최종명령', hint: '접지판을 충전하고 탄막을 반사하세요.' },
+  debris: { name: '천장 붕괴', hint: '고정된 낙하선 사이의 안전한 공간으로 이동하세요.' },
 };
 
 export class BossEncounter {
@@ -51,6 +52,10 @@ export class BossEncounter {
     this.attackState = 'intro'; this.recoverUntil = 0; this.hurtFlash = 0;
     this.telegraphs = []; this.steamJets = []; this.burstBeats = [];
     this.heartMotion = null; this.heartTarget = { x: this.x, y: 330 };
+    this.attackSequence = null; this.landing = null; this.pendingOrbit = null;
+    this.debris = []; this.safeLanes = []; this.patternInterrupted = false;
+    this.overloadAnnounced = false; this.lastOverloadBeat = -Infinity;
+    this.destructionPulse = 0; this.collapseEmitted = false;
     this.pistonGroup = this.M.Body.nextGroup(true);
     this.pistons = [0, 1].map(index => this._createPiston(index));
     this.feedLocks = [this.shellX - 280, this.shellX + 280].map((x, i) => {
@@ -156,7 +161,7 @@ export class BossEncounter {
       if (this.stage !== 'heart' || !this.counterweight.latched || this.relay.charged || hit.kind !== 'reflected') return false;
       this.relay.charged = true; this.relay.progress = 1; this.relay.active = true;
       this._emit('bossMechanism', { mechanismId: this.relay.id, kind: 'relay', action: 'charged', x: this.relay.x, y: this.relay.y, phase: this.phase });
-      this._expose(6); return true;
+      this._expose(6); this._interruptForPunish(); return true;
     } });
     this._emit('bossArena', { phase: 2, mode: this.arenaMode, x: this.shellX, y: this.combatFloorY });
   }
@@ -234,7 +239,8 @@ export class BossEncounter {
         this._emit('bossMechanism', { mechanismId: item.id, kind: item.kind, action: 'latched', x: item.x, y: item.y, phase: this.phase });
         // A clearly aimed, isolated pair gives the newly powered relay a fair
         // first test; later volleys keep offering the same physical solution.
-        this.nextPatternBeat = Math.min(this.nextPatternBeat, this.beatIndex + 2); this.patternIndex = 1;
+        this._clearAttacks(); this.attackState = 'waiting';
+        this.nextPatternBeat = this.beatIndex + 2; this.patternIndex = 1;
       }
     }
     if (this.stage !== 'crown') return;
@@ -248,8 +254,7 @@ export class BossEncounter {
         plate.charged = true; plate.progress = 0; this.nextConductor = 1 - plate.index;
         this._emit('bossMechanism', { mechanismId: plate.id, kind: plate.kind, action: 'grounded', x: plate.x, y: plate.y, phase: this.phase });
         this._expose(6);
-        this.heartMotion = null; this.heartTarget = { x: plate.x + (plate.index ? -90 : 90), y: this.combatFloorY - 110 };
-        this.attackState = 'recover'; this.nextPatternBeat = Math.max(this.nextPatternBeat, this.beatIndex + 3);
+        this._interruptForPunish({ x: plate.x + (plate.index ? -90 : 90), y: this.combatFloorY - this.h / 2, floorY: this.combatFloorY });
       }
     }
   }
@@ -259,9 +264,27 @@ export class BossEncounter {
   }
   _clearAttacks() {
     this.telegraphs = []; this.steamJets = []; this.burstBeats = []; this.heartMotion = null;
+    this.attackSequence = null; this.pendingOrbit = null; this.pendingDive = null; this.landing = null;
+    this.patternInterrupted = true; this.safeLanes = [];
+    this._clearDebris();
+    if (this.heartBody) this.M.Body.setVelocity(this.heartBody, { x: 0, y: 0 });
     for (const piston of this.pistons) this._park(piston);
     this.world.combat.removeOwnerProjectiles(this.core.id);
     if (this.relay) this.world.combat.removeOwnerProjectiles(this.relay.id);
+  }
+  _clearDebris() {
+    for (const item of this.debris) this.M.Composite.remove(this.world.world, item.body);
+    this.debris = [];
+  }
+  _interruptForPunish(target = null) {
+    this._clearAttacks(); this.attackState = 'recover';
+    this.recoverUntil = this.exposureUntil;
+    this.nextPatternBeat = Math.max(this.nextPatternBeat, this.beatIndex + 3);
+    if (this.heartBody) {
+      const landing = target || this._landingAt(clamp(this.heartBody.position.x, 800, 1000));
+      this.heartTarget = { x: landing.x, y: landing.y };
+      this.landing = { ...landing, active: true, emitted: false };
+    }
   }
   _unshielded() {
     return this.stage === 'shell' ? this.feedLocks.every(lock => lock.charged) : this.stage === 'heart' ? !!this.relay?.charged : this.stage === 'crown' && this.musicTime < this.exposureUntil;
@@ -290,14 +313,51 @@ export class BossEncounter {
     if (this.phase === 3 && x >= 540 && x <= 1260) return this.combatFloorY;
     return x >= 740 && x <= 1060 ? this.combatFloorY : this.baseFloorY + 100;
   }
+  _landingAt(x) {
+    // Keep the whole 112px body over an actual floor or deck. A landing is a
+    // real motion target, never a visual offset applied to an airborne collider.
+    if (this.phase === 3) x = clamp(x, 600, 1200);
+    else if (x < 500) x = clamp(x, 120, 440);
+    else if (x > 1300) x = clamp(x, 1360, 1680);
+    else if (x >= 740 && x <= 1060) x = clamp(x, 800, 1000);
+    else x = clamp(x, 560, 1240);
+    const floorY = this._surfaceAt(x);
+    return { x, y: floorY - this.h / 2, floorY };
+  }
+  _landRecovery(target, untilBeat) {
+    this._recover(untilBeat);
+    this.heartMotion = null;
+    this.M.Body.setVelocity(this.heartBody, { x: 0, y: 0 });
+    this.heartTarget = { x: target.x, y: target.y };
+    this.landing = { ...target, active: true, emitted: false };
+    if (this.attackSequence) this.attackSequence = { index: 2, count: 2, phase: 'landed', startBeat: this.beatIndex, endBeat: untilBeat };
+  }
+  _beginOrbitPass(index, beat) {
+    const target = index === 1 ? this.pendingOrbit.outbound : this.pendingOrbit.return;
+    this.attackState = 'active';
+    this.attackSequence = { index, count: 2, phase: index === 1 ? 'rush' : 'return', startBeat: beat, endBeat: beat + 1 };
+    this.heartMotion = { from: { ...this.heartBody.position }, to: { x: target.x, y: target.y }, start: this.musicTime, end: this.timeAtBeat(beat + 1) };
+    this._emit('bossMotion', { action: index === 1 ? 'rush' : 'return', index, count: 2, x: this.x, y: this.y, toX: target.x, toY: target.y, strength: this.phase === 3 ? 1.35 : 1, material: 'metal', phase: this.phase });
+  }
+  _turnOrbit(beat) {
+    this.attackState = 'warning'; this.heartMotion = null;
+    this.M.Body.setVelocity(this.heartBody, { x: 0, y: 0 });
+    this.heartTarget = { ...this.heartBody.position };
+    this.attackSequence = { index: 2, count: 2, phase: 'turn', startBeat: beat, endBeat: beat + 1 };
+    const from = this.heartBody.position, to = this.pendingOrbit.return;
+    this._telegraph('orbit', beat, 1, { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2, w: Math.abs(to.x - from.x) + this.w, h: this.h, direction: Math.sign(to.x - from.x), fromX: from.x, fromY: from.y, toX: to.x, toY: to.y, index: 2, count: 2 });
+    this._emit('bossMotion', { action: 'turn', index: 2, count: 2, x: from.x, y: from.y, toX: to.x, toY: to.y, strength: 1, material: 'metal', phase: this.phase });
+  }
   _startPattern(beat) {
     if (this.inputLocked || this.defeated || this.stage === 'finisher') return;
-    const choices = this.phase === 1 ? ['slam', 'volley', 'slam', 'sweep', 'vent'] : this.phase === 2 ? ['barrage', 'dive', 'barrage', 'orbit'] : ['orbit', 'storm', 'dive', 'vent'];
+    const choices = this.phase === 1 ? ['slam', 'volley', 'slam', 'sweep', 'vent'] : this.phase === 2 ? ['barrage', 'orbit', 'barrage', 'dive'] : ['debris', 'orbit', 'storm', 'dive'];
     this.patternIndex++; this.pattern = choices[this.patternIndex % choices.length];
-    this.patternBeat = beat; this.nextPatternBeat = beat + (this.phase === 3 ? 5 : 6);
-    this.attackState = 'warning';
+    this.patternBeat = beat; this.nextPatternBeat = beat + (this.pattern === 'orbit' ? 8 : this.pattern === 'debris' ? 6 : this.phase === 3 ? 5 : 6);
+    this.attackState = 'warning'; this.patternInterrupted = false;
     if (this.phase !== 3) this._setOpen(false);
     this.telegraphs = []; this.steamJets = []; this.burstBeats = [];
+    this.attackSequence = null; this.landing = null; this.pendingOrbit = null; this.pendingDive = null; this.heartMotion = null;
+    this._clearDebris(); this.safeLanes = [];
     this.captured = { x: this.world.player.position.x, y: this.world.player.position.y };
     this._emit('bossAttack', { pattern: this.pattern, attackName: PATTERNS[this.pattern].name, phase: this.phase, beat, x: this.x, y: this.y });
     if (this.pattern === 'slam') {
@@ -321,22 +381,36 @@ export class BossEncounter {
       this.steamJets = xs.map((x, i) => ({ id: `${this.id}-vent-${i}`, x, y: floorY - 115, w: 155, h: 230, floorY, direction: 'up', strength: 3000, pressure: .65, warmup: true, active: false, phase: 0 }));
       for (const jet of this.steamJets) this._telegraph('vent', beat, 2, { x: jet.x, y: jet.y, w: jet.w, h: jet.h });
     } else if (this.pattern === 'dive') {
-      const from = { ...this.heartBody.position }, x = clamp(this.captured.x, this.phase === 3 ? 590 : 220, this.phase === 3 ? 1210 : 1580);
-      const to = { x, y: this._surfaceAt(x) - 112 };
+      const from = { ...this.heartBody.position }, to = this._landingAt(this.captured.x);
       this.pendingDive = { from, to }; this.heartTarget = { ...from };
       this._telegraph('dive', beat, 2, { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2, w: 112, h: 220, fromX: from.x, fromY: from.y, toX: to.x, toY: to.y });
     } else if (this.pattern === 'orbit') {
       const direction = this.heartBody.position.x < this.shellX ? 1 : -1;
       this.orbitDirection = direction;
       const left = this.phase === 3 ? 590 : 660, right = this.phase === 3 ? 1210 : 1140;
-      this.orbitLeft = left; this.orbitRight = right;
-      this.heartTarget = { x: direction > 0 ? left : right, y: this.combatFloorY - 120 };
-      this._telegraph('orbit', beat, 2, { x: this.shellX, y: this.combatFloorY - 120, w: right - left, h: 220, direction });
+      const from = { x: direction > 0 ? left : right, y: this.combatFloorY - 135 };
+      const outbound = { x: direction > 0 ? right : left, y: from.y };
+      this.pendingOrbit = { outbound, return: this._landingAt(clamp(this.captured.x, 800, 1000)) };
+      this.heartTarget = from;
+      this.attackSequence = { index: 1, count: 2, phase: 'windup', startBeat: beat, endBeat: beat + 2 };
+      this._telegraph('orbit', beat, 2, { x: this.shellX, y: from.y, w: right - left + this.w, h: this.h, direction, fromX: from.x, fromY: from.y, toX: outbound.x, toY: outbound.y, index: 1, count: 2 });
+    } else if (this.pattern === 'debris') {
+      this._prepareDebris(beat);
     }
   }
   _onBeat(beat) {
     if (this.inputLocked || this.defeated || this.stage === 'finisher') return;
-    if (beat >= this.nextPatternBeat) this._startPattern(beat);
+    if (this.phase === 3 && this.hp <= 2 && beat >= this.lastOverloadBeat + 2) {
+      this.lastOverloadBeat = beat;
+      this._emit('bossOverload', { action: 'pulse', x: this.x, y: this.y, strength: .7, material: 'metal', phase: 3, beat });
+    }
+    if (beat >= this.nextPatternBeat) {
+      // A successfully grounded circuit owns its entire remaining damage
+      // window. Old bursts and motion cannot restart underneath the opening.
+      if (this.patternInterrupted && this.core.open && this.musicTime < this.exposureUntil) { this.nextPatternBeat = beat + 1; return; }
+      this._startPattern(beat);
+    }
+    if (this.patternInterrupted) return;
     const local = beat - this.patternBeat;
     if (this.burstBeats.includes(beat)) { this.attackState = 'active'; this._fireBurst(); }
     if (this.pattern === 'sweep' && local === 2) {
@@ -345,11 +419,19 @@ export class BossEncounter {
       piston.sweepStart = this.musicTime; piston.sweepEnd = this.timeAtBeat(beat + 2);
       this.M.Body.setPosition(piston.body, { x: piston.sweepFrom, y: this.baseFloorY - 45 }); this.attackState = 'active';
     }
-    if (this.heartBody && local === 2 && ['dive', 'orbit'].includes(this.pattern)) {
-      const to = this.pattern === 'dive' ? this.pendingDive.to : { x: this.orbitDirection > 0 ? this.orbitRight : this.orbitLeft, y: this.combatFloorY - 120 };
+    if (this.heartBody && local === 2 && this.pattern === 'dive') {
+      const to = this.pendingDive.to;
       this.attackState = 'active'; this.heartMotion = { from: { ...this.heartBody.position }, to, start: this.musicTime, end: this.timeAtBeat(beat + 1) };
+      this._emit('bossMotion', { action: 'dive', x: this.x, y: this.y, toX: to.x, toY: to.y, strength: 1.3, material: 'metal', phase: this.phase });
     }
-    if (local === 3 && this.pattern !== 'sweep' && this.pattern !== 'vent') this._recover(this.nextPatternBeat);
+    if (this.pattern === 'orbit') {
+      if (local === 2) this._beginOrbitPass(1, beat);
+      if (local === 3) this._turnOrbit(beat);
+      if (local === 4) this._beginOrbitPass(2, beat);
+      if (local === 5) this._landRecovery(this.pendingOrbit.return, this.nextPatternBeat);
+    }
+    if (local === 3 && this.pattern === 'dive') this._landRecovery(this.pendingDive.to, this.nextPatternBeat);
+    else if (local === 3 && !['sweep', 'vent', 'orbit'].includes(this.pattern)) this._recover(this.nextPatternBeat);
     if (local === 4 && this.pattern === 'vent') this._recover(this.nextPatternBeat);
   }
   _fireBurst() {
@@ -358,6 +440,54 @@ export class BossEncounter {
     const relayShot = this.stage === 'heart' && this.counterweight?.latched && !this.relay.charged;
     const spread = relayShot || this.pattern === 'volley' ? [0] : (this.musicEnergy > .65 || this.pattern === 'storm' ? [-.32, -.16, 0, .16, .32] : [-.22, 0, .22]);
     for (const offset of spread) this.world.combat.spawnProjectile({ ownerId: relayShot ? this.relay.id : this.core.id, x: source.x, y: source.y, vx: Math.cos(angle + offset) * 320, vy: Math.sin(angle + offset) * 320, r: relayShot || this.pattern === 'volley' ? 11 : 8, kind: 'cog', reflectable: true, damage: 1, reflectedDamage: 2, ttl: 5 });
+    this._emit('bossVolley', { x: source.x, y: source.y, count: spread.length, pattern: this.pattern, strength: spread.length > 3 ? 1.25 : .8, material: 'metal', phase: this.phase });
+  }
+  _prepareDebris(beat) {
+    const massive = this.hp <= 2, floorY = this.combatFloorY;
+    const columns = massive ? [{ x: this.shellX, w: 240, h: 92 }] : [-288, 0, 288].map(dx => ({ x: this.shellX + dx, w: 76, h: 76 }));
+    const safeXs = massive ? [this.shellX - 240, this.shellX + 240] : [this.shellX - 144, this.shellX + 144];
+    this.safeLanes = safeXs.map(x => ({ x, y: floorY - 38, w: 160, h: 76, untilBeat: beat + 3 }));
+    this.debris = columns.map((column, index) => {
+      const id = `${this.id}-debris-${beat}-${index}`, y = floorY - column.h / 2 - 430;
+      const body = this.M.Bodies.rectangle(column.x, y, column.w, column.h, { friction: 0, frictionAir: 0, restitution: 0, slop: .01 });
+      this.M.Body.setMass(body, massive ? 32 : 12); this.M.Body.setInertia(body, Infinity);
+      body.plugin.brassbound = { id, kind: 'bossDebris', w: column.w, h: column.h, magnetic: false };
+      const item = { id, body, ...column, targetX: column.x, impactY: floorY, impactBeat: beat + 2, impactTime: this.timeAtBeat(beat + 2), dropAt: this.timeAtBeat(beat + 2) - .46, state: 'warning', warningBeat: beat, strength: massive ? 1.8 : 1, impactUntil: 0 };
+      this._telegraph('debris', beat, 2, { x: column.x, y: floorY - column.h / 2, w: column.w, h: column.h, impactY: floorY, impactBeat: beat + 2, debrisId: id });
+      return item;
+    });
+    this._emit('bossDebris', { action: 'warning', x: this.shellX, y: floorY, count: columns.length, massive, strength: massive ? 1.4 : .8, material: 'metal', phase: this.phase, impactBeat: beat + 2 });
+  }
+  _moveDebris(dt) {
+    for (const item of this.debris) {
+      if (item.state !== 'warning' || this.musicTime < item.dropAt) continue;
+      const duration = Math.max(dt, item.impactTime - this.musicTime + dt);
+      const acceleration = this.world.engine.gravity.y * this.world.engine.gravity.scale * 1e6;
+      const distance = item.impactY - item.h / 2 - item.body.position.y;
+      this.M.Body.setVelocity(item.body, { x: 0, y: Math.max(0, (distance - .5 * acceleration * duration * (duration + dt)) / duration / 60) });
+      this.M.Composite.add(this.world.world, item.body);
+      item.state = 'falling'; this.attackState = 'active';
+      this._emit('bossDebris', { action: 'drop', debrisId: item.id, x: item.body.position.x, y: item.body.position.y, w: item.w, h: item.h, strength: item.strength, material: 'metal', phase: this.phase, impactBeat: item.impactBeat });
+    }
+    this.debris = this.debris.filter(item => item.state !== 'impact' || this.world.time < item.impactUntil);
+    this.safeLanes = this.safeLanes.filter(item => this.beatIndex + this.beatPhase < item.untilBeat);
+  }
+  _debrisImpact(item, playerContact = false) {
+    if (item.state !== 'falling') return;
+    item.state = 'impact'; item.impactUntil = this.world.time + .32;
+    this.M.Composite.remove(this.world.world, item.body);
+    this._emit('bossDebris', { action: 'impact', debrisId: item.id, x: item.body.position.x, y: item.body.bounds.max.y, w: item.w, h: item.h, strength: item.strength, material: 'metal', phase: this.phase, playerContact, musicTime: this.musicTime, targetTime: item.impactTime, impactBeat: item.impactBeat });
+  }
+  _updateDestruction() {
+    const thresholds = [.18, .36, .52];
+    while (this.destructionPulse < thresholds.length && this.transitionProgress >= thresholds[this.destructionPulse]) {
+      this.destructionPulse++;
+      this._emit('bossOverload', { action: 'pulse', x: this.x, y: this.y, index: this.destructionPulse, strength: 1 + this.destructionPulse * .2, material: 'metal', phase: 3 });
+    }
+    if (!this.collapseEmitted && this.transitionProgress >= .62) {
+      this.collapseEmitted = true;
+      this._emit('bossOverload', { action: 'collapse', x: this.x, y: this.y, strength: 2, material: 'metal', phase: 3 });
+    }
   }
   _musicDynamics() {
     const localBeat = this.beatTimes.length ? mod(this.beatIndex, this.beatTimes.length) : this.beatIndex;
@@ -375,6 +505,7 @@ export class BossEncounter {
     if (seek && !this.inputLocked && !this.defeated) { this._clearAttacks(); this._setOpen(false); this.exposureUntil = 0; this.nextPatternBeat = clock.index + 2; this.attackState = 'waiting'; }
     if (this.inputLocked) {
       this.transitionProgress = clamp((this.world.time - this.transitionStart) / this.transitionDuration);
+      if (this.stage === 'destroying') this._updateDestruction();
       if (this.stage === 'intro' && this.transitionProgress >= 1) this._beginShell();
       else if (this.stage !== 'intro' && this.transitionProgress >= 1 && this.musicTime >= this.transitionMusicEnd) {
         if (this.stage === 'hatching') this._releaseHeart(clock.index);
@@ -391,6 +522,7 @@ export class BossEncounter {
     this.telegraphs = this.telegraphs.filter(item => clock.position < item.endBeat + .05);
     this._moveArena(dt);
     for (const piston of this.pistons) this._movePiston(piston, clock.position, dt);
+    this._moveDebris(dt);
     this._updateVents(clock.position, dt);
     if (this.heartBody && this.stage !== 'destroying' && !this.defeated) this._moveHeart(dt);
     else if (this.stage === 'shell' || this.stage === 'intro' || this.stage === 'hatching') {
@@ -462,7 +594,7 @@ export class BossEncounter {
     }
     this.x = body.position.x; this.y = body.position.y;
     this.core.x = this.x; this.core.y = this.y + 8;
-    this.bodyAngle = this.attackState === 'active' && this.pattern === 'dive' ? clamp(body.velocity.x / 35, -.25, .25) : Math.sin(this.world.time * 2.4) * .035;
+    this.bodyAngle = this.landing?.active ? 0 : this.attackState === 'active' && this.pattern === 'dive' ? clamp(body.velocity.x / 35, -.25, .25) : Math.sin(this.world.time * 2.4) * .035;
     M.Body.setAngle(body, this.bodyAngle);
   }
 
@@ -493,9 +625,22 @@ export class BossEncounter {
         this._impact(piston); piston.state = 'holding'; piston.holdUntil = this.world.time + .15; this._recover(this.nextPatternBeat);
       }
     }
+    for (const item of this.debris) {
+      if (item.state !== 'falling') continue;
+      // A solid body can already be separated by Matter's contact solver.
+      // Its active material pair still records the actual crushing contact.
+      const touchesPlayer = this.M.Query.collides(item.body, [playerShape]).length || this.world.engine.pairs.list.some(pair => pair.isActive && ((pair.bodyA === item.body && pair.bodyB.parent === this.world.player) || (pair.bodyB === item.body && pair.bodyA.parent === this.world.player)));
+      if (touchesPlayer) {
+        this.hitPlayer(item.body.position.x, item.id); this._debrisImpact(item, true);
+      } else if (item.body.bounds.max.y >= item.impactY - .5) this._debrisImpact(item);
+    }
     if (this.heartBody) {
       this.x = this.heartBody.position.x; this.y = this.heartBody.position.y; this.core.x = this.x; this.core.y = this.y + 8;
       if (this.attackState === 'active' && ['dive', 'orbit'].includes(this.pattern) && this.M.Query.collides(this.heartBody, [playerShape]).length) this.hitPlayer(this.x, this.core.id);
+      if (this.landing?.active && !this.landing.emitted && Math.hypot(this.x - this.landing.x, this.y - this.landing.y) < 12) {
+        this.landing.emitted = true;
+        this._emit('bossMotion', { action: 'land', x: this.x, y: this.y, floorY: this.landing.floorY, strength: this.pattern === 'orbit' ? 1.3 : 1, material: 'metal', phase: this.phase });
+      }
     }
     // Deliberately no rope-to-health conversion. Only the actual conductor
     // travel above can use reel input, and it opens a circuit rather than HP.
@@ -508,7 +653,11 @@ export class BossEncounter {
     if (amount <= 0) return false;
     this.damageThisPattern += amount; this.hp -= amount; this.damageUntil = this.world.time + .42; this.hurtFlash = this.world.time + .18;
     if (this.phase === 1) this.shellHp = this.hp; else if (this.phase === 2) this.heartHp = this.hp; else this.crownHp = this.hp;
-    this._emit('bossHit', { x: this.core.x, y: this.core.y, damage: amount, hp: this.hp, maxHp: this.maxHp, phase: this.phase, stage: this.stage, method: hit.kind });
+    this._emit('bossHit', { x: this.core.x, y: this.core.y, damage: amount, hp: this.hp, maxHp: this.maxHp, phase: this.phase, stage: this.stage, method: hit.kind, strength: finite(hit.power, amount), material: 'metal' });
+    if (this.phase === 3 && this.hp > 0 && this.hp <= 2 && !this.overloadAnnounced) {
+      this.overloadAnnounced = true;
+      this._emit('bossOverload', { action: 'charged', x: this.x, y: this.y, strength: 1.2, material: 'metal', phase: 3 });
+    }
     if (!this.hp) {
       if (this.stage === 'shell') this._hatch();
       else if (this.stage === 'heart') this._ascend();
@@ -551,19 +700,22 @@ export class BossEncounter {
   }
   _releaseCrown(beat) {
     this.stage = 'crown'; this.phase = 3; this.hp = this.crownHp; this.maxHp = this.crownMaxHp;
-    this.patternIndex = -1; this.pattern = 'orbit'; this.attackState = 'waiting'; this.nextPatternBeat = beat + 3; this.transitionProgress = 1;
+    this.patternIndex = -1; this.pattern = 'debris'; this.attackState = 'waiting'; this.nextPatternBeat = beat + 3; this.transitionProgress = 1;
     this._emit('bossPhase', { phase: 3, stage: this.stage, x: this.x, y: this.y, hp: this.hp, maxHp: this.maxHp, name: this.name, subtitle: this.subtitle });
   }
   _finishReady() {
     this.stage = 'finisher'; this.attackState = 'disabled'; this._setOpen(false); this._clearAttacks(); this.world.releaseGrapple();
     this.heartTarget = { x: this.shellX, y: this.combatFloorY - 130 }; this.breaker.active = true;
     this._emit('bossFinish', { action: 'ready', x: this.breaker.x, y: this.breaker.y, phase: 3 });
+    this._emit('bossOverload', { action: 'ready', x: this.x, y: this.y, strength: 1.3, material: 'metal', phase: 3 });
   }
   interactNear() {
     if (this.stage === 'intro') { this._beginShell(); return true; }
     if (this.stage !== 'finisher' || Math.hypot(this.world.player.position.x - this.breaker.x, this.world.player.position.y - this.breaker.y) > 105) return false;
     this.breaker.charged = true; this.breaker.active = false; this._transition('destroying', 3.2, 5);
+    this.destructionPulse = 0; this.collapseEmitted = false;
     this.world.combat.removeTarget(this.core.id);
+    this._emit('bossOverload', { action: 'discharge', x: this.x, y: this.y, strength: 1.5, material: 'metal', phase: 3 });
     this._emit('bossFinish', { action: 'triggered', x: this.breaker.x, y: this.breaker.y, duration: 3.2, phase: 3 }); return true;
   }
   _defeat() {
@@ -598,6 +750,11 @@ export class BossEncounter {
       arena: { mode: this.arenaMode, phase: this.phase, baseFloorY: this.baseFloorY, combatFloorY: this.combatFloorY, blocks: this.arenaBlocks.map(material), lifts: this.arenaLifts.map(material), gaps: this.arenaMode === 'fractured' ? [{ x: 620, y: this.baseFloorY, w: 240 }, { x: 1180, y: this.baseFloorY, w: 240 }] : [], transitionProgress: this.transitionProgress },
       camera: { x: this.shellX, y: this.arenaMode === 'rooftop' ? 330 : 420, zoom: this.inputLocked ? .92 : 1, blend: this.inputLocked ? .75 : .12 },
       hurtFlash: clamp((this.hurtFlash - this.world.time) / .18), telegraphs: this.telegraphs.map(item => ({ ...item })),
+      attackSequence: this.attackSequence ? { index: this.attackSequence.index, count: this.attackSequence.count, phase: this.attackSequence.phase, progress: clamp((this.beatIndex + this.beatPhase - this.attackSequence.startBeat) / (this.attackSequence.endBeat - this.attackSequence.startBeat)) } : null,
+      landing: this.landing ? { x: this.landing.x, y: this.landing.y, floorY: this.landing.floorY, active: this.landing.active } : null,
+      debris: this.debris.map(item => ({ id: item.id, x: item.body.position.x, y: item.body.position.y, w: item.w, h: item.h, angle: item.body.angle, state: item.state, targetX: item.targetX, impactY: item.impactY, impactBeat: item.impactBeat, progress: item.state === 'impact' ? clamp(1 - (item.impactUntil - this.world.time) / .32) : clamp((this.musicTime - this.timeAtBeat(item.warningBeat)) / (item.impactTime - this.timeAtBeat(item.warningBeat))), danger: item.state === 'falling' })),
+      safeLanes: this.safeLanes.map(item => ({ ...item })),
+      overload: { active: this.phase === 3 && this.hp <= 2, stage: this.stage === 'defeated' || this.stage === 'destroying' && this.transitionProgress >= .62 ? 'collapse' : this.stage === 'destroying' ? 'discharge' : this.stage === 'finisher' ? 'ready' : 'charged', progress: this.stage === 'destroying' ? this.transitionProgress : this.stage === 'finisher' || this.defeated ? 1 : clamp((2 - this.hp) / 2) },
       pistons: this.pistons.map(({ body, ...piston }) => ({ ...piston, x: body.position.x, y: body.position.y, angle: body.angle })),
       steamJets: this.steamJets.map(jet => ({ ...jet })), shockwaves: [], nodes: [], nodeOrder: [], nodeProgress: 0, nodeReady: false, nodeFailed: false, pressure: this.core.open ? 0 : 1,
       staggered: this.inputLocked, staggerRemaining: this.inputLocked ? Math.max(0, this.transitionDuration - (this.world.time - this.transitionStart)) : 0,

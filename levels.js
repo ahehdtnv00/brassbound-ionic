@@ -549,7 +549,7 @@ Object.assign(room('observatory'), {
   ],
 });
 Object.assign(room('observatory').doors.find(door => door.id === 'ob-cargo-gate'), { enemyGroupId: 'ob-control-network', conditionMode: 'all' });
-room('observatory').sections[1].hint = '화물을 저울에 남기고 관측관을 해제하세요. 반사탄으로 두 고리를 깨거나, 급강하 뒤 열린 핵을 타격합니다.';
+room('observatory').sections[1].hint = '화물을 저울에 남기고 관측관을 해제하세요. 반사탄으로 두 충전기를 끄거나, 급강하 뒤 열린 핵을 타격합니다.';
 room('observatory').puzzleClues.push({ ...plaque('ob-observer-clue', 2820, 395, '화물의 무게 + 관측관 해제 → 관문'), groupId: 'ob-control-network', glyph: 'signal' }, plaque('ob-shared-core', 3320, 405, '모든 방어기계는 하나의 초침에 묶여 있다.', 'story'));
 
 Object.assign(room('heart'), {

@@ -1,5 +1,6 @@
 // Shared combat: real Matter bodies, one health/invulnerability clock, and
 // identical wrench/parry rules for ordinary machines and the final encounter.
+import { getPlayerStrike } from './game-player-motion.js?v=4.4.0';
 const clamp = (v, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, Number.isFinite(v) ? v : lo));
 const finite = (v, fallback = 0) => Number.isFinite(v) ? v : fallback;
 
@@ -75,20 +76,26 @@ export class CombatSystem {
       this.queuedAttackFacing = null;
       this.combo = this.world.time - this.lastAttackAt <= .75 ? this.combo % 3 + 1 : 1;
       this.lastAttackAt = this.world.time;
-      const combo = this.combo, style = ['swing', 'backhand', 'overhead'][combo - 1], power = [1, 1.15, 1.4][combo - 1];
+      const combo = this.combo, style = ['swing', 'backhand', 'kick'][combo - 1], power = [1, 1.15, 1.4][combo - 1];
       // The finishing swing has more reach and physical shove, not extra HP
       // damage. Boss exposure budgets and armour mechanisms remain intact.
-      this.attack = { id: ++this.attackSerial, age: 0, duration: combo === 3 ? .28 : .24, facing: attackFacing, range: [84, 88, 94][combo - 1], height: combo === 3 ? 86 : 76, combo, style, power, hits: new Set(), active: true, parryEligible: deliberatePress, parry: deliberatePress };
+      this.attack = { id: ++this.attackSerial, age: 0, duration: combo === 3 ? .31 : .28, facing: attackFacing, range: [84, 88, 82][combo - 1], height: 76, combo, style, power, airborne: !this.world.grounded, hits: new Set(), active: false, parryEligible: deliberatePress, parry: false, hitPause: 0, swingEmitted: false };
       this.attack.body = this.M.Bodies.rectangle(0, 0, this.attack.range, this.attack.height, { isSensor: true, isStatic: true });
       this.world._emit('playerAttack', { id: this.attack.id, x: this.world.player.position.x, y: this.world.player.position.y, facing: this.attack.facing, duration: this.attack.duration, combo, style, power });
     }
     if (this.attack) {
-      this.attack.age += dt;
+      if (this.attack.hitPause > 0) this.attack.hitPause = Math.max(0, this.attack.hitPause - dt);
+      else this.attack.age += dt;
       if (this.attack.age >= this.attack.duration) this.attack = null;
       else {
-        this.attack.active = this.attack.age >= .025 && this.attack.age <= .19;
-        this.attack.parry = this.attack.parryEligible && this.attack.age <= .14;
+        const progress = this.attack.age / this.attack.duration;
+        this.attack.active = progress >= .26 && progress <= .70;
+        this.attack.parry = this.attack.parryEligible && progress >= .17 && this.attack.age <= .18;
         this._positionAttack();
+        if (this.attack.active && !this.attack.swingEmitted) {
+          this.attack.swingEmitted = true;
+          this.world._emit('playerSwing', { id: this.attack.id, x: this.attack.x, y: this.attack.y, combo: this.attack.combo, style: this.attack.style, power: this.attack.power });
+        }
       }
     }
     for (const shot of this.projectiles) {
@@ -98,9 +105,12 @@ export class CombatSystem {
   }
 
   _positionAttack() {
-    const attack = this.attack, p = this.world.player.position;
-    attack.x = p.x + attack.facing * 49; attack.y = p.y - 5;
-    this.M.Body.setPosition(attack.body, { x: attack.x, y: attack.y });
+    const attack = this.attack, strike = getPlayerStrike(this.world.player.position, attack);
+    attack.x = strike.x; attack.y = strike.y; attack.contact = strike.contact;
+    const oldW = attack.body.bounds.max.x - attack.body.bounds.min.x;
+    const oldH = attack.body.bounds.max.y - attack.body.bounds.min.y;
+    this.M.Body.scale(attack.body, strike.w / Math.max(.01, oldW), strike.h / Math.max(.01, oldH));
+    this.M.Body.setPosition(attack.body, { x: strike.x, y: strike.y });
   }
 
   damagePlayer({ damage = 1, x, y, source = 'enemy', knockback } = {}) {
@@ -115,8 +125,7 @@ export class CombatSystem {
     this.world.grounded = false; this.world.ignoreGroundUntil = this.world.time + .13;
     this.world._emit(shielded ? 'shieldBreak' : 'playerHit', { x: player.position.x, y: player.position.y, damage: shielded ? 0 : damage, hp: this.hp, maxHp: this.maxHp, source, invulnerableFor: .9 });
     if (this.hp <= 0) {
-      this.world.dead = true;
-      this.world._emit('death', { x: player.position.x, y: player.position.y, source });
+      this.world.killPlayer(source);
     }
     return true;
   }
@@ -197,7 +206,8 @@ export class CombatSystem {
       if (this.attack.hits.has(target.id) || !M.Query.collides(this.attack.body, [target.body]).length || !this.world._grapplePathClear(this.world.player.position, target.body.position, target.body)) continue;
       this.attack.hits.add(target.id);
       const accepted = target.onHit(1, { kind: 'melee', x: this.attack.x, y: this.attack.y, attackId: this.attack.id, sourceId: 'player', direction: this.attack.facing, combo: this.attack.combo, style: this.attack.style, power: this.attack.power });
-      this.world._emit(accepted ? 'meleeHit' : 'armorHit', { id: target.id, x: this.attack.x, y: this.attack.y, attackId: this.attack.id, direction: this.attack.facing, combo: this.attack.combo, style: this.attack.style, strength: this.attack.power });
+      if (accepted) this.attack.hitPause = this.attack.combo === 3 ? .045 : .028;
+      this.world._emit(accepted ? 'meleeHit' : 'armorHit', { id: target.id, x: this.attack.contact?.x ?? this.attack.x, y: this.attack.contact?.y ?? this.attack.y, attackId: this.attack.id, direction: this.attack.facing, combo: this.attack.combo, style: this.attack.style, strength: this.attack.power });
     }
   }
 
@@ -205,7 +215,7 @@ export class CombatSystem {
     const attack = this.attack;
     return {
       hp: this.hp, maxHp: this.maxHp, inventory: { ...this.inventory }, invulnerableFor: Math.max(0, this.invulnerableUntil - this.world.time), attackCooldown: this.attackCooldown,
-      attack: attack ? { id: attack.id, x: attack.x, y: attack.y, facing: attack.facing, range: attack.range, height: attack.height, combo: attack.combo, style: attack.style, power: attack.power, active: attack.active, parry: attack.parry, progress: clamp(attack.age / attack.duration) } : null,
+      attack: attack ? { id: attack.id, x: attack.x, y: attack.y, facing: attack.facing, range: attack.range, height: attack.height, combo: attack.combo, style: attack.style, power: attack.power, airborne: attack.airborne, active: attack.active, parry: attack.parry, progress: clamp(attack.age / attack.duration) } : null,
       dash: { active: this.dashRemaining > 0, progress: this.dashRemaining > 0 ? 1 - this.dashRemaining / .18 : 0, cooldown: this.dashCooldown, ready: this.dashCooldown <= 0 && (this.world.grounded || !this.airDashUsed), direction: this.dashDirection },
       projectiles: this.projectiles.map(({ body, ...shot }) => ({ ...shot, x: body.position.x, y: body.position.y, vx: body.velocity.x * 60, vy: body.velocity.y * 60, angle: shot.age * (shot.team === 'player' ? -14 : 10), remaining: Math.max(0, shot.ttl - shot.age) })),
     };

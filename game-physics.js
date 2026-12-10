@@ -1,9 +1,10 @@
 // BRASSBOUND physics. Matter handles contact, mass, friction and hinges;
 // the controller supplies a limited walking force and a unilateral cable.
-import { BossEncounter } from './game-boss.js?v=4.3.0';
-import { CombatSystem } from './game-combat.js?v=4.3.0';
-import { EnemyDirector } from './game-enemies.js?v=4.3.0';
-import { normaliseRunState } from './game-run.js?v=4.3.0';
+import { BossEncounter } from './game-boss.js?v=4.4.0';
+import { CombatSystem } from './game-combat.js?v=4.4.0';
+import { EnemyDirector } from './game-enemies.js?v=4.4.0';
+import { normaliseRunState } from './game-run.js?v=4.4.0';
+import { getGrappleGrip } from './game-player-motion.js?v=4.4.0';
 
 const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, Number.isFinite(v) ? v : a));
 const finite = (v, fallback = 0) => Number.isFinite(v) ? v : fallback;
@@ -73,6 +74,7 @@ export class PhysicsWorld {
     this.time = 0;
     this.accumulator = 0;
     this.dead = false;
+    this.death = null;
     this.won = false;
     this.grounded = false;
     this.facing = 1;
@@ -493,6 +495,19 @@ export class PhysicsWorld {
     this.combat?.clearInputState();
   }
 
+  cancelQueuedAction(action) {
+    // A canceled touch may retract its waiting intent without erasing another
+    // finger's held input, an active strike, a dash, or an attached cable.
+    if (action === 'jump') { const had = this.jumpBuffer > 0; this.jumpBuffer = 0; return had; }
+    if (action === 'attack' && this.combat) {
+      const had = this.combat.attackQueued;
+      this.combat.attackQueued = false; this.combat.queuedAttackFacing = null;
+      return had;
+    }
+    if (action === 'dash' && this.combat) { const had = this.combat.dashQueued; this.combat.dashQueued = false; return had; }
+    return false;
+  }
+
   _emit(type, detail = {}) {
     const event = { type, seq: ++this.eventSequence, time: this.time, ...detail };
     (this.updating ? this.events : this.pendingEvents).push(event);
@@ -692,10 +707,9 @@ export class PhysicsWorld {
     if (this.dead) return;
     const p = this.player.position;
     const contact = boxBounds({ x: p.x, y: p.y, w: PHYSICS.playerWidth * .7, h: PHYSICS.playerHeight * .8 });
-    if (p.y > (this.level.height || 900) + 120 || p.x < -160 || p.x > (this.level.width || 2400) + 160 || (this.level.hazards || []).some(h => overlaps(contact, boxBounds(h)))) {
-      this.dead = true;
-      this.releaseGrapple();
-      this._emit('death', { x: p.x, y: p.y });
+    const fatalHazard = (this.level.hazards || []).find(h => overlaps(contact, boxBounds(h)));
+    if (p.y > (this.level.height || 900) + 80 || p.x < -160 || p.x > (this.level.width || 2400) + 160 || fatalHazard) {
+      this.killPlayer(fatalHazard ? 'pit' : 'fall');
       return;
     }
     for (const core of this.collectibles) {
@@ -738,6 +752,18 @@ export class PhysicsWorld {
     return this.M.Query.ray(blockers, origin, point, 2).length === 0;
   }
 
+  killPlayer(source = 'enemy') {
+    if (this.dead || this.won) return false;
+    const p = this.player.position;
+    this.death = { source, x: p.x, y: p.y, vx: this.player.velocity.x * 60, vy: this.player.velocity.y * 60, at: this.time };
+    this.dead = true;
+    this.combat.hp = 0;
+    this.combat.attack = null; this.combat.dashRemaining = 0;
+    this.releaseGrapple(false);
+    this._emit('death', { ...this.death, hp: 0 });
+    return true;
+  }
+
   findGrappleTarget(x, y) {
     if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
     const aim = { x, y }, origin = worldPoint(this.player, { x: 0, y: -6 });
@@ -775,22 +801,28 @@ export class PhysicsWorld {
     const target = this.findGrappleTarget(x, y);
     if (!target) { this._emit('miss', { x, y }); return false; }
     this.releaseGrapple(false);
-    const pointA = { x: 0, y: -6 };
+    const facing = Math.sign(target.point.x - this.player.position.x) || this.facing;
+    const grip = getGrappleGrip(this.player.position, target.point, facing, this.combat?.attack);
+    const pointA = { ...grip.muzzle };
     const pointB = target.body ? localPoint(target.body, target.point) : { ...target.point };
     const a = worldPoint(this.player, pointA);
     const length = clamp(distance(a, target.point), PHYSICS.minRope, PHYSICS.maxRope);
     const constraintPointB = target.body ? { x: target.point.x - target.body.position.x, y: target.point.y - target.body.position.y } : { ...pointB };
     const constraint = this.M.Constraint.create({ bodyA: this.player, pointA: { ...pointA }, bodyB: target.body || undefined, pointB: constraintPointB, length, stiffness: .92, damping: .012 });
     this.M.Composite.add(this.world, constraint);
-    this.rope = { constraint, pointA, pointB, targetBody: target.body, targetId: target.id, length, tension: 0, targetKind: target.kind };
-    this._emit('grapple', { id: target.id, x: target.point.x, y: target.point.y, length });
+    this.rope = { constraint, pointA, pointB, targetBody: target.body, targetId: target.id, length, tension: 0, targetKind: target.kind, facing, castAt: this.time };
+    this._emit('grapple', { id: target.id, x: target.point.x, y: target.point.y, fromX: a.x, fromY: a.y, length });
     return true;
   }
 
   _updateRope() {
     const rope = this.rope;
     if (!rope) return;
-    const a = worldPoint(this.player, rope.pointA), b = worldPoint(rope.targetBody, rope.pointB);
+    const b = worldPoint(rope.targetBody, rope.pointB);
+    const grip = getGrappleGrip(this.player.position, b, rope.facing, this.combat?.attack);
+    rope.pointA.x = grip.muzzle.x; rope.pointA.y = grip.muzzle.y;
+    rope.constraint.pointA.x = grip.muzzle.x; rope.constraint.pointA.y = grip.muzzle.y;
+    const a = worldPoint(this.player, rope.pointA);
     if (!this._grapplePathClear(a, b, rope.targetBody)) {
       this.releaseGrapple(false);
       this._emit('ropeBlocked', { x: a.x, y: a.y });
@@ -904,7 +936,7 @@ export class PhysicsWorld {
       bodies: this.bodies.map(body => ({ ...body.plugin.brassbound, x: body.position.x, y: body.position.y, vx: body.velocity.x * 60, vy: body.velocity.y * 60, angle: body.angle, isStatic: body.isStatic, mass: body.mass, vertices: body.vertices.map(v => ({ x: v.x, y: v.y })) })),
       anchors: [...this.anchors.map(a => ({ ...a })), ...(this.boss?.anchors() || [])],
       grappleRules: { anchorRange: PHYSICS.grappleRange, propRange: PHYSICS.propGrappleRange },
-      rope: this.rope ? { a: worldPoint(p, this.rope.pointA), b: worldPoint(this.rope.targetBody, this.rope.pointB), length: this.rope.length, tension: this.rope.tension, targetId: this.rope.targetId, targetKind: this.rope.targetKind } : null,
+      rope: this.rope ? { a: worldPoint(p, this.rope.pointA), b: worldPoint(this.rope.targetBody, this.rope.pointB), length: this.rope.length, tension: this.rope.tension, targetId: this.rope.targetId, targetKind: this.rope.targetKind, facing: this.rope.facing, castAge: Math.max(0, this.time - this.rope.castAt) } : null,
       joints: this.joints.map(j => ({ id: j.id, kind: j.kind, a: { ...j.pointA }, b: worldPoint(j.body, j.pointB), length: j.constraint.length })),
       plates: this.plates.map(({ body, ...plate }) => ({ ...plate })),
       doors: this.doors.map(({ body, ...door }) => ({ ...door, bodyY: body.position.y })),
@@ -921,7 +953,7 @@ export class PhysicsWorld {
       portals: this.portals.map(portal => ({ ...portal, inRange: this._portalInRange(portal), completed: (portal.rewardIds || []).some(id => this.claimedRewards.has(id)) })),
       rewardPickups: this.rewardPickups.map(reward => ({ ...reward, available: this.rewardAvailable(reward), collected: this.claimedRewards.has(reward.id) })),
       collectibles: this.collectibles.map(c => ({ ...c, collected: this.collected.has(c.id) })),
-      collected: [...this.collected], checkpoint: this.checkpoint ? { ...this.checkpoint } : null,
+      collected: [...this.collected], checkpoint: this.checkpoint ? { ...this.checkpoint } : null, death: this.death ? { ...this.death } : null,
       events: [...this.events, ...this.pendingEvents], dead: this.dead, won: this.won, time: this.time,
     };
   }

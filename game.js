@@ -1,10 +1,10 @@
-import { PhysicsWorld, PHYSICS } from './game-physics.js?v=4.3.0';
-import { GameRenderer } from './game-renderer.js?v=4.3.0';
-import { GameAudio } from './game-audio.js?v=4.3.0';
-import { GameMusic, MUSIC_SCENES } from './game-music.js?v=4.3.0';
-import { LEVELS } from './levels.js?v=4.3.0';
-import { BONUS_ROOMS } from './bonus-rooms.js?v=4.3.0';
-import { normaliseRunState } from './game-run.js?v=4.3.0';
+import { PhysicsWorld, PHYSICS } from './game-physics.js?v=4.4.0';
+import { GameRenderer } from './game-renderer.js?v=4.4.0';
+import { GameAudio } from './game-audio.js?v=4.4.0';
+import { GameMusic, MUSIC_SCENES } from './game-music.js?v=4.4.0';
+import { LEVELS } from './levels.js?v=4.4.0';
+import { BONUS_ROOMS } from './bonus-rooms.js?v=4.4.0';
+import { normaliseRunState } from './game-run.js?v=4.4.0';
 
 const $ = id => document.getElementById(id);
 const canvas = $('game');
@@ -67,6 +67,7 @@ let pipeTransit = null, pausedMode = 'playing';
 const roomWorlds = new Map();
 const keys = new Set();
 const touchPointers = new Map();
+const touchQueueOwners = new Map();
 const touchDown = name => [...touchPointers.values()].some(value => value === name);
 const screens = ['loading', 'title', 'play', 'pause', 'ending'];
 
@@ -98,8 +99,12 @@ function clearInputs() {
   queuedAttackFacing = null;
   dashQueued = false;
   repairQueued = false;
-  touchPointers.clear();
-  document.querySelectorAll('[data-touch]').forEach(button => button.classList.remove('held'));
+  const heldTouches = [...touchPointers.keys()];
+  touchPointers.clear(); touchQueueOwners.clear();
+  document.querySelectorAll('[data-touch]').forEach(button => {
+    button.classList.remove('held');
+    for (const id of heldTouches) if (button.hasPointerCapture(id)) button.releasePointerCapture(id);
+  });
   for (const id of new Set([primaryPointer, attackPointer])) if (id !== null && canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id);
   primaryPointer = null;
   attackPointer = null;
@@ -281,8 +286,12 @@ function pause() {
   queuedAttackFacing = null;
   dashQueued = false;
   repairQueued = false;
-  touchPointers.clear();
-  document.querySelectorAll('[data-touch]').forEach(button => button.classList.remove('held'));
+  const heldTouches = [...touchPointers.keys()];
+  touchPointers.clear(); touchQueueOwners.clear();
+  document.querySelectorAll('[data-touch]').forEach(button => {
+    button.classList.remove('held');
+    for (const id of heldTouches) if (button.hasPointerCapture(id)) button.releasePointerCapture(id);
+  });
   const heldPointers = new Set([primaryPointer, attackPointer]);
   primaryPointer = null;
   attackPointer = null;
@@ -393,8 +402,7 @@ function tryAutoGrapple() {
   }).filter(item => item.distance < PHYSICS.grappleRange + 6 && world.findGrappleTarget(item.target.x, item.target.y))
     .sort((a, b) => a.score - b.score);
   const target = candidates[0]?.target;
-  if (target) {
-    world.setGrapple(target.x, target.y);
+  if (target && world.setGrapple(target.x, target.y)) {
     grappleSource = 'auto';
   }
 }
@@ -580,16 +588,18 @@ function processEvents(now) {
       case 'crack': audio.crack(); renderer.burst(event.x, event.y, '#b99a66', 5, .4); break;
       case 'break': audio.crack(true); renderer.burst(event.x, event.y, '#9e9276', 10, .65); break;
       case 'steam': if (event.active && close) audio.steam(); break;
-      case 'playerAttack': audio.attack(event); break;
+      case 'playerAttack': audio.attackReady(event); break;
+      case 'playerSwing': audio.attack(event); break;
       case 'playerDash': audio.dash(); grappleSource = null; break;
       case 'parry':
         audio.parry(); renderer.burst(event.x, event.y, '#e7f7d4', 15, .7);
         if (!reducedMotion) renderer.shake(2.2);
         break;
-      case 'enemyWarning': if (close) audio.enemyWarning(); break;
-      case 'enemyAttack': if (close) audio.shot(); break;
-      case 'projectile': if (close && event.kind === 'cog') audio.shot(); break;
-      case 'armorHit': if (close) { audio.crack(); renderer.burst(event.x, event.y, '#9a927f', 4, .3); } break;
+      case 'enemyWarning': if (close) audio.enemyWarning(event); break;
+      case 'enemyAttack': if (close) audio.enemyAttack(event); break;
+      case 'projectile': break; // the actual owner emits a single shot/volley cue
+      case 'armorHit': if (close) { audio.armorHit(event); renderer.burst(event.x, event.y, '#9a927f', 4, .3); } break;
+      case 'meleeHit': if (close && event.id === state.boss?.core?.id) audio.metalHit(event); break;
       case 'enemyHit':
         if (close) {
           audio.metalHit(event);
@@ -607,7 +617,20 @@ function processEvents(now) {
       case 'enemyDefeated':
         if (close) { audio.enemyBreak(!!event.miniboss); renderer.burst(event.x, event.y, '#c89b57', event.miniboss ? 20 : 10, .75); }
         break;
-      case 'bossWarning': audio.bossWarning(); break;
+      case 'bossWarning': audio.bossWarning(event); break;
+      case 'bossMotion':
+        audio.bossMotion(event);
+        if (event.action === 'land') { renderer.burst(event.x, event.floorY ?? event.y, '#b9a783', 10, .65); if (!reducedMotion) renderer.shake(2.6); }
+        break;
+      case 'bossDebris':
+        audio.bossDebris(event);
+        if (event.action === 'impact') { renderer.burst(event.x, event.y, '#ba9f73', 16, event.strength || 1); if (!reducedMotion) renderer.shake(3.3); }
+        break;
+      case 'bossVolley': audio.bossVolley(event); break;
+      case 'bossOverload':
+        audio.bossOverload(event);
+        if (event.action === 'collapse') { renderer.burst(event.x, event.y, '#d6c198', 28, 1.4); music.duck(.5); }
+        break;
       case 'bossIntro': audio.guardianIntro('boss'); music.duck(.45); break;
       case 'bossMechanism':
         if (event.action === 'broken') { audio.enemyBreak(false); renderer.burst(event.x, event.y, '#d8a268', 18, .7); }
@@ -619,12 +642,12 @@ function processEvents(now) {
         if (event.action === 'triggered') { audio.hatch(); audio.bossImpact(); music.duck(.75); if (!reducedMotion) renderer.shake(6); }
         else audio.lever(true);
         break;
-      case 'bossAttack': audio.bossWarning(); break;
+      case 'bossAttack': break; // motion/volley/impact events own the timed sound
       case 'bossImpact':
         audio.bossImpact(); music.duck(.26); renderer.burst(event.x, event.y, '#d3a474', 15, .85);
         if (!reducedMotion) renderer.shake(3.2);
         break;
-      case 'bossHit': audio.bossHit(); break;
+      case 'bossHit': audio.bossHit(event); break;
       case 'bossHatch': audio.hatch(); music.duck(.65); if (!reducedMotion) renderer.shake(5); break;
       case 'bossPhase': audio.gate(true); break;
       case 'bossStagger': audio.metalHit(); break;
@@ -635,9 +658,12 @@ function processEvents(now) {
         break;
       case 'bossDefeated': audio.win(true); music.restart('title'); syncMusic(); announce('초침의 통제가 끊어졌습니다. 출구가 열립니다.'); break;
       case 'death':
-        pendingRoom = null; audio.death(); clearInputs(); setMode('dying');
+        pendingRoom = null; audio.death(event); music.duck(.8); clearInputs(); setMode('dying');
         if (!reducedMotion) renderer.shake(4);
-        $('death-flash').classList.add('show'); respawnAt = now + 650; break;
+        renderer.burst(event.x, event.y, '#c9ac78', 14, .8);
+        $('death-flash').classList.add('show'); respawnAt = now + 1150;
+        announce(`${['pit', 'fall'].includes(event.source) ? '추락했습니다.' : '정비사가 쓰러졌습니다.'} ${state.checkpoint ? '마지막 랜턴' : '구역 입구'}에서 다시 시작합니다.`);
+        break;
       case 'win': if (!state.boss) audio.checkpoint(); finishChapter(); break;
     }
   }
@@ -713,11 +739,11 @@ addEventListener('keydown', event => {
   if (mode !== 'playing' || !gameKeys.has(event.code)) return;
   event.preventDefault();
   keys.add(event.code);
-  if (event.code === 'Space' && !event.repeat) jumpQueued = true;
+  if (event.code === 'Space' && !event.repeat) { jumpQueued = true; touchQueueOwners.delete('jump'); }
   if (event.code === 'KeyF' && !event.repeat) interactQueued = true;
   if (['KeyS', 'ArrowDown'].includes(event.code) && !event.repeat && !world?.rope) pipeQueued = true;
-  if (['KeyJ', 'KeyZ'].includes(event.code) && !event.repeat) { attackQueued = true; queuedAttackFacing = null; }
-  if (['ShiftLeft', 'ShiftRight', 'KeyK'].includes(event.code) && !event.repeat) dashQueued = true;
+  if (['KeyJ', 'KeyZ'].includes(event.code) && !event.repeat) { attackQueued = true; queuedAttackFacing = null; touchQueueOwners.delete('attack'); }
+  if (['ShiftLeft', 'ShiftRight', 'KeyK'].includes(event.code) && !event.repeat) { dashQueued = true; touchQueueOwners.delete('dash'); }
   if (event.code === 'KeyH' && !event.repeat) repairQueued = true;
   if (event.code === 'KeyR' && !event.repeat) checkpointReset();
   if (event.code === 'KeyE' && !event.repeat) tryAutoGrapple();
@@ -731,6 +757,7 @@ addEventListener('keyup', event => {
 
 function queuePointerAttack() {
   attackQueued = true;
+  touchQueueOwners.delete('attack');
   queuedAttackFacing = Math.sign(pointer.x - state.player.x) || state.player.facing;
 }
 canvas.addEventListener('pointermove', event => {
@@ -797,22 +824,38 @@ canvas.addEventListener('wheel', event => {
 
 document.querySelectorAll('[data-touch]').forEach(button => {
   button.addEventListener('pointerdown', event => {
-    if (mode !== 'playing') return;
+    if (mode !== 'playing' || state.inputLocked) return;
     event.preventDefault();
     button.setPointerCapture(event.pointerId);
     touchPointers.set(event.pointerId, button.dataset.touch);
     button.classList.add('held');
-    if (button.dataset.touch === 'jump') jumpQueued = true;
-    if (button.dataset.touch === 'attack') { attackQueued = true; queuedAttackFacing = null; }
-    if (button.dataset.touch === 'dash') dashQueued = true;
+    const action = button.dataset.touch;
+    if (['jump', 'attack', 'dash'].includes(action)) touchQueueOwners.set(action, event.pointerId);
+    if (action === 'jump') jumpQueued = true;
+    if (action === 'attack') { attackQueued = true; queuedAttackFacing = null; }
+    if (action === 'dash') dashQueued = true;
     if (button.dataset.touch === 'grapple') tryAutoGrapple();
   });
   const release = event => {
     const action = touchPointers.get(event.pointerId);
+    if (action !== button.dataset.touch) return;
     touchPointers.delete(event.pointerId);
-    if (!touchDown(button.dataset.touch)) button.classList.remove('held');
+    const remaining = [...touchPointers].find(([, held]) => held === action);
+    if (!remaining) button.classList.remove('held');
+    if (touchQueueOwners.get(action) === event.pointerId) {
+      if (remaining) touchQueueOwners.set(action, remaining[0]);
+      else if (event.type === 'pointercancel' || event.type === 'lostpointercapture') {
+        // Cancel only this touch's pending action. A later keyboard or mouse
+        // press owns its own queue and an already active move is left alone.
+        touchQueueOwners.delete(action);
+        if (action === 'jump') jumpQueued = false;
+        if (action === 'attack') { attackQueued = false; queuedAttackFacing = null; }
+        if (action === 'dash') dashQueued = false;
+        world?.cancelQueuedAction?.(action);
+      }
+    }
     if (button.hasPointerCapture(event.pointerId)) button.releasePointerCapture(event.pointerId);
-    if (mode === 'playing' && action === 'grapple' && !touchDown('grapple') && !keys.has('KeyE')) { world?.releaseGrapple(); grappleSource = null; }
+    if (mode === 'playing' && action === 'grapple' && !touchDown('grapple') && !keys.has('KeyE') && grappleSource === 'auto') { world?.releaseGrapple(); grappleSource = null; }
   };
   button.addEventListener('pointerup', release);
   button.addEventListener('pointercancel', release);
@@ -845,7 +888,14 @@ $('mute-button').addEventListener('click', toggleSound);
 $('music-toggle').addEventListener('click', toggleSound);
 addEventListener('blur', pause);
 document.addEventListener('visibilitychange', () => { if (document.hidden) pause(); syncMusic(); });
-addEventListener('resize', () => renderer?.resize());
+let touchLandscape = innerWidth > innerHeight;
+addEventListener('resize', () => {
+  const landscape = innerWidth > innerHeight;
+  if (landscape !== touchLandscape && (touchPointers.size || keys.size || primaryPointer !== null || attackPointer !== null)) pause();
+  touchLandscape = landscape;
+  renderer?.resize();
+});
+addEventListener('orientationchange', pause);
 addEventListener('pagehide', () => { clearInputs(); audio.setPaused(true); music.setPaused(true); });
 
 function refreshMusicMenu() {
@@ -929,9 +979,12 @@ async function loadAssets() {
     ['cover', './assets/cover.png'],
     ['pipe', './assets/service-pipe.png'],
     ['warden', './assets/warden-rig.png'],
+    ['groundDefenders', './assets/ground-defenders.png'],
+    ['airDefenders', './assets/air-defenders.png'],
+    ['repairerRig', './assets/repairer-rig.png'],
   ];
   let loaded = 0;
-  const metadata = [['repairerMeta', './assets/repairer-atlas.json'], ['objectsMeta', './assets/objects-atlas.json'], ['mechanismsMeta', './assets/mechanisms-atlas.json'], ['bossMeta', './assets/boss-atlas.json'], ['heartMeta', './assets/heart-atlas.json'], ['enemiesMeta', './assets/enemies-atlas.json'], ['pipeMeta', './assets/service-pipe.json'], ['wardenMeta', './assets/warden-rig.json'], ['bossBeatMap', './music/boss-beats.json']];
+  const metadata = [['repairerMeta', './assets/repairer-atlas.json'], ['objectsMeta', './assets/objects-atlas.json'], ['mechanismsMeta', './assets/mechanisms-atlas.json'], ['bossMeta', './assets/boss-atlas.json'], ['heartMeta', './assets/heart-atlas.json'], ['enemiesMeta', './assets/enemies-atlas.json'], ['pipeMeta', './assets/service-pipe.json'], ['wardenMeta', './assets/warden-rig.json'], ['groundDefendersMeta', './assets/ground-defenders.json'], ['airDefendersMeta', './assets/air-defenders.json'], ['repairerRigMeta', './assets/repairer-rig.json'], ['bossBeatMap', './music/boss-beats.json']];
   const progress = () => { $('loading-detail').textContent = `${++loaded} / ${items.length + metadata.length}`; };
   await Promise.all([
     ...items.map(async ([key, path]) => {

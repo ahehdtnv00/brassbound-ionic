@@ -12,8 +12,25 @@ export const FOLEY_SAMPLES = Object.freeze({
   glass: ['glass-ping'], bell: ['bell'],
 });
 
+// These are pre-rendered original mechanical layers plus attributed CC0
+// recordings. The same loading path decodes them into real AudioBuffers.
+export const COMBAT_SAMPLES = Object.freeze({
+  swingLight: ['combat-wrench-light'], swingBackhand: ['combat-wrench-backhand'],
+  attackReady: ['combat-ready'], kickSwish: ['combat-kick-swish'], kickImpact: ['combat-kick-impact'],
+  armorRicochet: ['combat-armor-ricochet'], warningWalker: ['combat-walker-ratchet'],
+  warningDrone: ['combat-drone-rotor'], warningTurret: ['combat-turret-charge'],
+  warningWarden: ['combat-warden-hydraulic'], wingMotion: ['combat-observer-wing'],
+  enemyBolt: ['combat-enemy-bolt'], enemyCog: ['combat-enemy-cog'],
+  mechanismRush: ['combat-mechanism-rush'], mechanismTurn: ['combat-mechanism-turn'],
+  heavyLanding: ['combat-heavy-land'], coreFracture: ['combat-core-fracture'],
+  overloadCharge: ['combat-overload-charge'], overloadDischarge: ['combat-overload-discharge'],
+  metalCollapse: ['combat-metal-collapse'], debrisWarning: ['combat-debris-warning'],
+  debrisImpact: ['combat-debris-impact'], fallWind: ['combat-fall-wind'], playerDeath: ['combat-player-death'],
+});
+export const SFX_SAMPLES = Object.freeze({ ...FOLEY_SAMPLES, ...COMBAT_SAMPLES });
+
 export class GameAudio {
-  constructor({ muted = false, volume = .36, samples = FOLEY_SAMPLES } = {}) {
+  constructor({ muted = false, volume = .36, samples = SFX_SAMPLES } = {}) {
     this.muted = muted;
     this.volume = clamp(volume);
     this.context = null;
@@ -59,8 +76,19 @@ export class GameAudio {
           this.limiter = this.context.createDynamicsCompressor();
           this.limiter.threshold.value = -13; this.limiter.knee.value = 12;
           this.limiter.ratio.value = 4; this.limiter.attack.value = .003; this.limiter.release.value = .18;
-          this.master.connect(this.limiter); this.limiter.connect(this.context.destination);
-        } else this.master.connect(this.context.destination);
+          this.master.connect(this.limiter);
+        }
+        const output = this.limiter || this.master;
+        if (this.context.createWaveShaper) {
+          this.safety = this.context.createWaveShaper();
+          const curve = new Float32Array(2048);
+          for (let i = 0; i < curve.length; i++) {
+            const x = i / (curve.length - 1) * 2 - 1, a = Math.abs(x);
+            curve[i] = Math.sign(x) * (a <= .66 ? a : .66 + .28 * (1 - Math.exp(-(a - .66) / .28)));
+          }
+          this.safety.curve = curve; this.safety.oversample = '2x';
+          output.connect(this.safety); this.safety.connect(this.context.destination);
+        } else output.connect(this.context.destination);
         this.noise = this.makeNoise();
         for (const [key, hz, q, type] of [['wind', 155, .7, 'lowpass'], ['rope', 410, 1.3, 'bandpass'], ['lift', 195, 2.2, 'bandpass'], ['belt', 280, 1.5, 'bandpass'], ['steam', 1350, .7, 'highpass'], ['scrape', 740, 1.1, 'bandpass']]) this.loops.set(key, this.loopNoise(hz, q, type));
         this.wind = this.loops.get('wind'); this.motor = this.loops.get('rope');
@@ -244,9 +272,9 @@ export class GameAudio {
     source.start(start, .04); source.stop(start + duration + .025);
   }
 
-  sample(kind, { gain = .22, rate = 1, delay = 0, lowpass = 0 } = {}) {
+  sample(kind, { gain = .22, rate = 1, delay = 0, lowpass = 0, pan = 0 } = {}) {
     const ctx = this.context, list = this.sampleManifest?.[kind];
-    if (!ctx || !list?.length || this.sources.size >= 24 || this.muted || this.paused || this.destroyed) return false;
+    if (!ctx || !list?.length || !this.unlocked || ctx.state !== 'running' || globalThis.document?.hidden || this.sources.size >= 24 || this.muted || this.paused || this.destroyed) return false;
     const index = this.sampleCursor.get(kind) || 0, buffer = this.sampleBuffers.get(list[index % list.length]);
     this.sampleCursor.set(kind, index + 1);
     if (!buffer) return false;
@@ -261,7 +289,7 @@ export class GameAudio {
       filter.type = 'lowpass'; filter.frequency.value = Math.max(40, lowpass); filter.Q.value = .6;
       source.connect(filter); filter.connect(envelope); nodes.push(filter);
     } else source.connect(envelope);
-    if (panner) { panner.pan.value = space.pan; envelope.connect(panner); panner.connect(this.master); nodes.push(panner); }
+    if (panner) { panner.pan.value = clamp(space.pan + pan, -1, 1); envelope.connect(panner); panner.connect(this.master); nodes.push(panner); }
     else envelope.connect(this.master);
     this.track(source, nodes); source.start(ctx.currentTime + Math.max(0, delay));
     return true;
@@ -277,7 +305,10 @@ export class GameAudio {
     if (!this.canPlay('landing', .11)) return;
     const raw = typeof strength === 'object' ? strength.strength ?? strength.speed ?? 1 : strength;
     const force = clamp(raw > 2 ? raw / 12 : raw, .15, 1.6);
-    this.sample(/wood/.test(this.groundKind) ? 'timber' : 'heavy', { gain: .16 + force * .15, rate: .88 + force * .08 });
+    if (typeof strength === 'object' && Number.isFinite(strength.x)) this.setEmitter(strength);
+    const wood = /wood/.test(this.groundKind);
+    const recorded = force > .75 && !wood && this.sample('heavyLanding', { gain: .19 + force * .13, rate: .94 });
+    if (!recorded) this.sample(wood ? 'timber' : 'heavy', { gain: .16 + force * .15, rate: .88 + force * .08 });
     this.impact({ frequency: 190 + force * 75, duration: .065 + force * .035, gain: .065 + force * .06, q: .85, type: 'lowpass' });
     this.tone({ hz: 75 + force * 13, end: 42, duration: .095, gain: .035 * force, type: 'sine' });
   }
@@ -312,11 +343,19 @@ export class GameAudio {
     this.tone({ hz: 440, end: 440, duration: .34, gain: .05, type: 'sine', delay: .095 });
   }
 
-  death() {
+  death(event = {}) {
     if (!this.canPlay('death', .35)) return;
     this.motor?.gain.gain.setTargetAtTime(0, this.context.currentTime, .02);
-    this.impact({ frequency: 550, duration: .23, gain: .11, q: .7, type: 'lowpass' });
-    this.tone({ hz: 138, end: 44, duration: .33, gain: .09 });
+    const previous = this.emitter;
+    this.emitter = null;
+    try {
+      const fall = /pit|fall|void/.test(String(event?.source || event?.reason || ''));
+      if (fall) this.sample('fallWind', { gain: .27, rate: 1.04 });
+      if (!this.sample('playerDeath', { gain: .32, delay: fall ? .18 : 0, rate: fall ? .92 : 1.04 })) {
+        this.impact({ frequency: 550, duration: .23, gain: .11, q: .7, type: 'lowpass' });
+        this.tone({ hz: 138, end: 44, duration: .33, gain: .09 });
+      }
+    } finally { this.emitter = previous; }
   }
 
   gate(open = true) {
@@ -361,14 +400,22 @@ export class GameAudio {
     this.impact({ frequency: 1250, duration: .62, gain: .065, q: .42 });
   }
 
-  attack({ combo = 1, power = 1 } = {}) {
-    if (!this.canPlay('attack', .15)) return;
-    const heavy = combo === 3, backhand = combo === 2;
+  attackReady(event = {}) {
+    if (!this.canPlay('attack-ready', .12)) return;
+    if (Number.isFinite(event.x)) this.setEmitter(event);
+    if (!this.sample('attackReady', { gain: event.style === 'kick' ? .10 : .13, rate: event.combo === 3 ? .88 : 1.03 }))
+      this.impact({ frequency: 740, duration: .055, gain: .025, q: .6 });
+  }
+
+  attack(event = {}) {
+    if (!this.canPlay('attack', .12)) return;
+    if (Number.isFinite(event.x)) this.setEmitter(event);
+    const { combo = 1, power = 1, style = '' } = event;
+    const kick = style === 'kick', heavy = combo === 3 || style === 'overhead', backhand = combo === 2 || style === 'backhand';
     const force = clamp(power, 1, 1.4);
-    this.impact({ frequency: heavy ? 1250 : backhand ? 2400 : 1900, duration: heavy ? .16 : .105, gain: .047 * force, q: .45 });
-    this.tone({ hz: heavy ? 228 : backhand ? 410 : 325, end: heavy ? 64 : backhand ? 138 : 110, duration: heavy ? .18 : .115, gain: .029 * force, type: 'triangle' });
-    this.impact({ frequency: heavy ? 470 : 820, duration: heavy ? .065 : .035, gain: .045 * force, q: 2.3, delay: heavy ? .075 : .04 });
-    if (heavy) this.sample('metalStep', { gain: .065, rate: .82, delay: .045 });
+    const kind = kick ? 'kickSwish' : backhand ? 'swingBackhand' : 'swingLight';
+    if (!this.sample(kind, { gain: (kick ? .25 : heavy ? .28 : .22) * force, rate: heavy && !kick ? .82 : 1 }))
+      this.impact({ frequency: kick ? 760 : heavy ? 1250 : 2100, duration: heavy ? .17 : .12, gain: .055 * force, q: .45 });
   }
 
   dash() {
@@ -380,16 +427,25 @@ export class GameAudio {
 
   parry() {
     if (!this.canPlay('parry', .075)) return;
-    this.sample('plate', { gain: .28, rate: 1.16 });
-    this.impact({ frequency: 1850, duration: .075, gain: .105, q: 2.8 });
-    this.tone({ hz: 1260, end: 1218, duration: .26, gain: .055, type: 'sine' });
-    this.tone({ hz: 1890, end: 1810, duration: .15, gain: .025, type: 'sine', delay: .012 });
-    this.impact({ frequency: 300, duration: .065, gain: .075, type: 'lowpass' });
+    if (!this.sample('armorRicochet', { gain: .43, rate: 1.08 })) {
+      this.sample('plate', { gain: .28, rate: 1.16 });
+      this.impact({ frequency: 1850, duration: .075, gain: .105, q: 2.8 });
+    }
+    this.sample('metalStep', { gain: .11, rate: 1.3, delay: .018 });
   }
 
-  metalHit({ combo = 1, strength = 1, hitKind = 'melee' } = {}) {
+  armorHit(event = {}) {
+    if (!this.canPlay('armor-hit', .085)) return;
+    if (Number.isFinite(event.x)) this.setEmitter(event);
+    if (!this.sample('armorRicochet', { gain: .29, rate: event.style === 'kick' ? .79 : .96 }))
+      this.impact({ frequency: 1700, duration: .12, gain: .08, q: 2.4 });
+    this.sample('latch', { gain: .09, rate: .82, delay: .035 });
+  }
+
+  metalHit({ combo = 1, strength = 1, hitKind = 'melee', style = '' } = {}) {
     if (!this.canPlay('metal-hit', .065)) return;
     const force = clamp(strength, .45, 1.6), heavy = combo === 3 || hitKind === 'cargo';
+    if ((style === 'kick' || hitKind === 'kick') && this.sample('kickImpact', { gain: .28 + force * .08, rate: .95 })) return;
     this.sample(heavy ? 'heavy' : 'metal', { gain: .23 + force * .06, rate: heavy ? .77 : .92 + (this.stepCount % 3) * .045 });
     this.impact({ frequency: heavy ? 560 : 890, duration: heavy ? .15 : .10, gain: .075 + force * .02, q: 2.5 });
     this.tone({ hz: 438, end: 413, duration: .16, gain: .039, type: 'sine' });
@@ -418,21 +474,40 @@ export class GameAudio {
     this.tone({ hz: 174, end: 246, duration: .105, gain: .024, delay: .035 });
   }
 
-  enemyWarning() {
-    if (!this.canPlay('enemy-warning', .20)) return;
-    this.impact({ frequency: 920, duration: .12, gain: .038, q: 3 });
-    this.tone({ hz: 182, end: 248, duration: .14, gain: .026, type: 'sawtooth' });
+  _enemyKind(event = {}) {
+    const known = ['walker', 'drone', 'turret', 'warden', 'observer'];
+    const tag = String(event.enemyKind || event.enemyType || event.type || event.kind || '').toLowerCase();
+    return known.find(kind => tag === kind) || known.find(kind => String(event.id || '').includes(kind)) || (event.kind === 'dive' ? 'drone' : event.kind === 'charge' ? 'walker' : 'turret');
   }
 
-  shot() {
-    if (!this.canPlay('shot', .07)) return;
-    this.sample('latch', { gain: .16, rate: 1.15 });
-    this.impact({ frequency: 1100, duration: .065, gain: .07, q: 1.7 });
-    this.tone({ hz: 138, end: 55, duration: .07, gain: .04 });
+  enemyWarning(event = {}) {
+    if (typeof event === 'string') event = { kind: event };
+    const kind = this._enemyKind(event);
+    if (!this.canPlay('enemy-warning-' + kind + '-' + (event.id || ''), .22)) return;
+    if (Number.isFinite(event.x)) this.setEmitter(event);
+    const sample = ({ walker: 'warningWalker', drone: 'warningDrone', turret: 'warningTurret', warden: 'warningWarden', observer: 'wingMotion' })[kind];
+    if (!this.sample(sample, { gain: kind === 'warden' || kind === 'observer' ? .27 : .21, rate: event.kind === 'dive' ? 1.08 : 1 }))
+      this.impact({ frequency: kind === 'drone' ? 1500 : kind === 'warden' ? 340 : 920, duration: .22, gain: .045, q: 1.5 });
   }
 
-  enemyBreak(miniboss = false) {
+  enemyAttack(event = {}) {
+    if (typeof event === 'string') event = { kind: event };
+    const kind = this._enemyKind(event), action = event.action || event.attackKind || event.kind || 'shot';
+    if (!this.canPlay('enemy-attack-' + (event.id || kind), .075)) return;
+    if (Number.isFinite(event.x)) this.setEmitter(event);
+    const shot = action === 'shot' || action === 'fire' || !['charge', 'dive', 'rush'].includes(action);
+    const sample = shot ? kind === 'warden' || kind === 'observer' ? 'enemyCog' : 'enemyBolt' : kind === 'observer' ? 'wingMotion' : kind === 'drone' ? 'warningDrone' : 'mechanismRush';
+    if (!this.sample(sample, { gain: shot ? .28 : .24, rate: kind === 'warden' ? .84 : kind === 'drone' ? 1.14 : 1 }))
+      this.impact({ frequency: shot ? 1100 : 700, duration: shot ? .085 : .2, gain: .075, q: 1.2 });
+  }
+
+  shot(event = {}) { this.enemyAttack({ ...event, kind: 'shot' }); }
+
+  enemyBreak(value = false) {
     if (!this.canPlay('enemy-break', .14)) return;
+    const event = typeof value === 'object' ? value : {}, miniboss = typeof value === 'boolean' ? value : !!value.miniboss;
+    if (Number.isFinite(event.x)) this.setEmitter(event);
+    if (this.sample('metalCollapse', { gain: miniboss ? .42 : .25, rate: miniboss ? .82 : 1.25 })) return;
     this.sample(miniboss ? 'plateHeavy' : 'heavy', { gain: miniboss ? .36 : .25, rate: miniboss ? .7 : .92 });
     this.impact({ frequency: 240, duration: miniboss ? .38 : .20, gain: miniboss ? .14 : .08, type: 'lowpass' });
     this.tone({ hz: miniboss ? 98 : 144, end: 37, duration: .27, gain: .045 });
@@ -443,42 +518,79 @@ export class GameAudio {
 
   hatch() {
     if (!this.canPlay('hatch', 2)) return;
-    this.sample('plateHeavy', { gain: .33, rate: .66, delay: .16 });
-    this.sample('heavy', { gain: .25, rate: .76, delay: .82 });
-    this.impact({ frequency: 260, duration: 1.9, gain: .075, q: 1.4 });
-    this.tone({ hz: 68, end: 138, duration: 1.8, gain: .045, type: 'sawtooth' });
-    for (let i = 0; i < 3; i++) {
-      this.impact({ frequency: 430 + i * 230, duration: .20, gain: .095, q: 2, delay: .16 + i * .56 });
-      this.tone({ hz: 145 + i * 58, end: 58, duration: .24, gain: .04, delay: .17 + i * .56 });
+    if (!this.sample('overloadCharge', { gain: .35, rate: .74 })) this.sample('plateHeavy', { gain: .28, rate: .7 });
+    this.sample('metalCollapse', { gain: .32, rate: .85, delay: .64 });
+    this.impact({ frequency: 260, duration: 1.45, gain: .055, q: 1.1 });
+  }
+
+  bossImpact(event = {}) {
+    if (!this.canPlay('boss-impact', .12)) return;
+    if (Number.isFinite(event.x)) this.setEmitter(event);
+    if (!this.sample('heavyLanding', { gain: .46, rate: .82 })) {
+      this.sample('plateHeavy', { gain: .38, rate: .72 });
+      this.impact({ frequency: 160, duration: .29, gain: .16, q: .8, type: 'lowpass' });
+    }
+    this.sample('debrisImpact', { gain: .16, rate: 1.1, delay: .025 });
+  }
+
+  bossWarning(event = {}) {
+    if (!this.canPlay('boss-warning', .4)) return;
+    if (Number.isFinite(event.x)) this.setEmitter(event);
+    if (!this.sample('warningWarden', { gain: .28, rate: .86 }))
+      this.impact({ frequency: 710, duration: .48, gain: .055, q: 1.1 });
+  }
+
+  bossHit(event = {}) {
+    if (!this.canPlay('boss-hit', .25)) return;
+    if (Number.isFinite(event.x)) this.setEmitter(event);
+    if (!this.sample('coreFracture', { gain: .43, rate: .88 + clamp(event.phase || 1, 1, 3) * .04 })) {
+      this.sample('metal', { gain: .32, rate: .85 });
+      this.impact({ frequency: 620, duration: .25, gain: .12, q: 1.5 });
     }
   }
 
-  bossImpact() {
-    if (!this.canPlay('boss-impact', .12)) return;
-    this.sample('plateHeavy', { gain: .38, rate: .72 });
-    this.impact({ frequency: 160, duration: .29, gain: .18, q: .8, type: 'lowpass' });
-    this.tone({ hz: 74, end: 37, duration: .24, gain: .12, type: 'sine' });
-    this.impact({ frequency: 1400, duration: .09, gain: .055, q: 1.6, delay: .025 });
+  bossMotion(event = {}) {
+    const action = event.action || event.kind || 'rush';
+    if (!this.canPlay('boss-motion-' + action, action === 'land' ? .14 : .24)) return;
+    if (Number.isFinite(event.x)) this.setEmitter(event);
+    const sample = action === 'land' ? 'heavyLanding' : action === 'turn' ? 'mechanismTurn' : action === 'return' ? 'wingMotion' : 'mechanismRush';
+    if (!this.sample(sample, { gain: action === 'land' ? .40 : .29, rate: action === 'return' ? .88 : action === 'rush' ? 1.02 : .91 }))
+      this.impact({ frequency: action === 'land' ? 210 : 760, duration: .25, gain: .07, q: .8 });
   }
 
-  bossWarning() {
-    if (!this.canPlay('boss-warning', .4)) return;
-    this.impact({ frequency: 710, duration: .48, gain: .045, q: 1.1 });
-    this.tone({ hz: 82, end: 145, duration: .42, gain: .035, type: 'sawtooth' });
-    this.impact({ frequency: 1550, duration: .045, gain: .035, delay: .12, q: 2 });
+  bossDebris(event = {}) {
+    const action = event.action || event.kind || 'warning';
+    if (!this.canPlay('boss-debris-' + action, action === 'impact' ? .08 : .22)) return;
+    if (Number.isFinite(event.x)) this.setEmitter(event);
+    const sample = action === 'impact' ? 'debrisImpact' : action === 'drop' ? 'fallWind' : 'debrisWarning';
+    if (!this.sample(sample, { gain: action === 'impact' ? .29 : action === 'drop' ? .12 : .24, rate: action === 'drop' ? 1.35 : 1 }))
+      this.impact({ frequency: action === 'impact' ? 480 : 1250, duration: .19, gain: .05, q: 1.6 });
   }
 
-  bossHit() {
-    if (!this.canPlay('boss-hit', .25)) return;
-    this.sample('metal', { gain: .32, rate: .85 });
-    this.impact({ frequency: 620, duration: .25, gain: .12, q: 1.5 });
-    [196, 294, 392].forEach((hz, i) => this.tone({ hz, end: hz * .96, duration: .43, gain: .045, delay: i * .035 }));
+  bossOverload(event = {}) {
+    const action = event.action || event.kind || 'charged';
+    if (!this.canPlay('boss-overload-' + action, action === 'pulse' ? .14 : .3)) return;
+    if (Number.isFinite(event.x)) this.setEmitter(event);
+    const sample = action === 'collapse' ? 'metalCollapse' : action === 'discharge' ? 'overloadDischarge' : action === 'ready' ? 'mechanismTurn' : 'overloadCharge';
+    const gain = action === 'pulse' ? .13 : action === 'ready' ? .21 : action === 'collapse' ? .43 : .34;
+    if (!this.sample(sample, { gain, rate: action === 'pulse' ? 1.45 : action === 'collapse' ? .78 : 1 }))
+      this.impact({ frequency: action === 'discharge' ? 750 : 380, duration: action === 'collapse' ? .5 : .3, gain: .08, q: .8 });
+  }
+
+  bossVolley(event = {}) {
+    if (!this.canPlay('boss-volley', .13)) return;
+    if (Number.isFinite(event.x)) this.setEmitter(event);
+    const count = clamp(event.count || 1, 1, 12);
+    if (!this.sample('enemyCog', { gain: .28, rate: .87 + clamp(event.phase || 1, 1, 3) * .035 }))
+      this.impact({ frequency: 1050, duration: .12, gain: .08, q: 1.4 });
+    // One extra breech gives a volley breadth without one voice per projectile.
+    if (count > 1) this.sample('enemyBolt', { gain: .12 + Math.min(5, count) * .008, rate: 1.12, delay: .035, pan: .08 });
   }
 
   playerHit() {
     if (!this.canPlay('player-hit', .3)) return;
-    this.impact({ frequency: 440, duration: .14, gain: .12, q: .8 });
-    this.tone({ hz: 146, end: 62, duration: .18, gain: .06, type: 'sawtooth' });
+    if (!this.sample('kickImpact', { gain: .29, rate: .85 }))
+      this.impact({ frequency: 440, duration: .18, gain: .12, q: .8 });
   }
 
   win(final = false) {
@@ -492,10 +604,12 @@ export class GameAudio {
 
   guardianIntro(kind = 'warden') {
     if (!this.canPlay('guardian-intro', 1.8)) return;
-    const flying = /observer|observatory/.test(String(kind));
-    this.sample(flying ? 'bell' : 'plateHeavy', { gain: .25, rate: flying ? .87 : .69 });
-    this.tone({ hz: flying ? 246 : 65, end: flying ? 196 : 98, duration: 1.1, gain: .045, type: flying ? 'sine' : 'triangle' });
-    this.impact({ frequency: flying ? 1450 : 250, duration: .65, gain: .045, q: 2 });
+    const event = typeof kind === 'object' ? kind : {}, name = typeof kind === 'object' ? kind.enemyKind || kind.kind || kind.id || '' : kind;
+    if (Number.isFinite(event.x)) this.setEmitter(event);
+    const flying = /observer|observatory/.test(String(name)), boss = /boss|engine|heart|crown/.test(String(name));
+    if (!this.sample(boss ? 'overloadCharge' : flying ? 'wingMotion' : 'warningWarden', { gain: boss ? .34 : .29, rate: .82 }))
+      this.impact({ frequency: flying ? 1450 : 250, duration: .65, gain: .065, q: 1.4 });
+    this.sample('plateHeavy', { gain: boss ? .21 : .12, rate: .82, delay: .33 });
   }
 
   pipeTravel(entering = true) {
@@ -555,9 +669,8 @@ export class GameAudio {
 
   shieldBreak() {
     if (!this.canPlay('shield-break', .25)) return;
-    this.sample('glass', { gain: .29, rate: .78 });
-    this.sample('plate', { gain: .18, rate: 1.3 });
-    this.tone({ hz: 660, end: 98, duration: .3, gain: .055 });
+    if (!this.sample('coreFracture', { gain: .30, rate: 1.23 })) this.sample('glass', { gain: .29, rate: .78 });
+    this.sample('armorRicochet', { gain: .16, rate: 1.15, delay: .025 });
   }
 
   footstep(kind = this.groundKind, speed = 160) {
@@ -637,9 +750,10 @@ export class GameAudio {
     if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', this._visibility);
     try { this.master?.disconnect(); } catch {}
     try { this.limiter?.disconnect(); } catch {}
+    try { this.safety?.disconnect(); } catch {}
     this.context?.close().catch(() => {});
     this.context = null;
-    this.master = null; this.limiter = null; this.wind = null; this.motor = null;
+    this.master = null; this.limiter = null; this.safety = null; this.wind = null; this.motor = null;
   }
 }
 

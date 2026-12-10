@@ -17,7 +17,7 @@ const DEFAULTS = {
   drone: { w: 58, h: 38, hp: 2, mass: 1.8, range: 360, windup: .75, speed: 310, recovery: 1.05, label: '경비드론', topArmor: 'blade', stompBehavior: 'armored' },
   turret: { w: 52, h: 58, hp: 2, mass: 7, range: 560, windup: .9, speed: 255, recovery: 1.15, label: '통제 포탑', topArmor: 'spikes', stompBehavior: 'armored' },
   warden: { w: 104, h: 84, hp: 6, mass: 9, range: 390, windup: .95, speed: 335, recovery: 1.55, label: '운송감독관', topArmor: 'shell', stompBehavior: 'stun' },
-  observer: { w: 124, h: 76, hp: 6, mass: 4, range: 480, windup: .95, speed: 345, recovery: 1.65, label: '관측관', topArmor: 'blade', stompBehavior: 'armored' },
+  observer: { w: 124, h: 76, stompWidth: 68, hp: 6, mass: 4, range: 480, windup: .95, speed: 345, recovery: 1.65, label: '관측관', topArmor: 'blade', stompBehavior: 'armored' },
 };
 
 export class EnemyDirector {
@@ -66,7 +66,7 @@ export class EnemyDirector {
 
   _beginIntro(unit) {
     unit.introduced = true;
-    unit.mechanic = unit.kind === 'warden' ? '화물로 돌진을 막으면 장갑이 열립니다.' : '빛의 고리는 탄을 되돌려 깨뜨릴 수 있습니다.';
+    unit.mechanic = unit.kind === 'warden' ? '화물로 돌진을 막으면 장갑이 열립니다.' : '두 충전기를 반사탄으로 끄세요.';
     unit.emblem = unit.kind === 'warden' ? 'freight' : 'observatory';
     this._transition(unit, 'intro', unit.introDuration);
     for (const other of this.units) if (other !== unit && !other.defeated && other.active) this._transition(other, 'idle', .75);
@@ -92,7 +92,10 @@ export class EnemyDirector {
     const previous = this.playerBefore, before = unit.beforeBounds;
     if (!previous || !before || previous.vy < 55 || previous.vy - unit.beforeVelocity.y < 60 || this.world.time - this.lastAirborneFall > .08) return false;
     const player = materialBounds(playerShape), enemy = materialBounds(unit.body);
-    const overlap = Math.min(player.max.x, enemy.max.x) - Math.max(player.min.x, enemy.min.x);
+    const halfCap = Math.min(unit.w, unit.stompWidth || unit.w) / 2;
+    const capLeft = Math.max(enemy.min.x, unit.body.position.x - halfCap);
+    const capRight = Math.min(enemy.max.x, unit.body.position.x + halfCap);
+    const overlap = Math.min(player.max.x, capRight) - Math.max(player.min.x, capLeft);
     // A side collision can also leave a positive AABB overlap after Matter
     // resolves it. Require a genuine approach from above and a substantial sole
     // contact, using material vertices rather than velocity-expanded bounds.
@@ -151,7 +154,7 @@ export class EnemyDirector {
     unit.action++;
     this._transition(unit, 'windup', unit.windup);
     unit.warning = { kind: unit.attackKind, x: unit.body.position.x, y: unit.body.position.y, toX: player.x, toY: player.y, progress: 0 };
-    this.world._emit('enemyWarning', { id: unit.id, kind: unit.attackKind, x: unit.body.position.x, y: unit.body.position.y });
+    this.world._emit('enemyWarning', { id: unit.id, kind: unit.attackKind, enemyKind: unit.kind, x: unit.body.position.x, y: unit.body.position.y });
   }
 
   _shoot(unit, spread = 0) {
@@ -160,7 +163,7 @@ export class EnemyDirector {
     const angle = Math.atan2(unit.target.y - origin.y, unit.target.x - origin.x) + spread;
     const speed = unit.projectileSpeed || (unit.kind === 'observer' ? 285 : unit.kind === 'warden' ? 270 : 250);
     this.world.combat.spawnProjectile({ ownerId: unit.id, x: origin.x, y: origin.y, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed, r: unit.miniboss ? 10 : 8, kind: unit.miniboss ? 'cog' : 'bolt', damage: 1, reflectable: true, ttl: 5 });
-    this.world._emit('enemyAttack', { id: unit.id, kind: 'shot', x: origin.x, y: origin.y });
+    this.world._emit('enemyAttack', { id: unit.id, kind: 'shot', enemyKind: unit.kind, x: origin.x, y: origin.y });
   }
 
   _advance(unit, dt) {
@@ -193,7 +196,7 @@ export class EnemyDirector {
         const dx = aim.x - p.x, dy = aim.y - p.y, length = Math.max(1, Math.hypot(dx, dy));
         unit.attackVelocity = unit.attackKind === 'dive' ? { x: dx / length * unit.speed, y: dy / length * unit.speed } : { x: unit.facing * unit.speed, y: 0 };
         this._transition(unit, unit.attackKind === 'dive' ? 'dive' : 'charge', unit.attackKind === 'dive' ? .62 : .6);
-        this.world._emit('enemyAttack', { id: unit.id, kind: unit.state, x: p.x, y: p.y });
+        this.world._emit('enemyAttack', { id: unit.id, kind: unit.state, enemyKind: unit.kind, x: p.x, y: p.y });
       }
       return;
     }
@@ -337,7 +340,7 @@ export class EnemyDirector {
       unit.impulseUntil = this.world.time + (unit.miniboss ? .075 : .105);
     }
     unit.hitStunUntil = this.world.time + (unit.miniboss ? .07 : .11);
-    this.world._emit('enemyHit', { id: unit.id, damage: dealt, kind: hit.kind, hitKind: hit.kind, hp: unit.hp, maxHp: unit.maxHp, defeated: unit.hp === 0, x: unit.body.position.x, y: unit.body.position.y, direction, strength, combo: hit.combo || 0, knockback: { x: knockback.x * 60, y: knockback.y * 60 } });
+    this.world._emit('enemyHit', { id: unit.id, damage: dealt, kind: hit.kind, hitKind: hit.kind, style: hit.style, enemyKind: unit.kind, hp: unit.hp, maxHp: unit.maxHp, defeated: unit.hp === 0, x: unit.body.position.x, y: unit.body.position.y, direction, strength, combo: hit.combo || 0, knockback: { x: knockback.x * 60, y: knockback.y * 60 } });
     if (!unit.hp) { this._defeat(unit, hit.kind || 'melee'); return true; }
     if (hit.kind === 'stomp') {
       const duration = unit.kind === 'warden' ? 1.1 : .65;
@@ -400,8 +403,8 @@ export class EnemyDirector {
       state: unit.state, attackKind: unit.attackKind || null, stateProgress: clamp(unit.stateTime / unit.stateDuration, 0, 1), offlineTime: unit.defeated ? unit.stateTime : 0,
       vulnerable: this._exposed(unit), shielded: unit.miniboss && !this._exposed(unit), shieldCharges: unit.kind === 'observer' ? unit.shieldCharges : unit.miniboss && !this._exposed(unit) ? 1 : 0,
       contactDanger: !unit.defeated && !['stunned', 'intro'].includes(unit.state) && !this.inputLocked,
-      topArmor: unit.topArmor, stompable: !unit.defeated && this._canStomp(unit), topDanger: !unit.defeated && !this._canStomp(unit), stompBehavior: unit.stompBehavior,
-      stompHint: unit.kind === 'warden' ? '윗판을 밟으면 잠시 장갑이 열립니다' : unit.kind === 'observer' ? this._canStomp(unit) ? '날개가 접힌 동안 밟기 가능' : '회전날 위험 · 반사 또는 급강하 뒤 반격' : this._canStomp(unit) ? '위에서 밟으면 파괴' : unit.topArmor === 'spikes' ? '가시 위에 닿으면 피해' : '회전날 위에 닿으면 피해',
+      topArmor: unit.topArmor, stompable: !unit.defeated && this._canStomp(unit), topDanger: !unit.defeated && !this._canStomp(unit), stompWidth: unit.stompWidth || unit.w, stompBehavior: unit.stompBehavior,
+      stompHint: unit.kind === 'warden' ? '윗판을 밟으면 잠시 장갑이 열립니다' : unit.kind === 'observer' ? this._canStomp(unit) ? '날개가 접힌 동안 밟기 가능' : '날개 칼날 위험 · 반사 또는 급강하 뒤 반격' : this._canStomp(unit) ? '위에서 밟으면 파괴' : unit.topArmor === 'spikes' ? '가시 위에 닿으면 피해' : '회전날 위에 닿으면 피해',
       visualScale: unit.visualScale || 1, hitFlash: this.world.time < unit.hitUntil, impactKind: unit.impactKind, impactFacing: unit.impactFacing,
       intro: unit.miniboss ? { active: unit.state === 'intro', progress: unit.state === 'intro' ? clamp(unit.stateTime / unit.stateDuration, 0, 1) : 1, duration: unit.introDuration, headline: unit.label, mechanic: unit.mechanic || '', emblem: unit.emblem || (unit.kind === 'warden' ? 'freight' : 'observatory') } : null,
       target: { ...unit.target }, warning: unit.warning ? { ...unit.warning } : null,
