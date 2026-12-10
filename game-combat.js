@@ -1,6 +1,6 @@
 // Shared combat: real Matter bodies, one health/invulnerability clock, and
 // identical wrench/parry rules for ordinary machines and the final encounter.
-import { getPlayerStrike } from './game-player-motion.js?v=4.4.0';
+import { getPlayerStrike } from './game-player-motion.js?v=5.0.0';
 const clamp = (v, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, Number.isFinite(v) ? v : lo));
 const finite = (v, fallback = 0) => Number.isFinite(v) ? v : fallback;
 
@@ -9,7 +9,7 @@ export class CombatSystem {
     this.world = world; this.M = world.M;
     this.maxHp = clamp(Math.round(finite(world.level.playerMaxHp, 5)), 1, 12);
     this.hp = this.maxHp; this.invulnerableUntil = 0;
-    this.inventory = { repairKits: 0, capacitors: 0 };
+    this.inventory = { repairKits: 0, capacitors: 0, parts: 0 };
     this.restoreResources(world.entryRunState);
     this.targets = new Map(); this.projectiles = [];
     this.attack = null; this.attackSerial = 0; this.projectileSerial = 0;
@@ -60,7 +60,7 @@ export class CombatSystem {
       this.dashQueued = false;
       if (this.dashCooldown <= 0 && (this.world.grounded || !this.airDashUsed)) {
         this.dashDirection = Math.sign(move) || this.world.facing;
-        this.dashRemaining = .18; this.dashCooldown = .72;
+        this.dashRemaining = .18; this.dashCooldown = this.world.difficulty.dashCooldown;
         this.airDashUsed = !this.world.grounded; this.attack = null;
         this.invulnerableUntil = Math.max(this.invulnerableUntil, this.world.time + .20);
         this.world.releaseGrapple();
@@ -90,7 +90,7 @@ export class CombatSystem {
       else {
         const progress = this.attack.age / this.attack.duration;
         this.attack.active = progress >= .26 && progress <= .70;
-        this.attack.parry = this.attack.parryEligible && progress >= .17 && this.attack.age <= .18;
+        this.attack.parry = this.attack.parryEligible && progress >= .17 && this.attack.age <= this.world.difficulty.parryWindow;
         this._positionAttack();
         if (this.attack.active && !this.attack.swingEmitted) {
           this.attack.swingEmitted = true;
@@ -115,15 +115,17 @@ export class CombatSystem {
 
   damagePlayer({ damage = 1, x, y, source = 'enemy', knockback } = {}) {
     if (this.world.dead || this.world.won || this.world.inputLocked || this.world.time < this.invulnerableUntil || this.world.boss?.stage === 'hatching') return false;
+    damage = Math.max(0, damage) * this.world.difficulty.damageMultiplier;
     const shielded = this.inventory.capacitors > 0 && damage > 0;
     if (shielded) this.inventory.capacitors--;
     else this.hp = Math.max(0, this.hp - Math.max(0, damage));
-    this.invulnerableUntil = this.world.time + .9;
+    const invulnerableFor = this.world.difficulty.hurtInvulnerability;
+    this.invulnerableUntil = this.world.time + invulnerableFor;
     const player = this.world.player, direction = player.position.x < finite(x, player.position.x - this.world.facing) ? -1 : 1;
     this.world.releaseGrapple();
     this.M.Body.setVelocity(player, { x: finite(knockback?.x, direction * 7.8), y: finite(knockback?.y, -5.4) });
     this.world.grounded = false; this.world.ignoreGroundUntil = this.world.time + .13;
-    this.world._emit(shielded ? 'shieldBreak' : 'playerHit', { x: player.position.x, y: player.position.y, damage: shielded ? 0 : damage, hp: this.hp, maxHp: this.maxHp, source, invulnerableFor: .9 });
+    this.world._emit(shielded ? 'shieldBreak' : 'playerHit', { x: player.position.x, y: player.position.y, damage: shielded ? 0 : damage, hp: this.hp, maxHp: this.maxHp, source, invulnerableFor });
     if (this.hp <= 0) {
       this.world.killPlayer(source);
     }
@@ -137,9 +139,10 @@ export class CombatSystem {
   restoreResources(value = {}) {
     if (!value) return;
     this.maxHp = clamp(Math.round(finite(value.maxHp, this.maxHp)), 1, 12);
-    this.hp = clamp(Math.round(finite(value.hp, this.maxHp)), 0, this.maxHp);
+    this.hp = clamp(Math.round(finite(value.hp, this.maxHp) * 2) / 2, 0, this.maxHp);
     this.inventory.repairKits = clamp(Math.floor(finite(value.repairKits)), 0, 99);
     this.inventory.capacitors = clamp(Math.floor(finite(value.capacitors)), 0, 99);
+    this.inventory.parts = clamp(Math.floor(finite(value.parts)), 0, 999);
   }
   useRepairKit() {
     if (this.world.dead || this.world.won || this.world.inputLocked || this.hp >= this.maxHp || this.inventory.repairKits < 1) return false;
@@ -202,12 +205,14 @@ export class CombatSystem {
       }
       if (shot.terrain && M.Query.collides(shot.body, this.world.collidables.filter(body => body.isStatic && !body.isSensor)).length) this._removeProjectile(shot);
     }
-    if (this.attack?.active) for (const target of [...this.targets.values()]) {
-      if (this.attack.hits.has(target.id) || !M.Query.collides(this.attack.body, [target.body]).length || !this.world._grapplePathClear(this.world.player.position, target.body.position, target.body)) continue;
-      this.attack.hits.add(target.id);
-      const accepted = target.onHit(1, { kind: 'melee', x: this.attack.x, y: this.attack.y, attackId: this.attack.id, sourceId: 'player', direction: this.attack.facing, combo: this.attack.combo, style: this.attack.style, power: this.attack.power });
-      if (accepted) this.attack.hitPause = this.attack.combo === 3 ? .045 : .028;
-      this.world._emit(accepted ? 'meleeHit' : 'armorHit', { id: target.id, x: this.attack.contact?.x ?? this.attack.x, y: this.attack.contact?.y ?? this.attack.y, attackId: this.attack.id, direction: this.attack.facing, combo: this.attack.combo, style: this.attack.style, strength: this.attack.power });
+    const attack = this.attack;
+    if (attack?.active) for (const target of [...this.targets.values()]) {
+      if (this.attack !== attack) break;
+      if (attack.hits.has(target.id) || !M.Query.collides(attack.body, [target.body]).length || !this.world._grapplePathClear(this.world.player.position, target.body.position, target.body)) continue;
+      attack.hits.add(target.id);
+      const accepted = target.onHit(1, { kind: 'melee', x: attack.x, y: attack.y, attackId: attack.id, sourceId: 'player', direction: attack.facing, combo: attack.combo, style: attack.style, power: attack.power });
+      if (accepted) attack.hitPause = attack.combo === 3 ? .045 : .028;
+      this.world._emit(accepted ? 'meleeHit' : 'armorHit', { id: target.id, x: attack.contact?.x ?? attack.x, y: attack.contact?.y ?? attack.y, attackId: attack.id, direction: attack.facing, combo: attack.combo, style: attack.style, strength: attack.power });
     }
   }
 

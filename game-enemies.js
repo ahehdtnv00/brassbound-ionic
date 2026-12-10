@@ -43,9 +43,12 @@ export class EnemyDirector {
       active: false, defeated: false, hitUntil: 0, immuneUntil: 0, lastAttackId: null,
       action: 0, target: { x: definition.x, y: definition.y }, warning: null,
       cargoHits: new Map(), beforeVelocity: { x: 0, y: 0 }, dropCreated: false,
-      introduced: false, introDuration: 1.45, jammedUntil: 0, shieldCharges: type === 'observer' ? 2 : 0,
+      introduced: false, introDuration: finite(definition.introDuration, 1.45), jammedUntil: 0, shieldCharges: type === 'observer' ? 2 : 0,
+      blockedUntil: 0,
       hitStunUntil: 0, impulseUntil: 0, impactKind: null, impactFacing: 1,
     };
+    unit.windup *= finite(this.world.difficulty?.enemyWindup, 1);
+    unit.recovery *= finite(this.world.difficulty?.enemyRecovery, 1);
     unit.stompable = definition.stompable ?? !['spikes', 'blade'].includes(unit.topArmor);
     unit.miniboss = type === 'warden' || type === 'observer';
     unit.flying = type === 'drone' || type === 'observer';
@@ -66,7 +69,9 @@ export class EnemyDirector {
 
   _beginIntro(unit) {
     unit.introduced = true;
-    unit.mechanic = unit.kind === 'warden' ? '화물로 돌진을 막으면 장갑이 열립니다.' : '두 충전기를 반사탄으로 끄세요.';
+    unit.mechanic = unit.kind === 'warden'
+      ? '화물로 돌진을 막고, 열린 장갑을 타격하세요.'
+      : '급강하를 피한 뒤, 내려온 핵을 타격하세요.';
     unit.emblem = unit.kind === 'warden' ? 'freight' : 'observatory';
     this._transition(unit, 'intro', unit.introDuration);
     for (const other of this.units) if (other !== unit && !other.defeated && other.active) this._transition(other, 'idle', .75);
@@ -129,7 +134,10 @@ export class EnemyDirector {
       this.world.combat.spawnProjectile({ ownerId: unit.id, x, y: unit.floorY - 15, vx: unit.facing * 310, vy: 0, w: 42, h: 26, r: 13, kind: 'shockwave', reflectable: false, damage: 1, ttl: 1.6 });
       this.world._emit('guardianSlam', { id: unit.id, x, y: unit.floorY, direction: unit.facing });
     }
-    if (unit.kind === 'observer' && unit.state === 'dive') unit.shieldCharges = 0;
+    if (unit.kind === 'observer' && unit.state === 'dive') {
+      unit.shieldCharges = 0;
+      this.world._emit('guardianOpening', { id: unit.id, reason: 'dive', duration: unit.recovery, x: unit.body.position.x, y: unit.body.position.y });
+    }
     this._transition(unit, 'recover', unit.recovery);
   }
 
@@ -149,7 +157,10 @@ export class EnemyDirector {
     const player = this.world.player.position;
     unit.target = { x: player.x, y: player.y };
     unit.facing = Math.sign(player.x - unit.body.position.x) || unit.facing;
-    const far = Math.abs(player.x - unit.body.position.x) > 210;
+    // The authored freight crate sits between a safe waiting position and the
+    // supervisor. That demonstrated distance must invite the first charge;
+    // otherwise obeying the intro would make it shoot over the crate instead.
+    const far = Math.abs(player.x - unit.body.position.x) > (unit.kind === 'warden' ? 290 : 210);
     unit.attackKind = unit.kind === 'turret' ? 'shot' : unit.kind === 'observer' ? (unit.action % 3 === 1 ? 'dive' : 'shot') : unit.kind === 'warden' ? (unit.action % 2 === 1 || far ? 'shot' : 'charge') : unit.flying ? 'dive' : 'charge';
     unit.action++;
     this._transition(unit, 'windup', unit.windup);
@@ -210,7 +221,10 @@ export class EnemyDirector {
       return;
     }
     if (unit.state === 'recover' || unit.state === 'stunned') {
-      if (unit.kind === 'observer') unit.shieldCharges = 2;
+      // A successfully returned shot is lasting progress. The two shield
+      // contacts refill only after a real opening, not after every shot, so a
+      // novice does not have to reflect an entire fan inside one short window.
+      if (unit.kind === 'observer' && unit.shieldCharges === 0) unit.shieldCharges = 2;
       this._transition(unit, 'patrol', unit.miniboss ? .48 : .65);
       return;
     }
@@ -315,7 +329,9 @@ export class EnemyDirector {
     if (hit.kind === 'stomp' && !this._canStomp(unit)) return false;
     const behind = (this.world.player.position.x - unit.body.position.x) * unit.facing < -unit.w * .22;
     if (unit.miniboss && hit.kind === 'melee' && !exposed && (unit.kind === 'observer' || !behind)) {
-      this.world._emit('enemyBlocked', { id: unit.id, x: unit.body.position.x, y: unit.body.position.y });
+      unit.blockedUntil = this.world.time + 1.3;
+      this.world._emit('enemyBlocked', { id: unit.id, x: unit.body.position.x, y: unit.body.position.y,
+        hint: unit.kind === 'warden' ? '장갑이 닫혔습니다. 화물로 막거나 탄을 반사하세요.' : '차폐 중입니다. 급강하 뒤 반격하거나 탄을 반사하세요.' });
       return false;
     }
     unit.lastAttackId = hit.attackId || null;
@@ -343,19 +359,50 @@ export class EnemyDirector {
     this.world._emit('enemyHit', { id: unit.id, damage: dealt, kind: hit.kind, hitKind: hit.kind, style: hit.style, enemyKind: unit.kind, hp: unit.hp, maxHp: unit.maxHp, defeated: unit.hp === 0, x: unit.body.position.x, y: unit.body.position.y, direction, strength, combo: hit.combo || 0, knockback: { x: knockback.x * 60, y: knockback.y * 60 } });
     if (!unit.hp) { this._defeat(unit, hit.kind || 'melee'); return true; }
     if (hit.kind === 'stomp') {
-      const duration = unit.kind === 'warden' ? 1.1 : .65;
+      const duration = (unit.kind === 'warden' ? 1.1 : .65) * finite(this.world.difficulty?.exposureMultiplier, 1);
       unit.jammedUntil = this.world.time + duration;
       this._transition(unit, 'stunned', duration);
     } else if (hit.kind === 'reflected' || hit.kind === 'cargo') {
       if (unit.kind !== 'observer' || unit.shieldCharges === 0 || hit.kind === 'cargo') {
-        const duration = unit.miniboss ? 1.65 : .6;
+        const duration = (unit.miniboss ? 1.65 : .6) * finite(this.world.difficulty?.exposureMultiplier, 1);
         unit.jammedUntil = this.world.time + duration;
         if (unit.kind === 'observer') unit.shieldCharges = 0;
         this._transition(unit, 'stunned', duration);
       }
     }
     else if (!unit.miniboss) this._transition(unit, 'stunned', .25);
+    if (unit.miniboss && !exposed && this._exposed(unit)) this.world._emit('guardianOpening', {
+      id: unit.id, reason: hit.kind, duration: unit.stateDuration,
+      x: unit.body.position.x, y: unit.body.position.y,
+    });
     return true;
+  }
+
+  _cue(unit) {
+    if (!unit.miniboss || !unit.active || unit.defeated) return null;
+    const observer = unit.kind === 'observer';
+    const goal = observer ? '화물 + 수호자 해제 → 관문' : '감독관 해제 → 승강기';
+    const remaining = Math.max(0, unit.stateDuration - unit.stateTime);
+    const progress = clamp(remaining / unit.stateDuration, 0, 1);
+    const cue = (kind, title, action, detail = '') => ({ kind, title, action, detail, goal, remaining, progress, weakPoint: null });
+    if (unit.state === 'intro') return cue('intro', unit.label, unit.mechanic,
+      observer ? '탄을 두 번 되돌려도 차폐가 열립니다.' : '탄 반사나 윗판 밟기도 장갑을 엽니다.');
+    if (this._exposed(unit)) return {
+      ...cue('opening', observer ? '핵 노출' : '장갑 개방', '다가가서 클릭 · J', observer ? '접힌 중앙부를 밟아도 됩니다.' : '열린 동안 연속으로 타격하세요.'),
+      remaining: Math.max(remaining, unit.jammedUntil - this.world.time, 0),
+      weakPoint: { x: unit.body.position.x, y: unit.body.position.y, r: observer ? 24 : 19 },
+    };
+    if (unit.state === 'windup') {
+      if (unit.attackKind === 'dive') return cue('dodge', '급강하 준비', '표시된 자리에서 벗어나세요', '착지하면 핵이 열립니다.');
+      if (unit.attackKind === 'charge') return cue('brace', '돌진 준비', '상자 뒤에서 기다리세요', '화물과 부딪히면 장갑이 열립니다.');
+      return cue('reflect', observer ? '반사 기회' : '톱니탄 준비', '탄이 닿기 직전 클릭 · J', observer ? `차폐 ${unit.shieldCharges}개 남음` : '되돌린 탄이 장갑을 엽니다.');
+    }
+    if (unit.state === 'dive') return cue('dodge', '급강하', '착지 지점에서 비키세요', '멈추면 반격하세요.');
+    if (unit.state === 'charge') return cue('dodge', '돌진', '상자 뒤 또는 점프', '돌진 끝의 낮은 파동도 뛰어넘으세요.');
+    if (unit.state === 'fire') return cue('reflect', '탄 반사', '탄이 닿기 직전 클릭 · J', observer ? `차폐 ${unit.shieldCharges}개 남음` : '반사한 뒤 가까이 다가가세요.');
+    if (this.world.time < unit.blockedUntil) return cue('blocked', '지금은 막혀 있습니다', observer ? '급강하 뒤 반격 · 탄 반사' : '화물로 막기 · 탄 반사', '주황 장갑에는 정면 타격이 통하지 않습니다.');
+    if (!observer && unit.state === 'recover' && unit.attackKind === 'charge') return cue('jump', '낮은 충격파', 'Space로 뛰어넘으세요', '화물이 돌진을 막으면 파동도 멈춥니다.');
+    return cue('read', observer ? '차폐 작동 중' : '장갑 작동 중', observer ? '급강하를 유도하거나 탄을 반사하세요' : '화물 뒤에서 돌진을 유도하세요', observer ? `차폐 ${unit.shieldCharges}개 · 열린 핵에 반격` : '윗판을 밟아도 잠시 열립니다.');
   }
 
   _defeat(unit, cause, silent = false) {
@@ -407,6 +454,7 @@ export class EnemyDirector {
       stompHint: unit.kind === 'warden' ? '윗판을 밟으면 잠시 장갑이 열립니다' : unit.kind === 'observer' ? this._canStomp(unit) ? '날개가 접힌 동안 밟기 가능' : '날개 칼날 위험 · 반사 또는 급강하 뒤 반격' : this._canStomp(unit) ? '위에서 밟으면 파괴' : unit.topArmor === 'spikes' ? '가시 위에 닿으면 피해' : '회전날 위에 닿으면 피해',
       visualScale: unit.visualScale || 1, hitFlash: this.world.time < unit.hitUntil, impactKind: unit.impactKind, impactFacing: unit.impactFacing,
       intro: unit.miniboss ? { active: unit.state === 'intro', progress: unit.state === 'intro' ? clamp(unit.stateTime / unit.stateDuration, 0, 1) : 1, duration: unit.introDuration, headline: unit.label, mechanic: unit.mechanic || '', emblem: unit.emblem || (unit.kind === 'warden' ? 'freight' : 'observatory') } : null,
+      cue: this._cue(unit),
       target: { ...unit.target }, warning: unit.warning ? { ...unit.warning } : null,
     }));
   }

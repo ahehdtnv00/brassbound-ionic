@@ -26,12 +26,12 @@ weight.rewardPickups.push(reward('sw-repair-kit', 940, 620, 'repair', { plateId:
 weight.puzzleClues.push({ id: 'sw-weight-clue', kind: 'weight', x: 650, y: 430, plateId: 'sw-scale', requiredCount: 1, text: '추를 남겨 두세요.' });
 weight.tutorials.push({ x: 440, y: 465, text: '상자 → 저울 → 수리 키트', kind: 'weight' });
 
-const sequence = base('service-sequence', '신호 순서를 맞추는 방', 1180, '명판의 III → I → II 순서로 밸브를 돌리면 축전기 보관함이 열립니다.');
+const sequence = base('service-sequence', '끊어진 신호실', 1180, '두 명판을 함께 읽으세요. I보다 III가 먼저, II는 마지막입니다. 순서를 찾아 밸브를 돌리면 보호막을 얻습니다.');
 sequence.solids.push(floor('ss-floor', 0, 1180));
 sequence.levers.push(...[['i', 'I', 370], ['ii', 'II', 535], ['iii', 'III', 700]].map(([id, glyph, x]) => lever(`ss-valve-${id}`, x, 620, { kind: 'valve', glyph, label: `밸브 ${glyph}` })));
 sequence.sequenceLocks.push({ id: 'ss-order', levers: ['ss-valve-iii', 'ss-valve-i', 'ss-valve-ii'] });
 sequence.rewardPickups.push(reward('ss-capacitor', 985, 620, 'capacitor', { sequenceId: 'ss-order' }));
-sequence.puzzleClues.push({ id: 'ss-order-clue', kind: 'sequence', x: 535, y: 420, sequenceId: 'ss-order' });
+sequence.puzzleClues.push({ id: 'ss-order-clue', kind: 'sequence', x: 535, y: 420, sequenceId: 'ss-order', concealOrder: true, prompt: 'I보다 III가 먼저 · II는 마지막' });
 
 const belt = base('service-belt', '역방향 배송실', 1380, '방향 레버를 바꾸어 화물을 오른쪽 저울로 보내세요. 상자의 실제 하중이 보관함을 엽니다.');
 belt.solids.push(floor('sb-start', 0, 360), floor('sb-under-belt', 360, 900, 660), floor('sb-arrival', 900, 1380));
@@ -87,6 +87,10 @@ for (const [room, levelId, levelName, supportId, fixture] of connections) {
     branch: { side: 'rear', fromX: 40, toX: 250, floorY: 620, headerY: 445, landingX: 230, approachX: 250, approachFloorY: 620, fixture },
     pipePath: [{ x: 130, y: 565 }, { x: 55, y: 565 }, { x: 55, y: 460 }, { x: 20, y: 460 }],
   });
+  const kind = room.rewardPickups[0].kind;
+  room.optionalChallenge = true;
+  room.rewardLabel = kind === 'repair' ? '수리 키트 1개 · 체력 2 회복' : '보호막 1개 · 피해 한 번 방어';
+  room.objective = `${room.rewardLabel} — 언제든 입구 토관으로 돌아갈 수 있습니다.`;
 }
 
 export const BONUS_ROOMS = Object.fromEntries(connections.map(([room]) => [room.id, room]));
