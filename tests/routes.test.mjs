@@ -60,7 +60,7 @@ function pilot(level, runState, { visitService = false } = {}) {
         step({ move, jump });
       }
       assert.equal(state.dead, false, `${id}: a real-input fight must survive`);
-      assert.equal(state.enemies.find(item => item.id === id)?.defeated, true, `${id}: finish the defence encounter`);
+      assert.equal(state.enemies.find(item => item.id === id)?.defeated, true, `${id}: finish the defence encounter from ${state.player.x.toFixed(1)},${state.player.y.toFixed(1)} to ${JSON.stringify(state.enemies.find(item => item.id === id))}`);
     },
     moveTo(x, { limit = 1800, autoJump = true } = {}) {
       const direction = Math.sign(x - state.player.x);
@@ -188,17 +188,22 @@ function pilot(level, runState, { visitService = false } = {}) {
       this.moveTo(portal.branch.approachX);
       this.wait(18);
       assert.equal(state.portals[0].inRange, false, 'walking the main corridor does not enter the raised branch');
+      this.jumpTo(portal.branch.landingX, { precise: true });
+      this.moveTo(portal.branch.landingX, { autoJump: false });
+      this.wait(12);
+      assert.ok(state.player.grounded && Math.abs(state.player.y + 25 - portal.branch.floorY) < 8, 'the first ordinary jump lands on the clear side of the real service deck');
+      assert.equal(state.portals[0].inRange, false, 'standing beside the solid pipe does not permit entering through its wall');
       this.jumpTo(portal.x, { precise: true });
       this.moveTo(portal.x, { autoJump: false });
-      this.wait(8);
-      assert.ok(state.player.grounded && Math.abs(state.player.y + 25 - portal.branch.floorY) < 8, 'one ordinary jump lands on the actual service deck');
-      assert.equal(state.portals[0].inRange, true, 'F is available in front of the supported doorway');
+      this.wait(12);
+      assert.ok(state.player.grounded && Math.abs(state.player.y + 25 - portal.pipe.rimY) < 8, 'the second ordinary jump lands on the pipe rim');
+      assert.equal(state.portals[0].inRange, true, 'the pipe opens only while standing over its mouth');
       const hp = state.combat.hp;
-      const entry = step({ interactPressed: true, attack: false });
+      const entry = step({ pipePressed: true, attack: false });
       assert.ok(entry.events.some(event => event.type === 'portal' && event.roomId === portal.roomId));
       const annex = new PhysicsWorld(Matter, BONUS_ROOMS[portal.roomId], { runState: world.exportRunState() });
       try {
-        let roomState;
+        let roomState = annex.arriveAtPortal(annex.portals[0].id);
         for (let n = 0; n < 30; n++) roomState = annex.update(1 / 60);
         assert.equal(roomState.portals[0].inRange, true, 'the matching return pipe is available without solving the room');
         roomState = annex.update(1 / 60, { interactPressed: true });
@@ -207,11 +212,11 @@ function pilot(level, runState, { visitService = false } = {}) {
         world.portalPending = false;
         world.applyRunState(annex.exportRunState());
         world.combat.grantInvulnerability(.65);
-        state = world.getState();
+        state = world.arriveAtPortal(portal.id);
       } finally { annex.destroy(); }
       this.wait(8);
       assert.equal(state.combat.hp, hp, 'entering and returning introduce no contact or fall damage');
-      assert.ok(state.player.grounded && Math.abs(state.player.y + 25 - portal.branch.floorY) < 8, 'returning preserves the safe landing in front of the same doorway');
+      assert.ok(state.player.grounded && Math.abs(state.player.y + 25 - portal.pipe.rimY) < 8, 'returning emerges safely above the same solid pipe');
       this.walkTo(portal.branch.toX + 40);
       for (let n = 0; n < 120 && (!state.player.grounded || Math.abs(state.player.vx) > 35); n++) {
         const dx = portal.branch.toX + 40 - state.player.x, stopping = state.player.vx ** 2 / 1260 + 14;
@@ -232,10 +237,10 @@ function pilot(level, runState, { visitService = false } = {}) {
       assert.equal(state.won, true, `${level.id}: exit must complete the room at ${state.player.x.toFixed(1)},${state.player.y.toFixed(1)}`);
       assert.equal(state.dead, false);
       assert.ok(state.time < level.parTime, `${level.id}: route takes ${state.time.toFixed(1)} seconds`);
-      assert.equal(visited.checkpoints.size, level.checkpoints.length, `${level.id}: the route must reach every deliberately spaced checkpoint`);
+      assert.equal(visited.checkpoints.size, level.checkpoints.length, `${level.id}: the route must reach every deliberately spaced checkpoint (visited ${[...visited.checkpoints]})`);
       for (const portal of level.portals || []) {
         assert.ok(visited.serviceApproaches.has(portal.id), `${portal.id}: the main corridor passes within view of its optional service branch`);
-        if (visitService) assert.ok(visited.portals.has(portal.id), `${portal.id}: ordinary movement reaches the supported doorway`);
+        if (visitService) assert.ok(visited.portals.has(portal.id), `${portal.id}: ordinary movement reaches the supported pipe mouth`);
       }
       assert.equal(state.sideRoom, false, 'the main route can finish without entering a bonus room');
     },
@@ -300,7 +305,10 @@ const routes = {
     bot.fight('g2-return-turret');
     bot.rideLift('g2-workshop-lift', 2900);
     bot.serviceBranch();
-    bot.walkTo(3210);
+    // Step down from the taller optional pipe and settle on the upper floor
+    // before approaching the defence machine on the lower stair.
+    bot.moveTo(3165); bot.wait(40);
+    bot.moveTo(3245); bot.wait(30);
     bot.fight('g2-stair-walker');
     bot.moveTo(3560); bot.wait(45);
     bot.walkTo(3980, { autoJump: false });
@@ -397,6 +405,7 @@ const routes = {
     bot.walkTo(2420);
     bot.fight('bo-valve-turret');
     bot.sequence('bo-valve-lock');
+    bot.moveTo(3520); bot.wait(15); // Touch the main-floor lantern before the optional high branch.
     bot.serviceBranch();
     bot.rideLift('bo-pressure-lift', 3910);
     bot.fight('bo-upper-drone');

@@ -50,6 +50,13 @@ const prepare = async () => {
   const audio = new GameAudio({ samples: false }); await audio.unlock();
   return audio;
 };
+const addPipeRecordings = async audio => {
+  const attribution = JSON.parse(await readFile(new URL('../sfx/attribution.json', import.meta.url), 'utf8'));
+  audio.sampleManifest = { metalStep: FOLEY_SAMPLES.metalStep, heavy: FOLEY_SAMPLES.heavy };
+  for (const name of Object.values(audio.sampleManifest).flat()) {
+    audio.sampleBuffers.set(name, { duration: attribution.files.find(file => file.file === `${name}.wav`).duration });
+  }
+};
 const snapshot = (x = 0, grounded = true, vx = 200) => ({
   player: { x, y: 597, vx, vy: 0, grounded, groundKind: 'metal' }, time: x / 200,
   rope: { tension: .7 }, bodies: [{ id: 'cargo', kind: 'crate', x: 140, y: 580, vx: 90, vy: 0 }],
@@ -114,6 +121,68 @@ test('room and death transitions stop machinery but let their final one-shot fin
   audio.destroy();
 });
 
+test('pipe departure and arrival stay local, finish within 700 ms, and release their complete filtered graphs', async () => {
+  const audio = await prepare(), ctx = audio.context;
+  await addPipeRecordings(audio);
+  audio.setEmitter({ x: 9000, y: 7000 });
+  const previousEmitter = audio.emitter, pipeNodes = [], pipeSources = [];
+  for (const entering of [true, false]) {
+    const beforeNodes = ctx.nodes.length, beforeStarts = ctx.starts.length;
+    audio.pipeTravel(entering);
+    const sources = ctx.starts.slice(beforeStarts);
+    assert.ok(sources.length > 0, 'both directions play even within the other direction cooldown');
+    assert.ok(sources.some(source => source.buffer !== audio.noise), 'the mechanical rim uses a bundled recording');
+    assert.ok(sources.every(source => source.kind !== 'tone' && !source.loop), 'pipe movement has no musical tone or persistent source');
+    const end = Math.max(...sources.map(source => source.endAt ?? source.startAt + source.buffer.duration / source.playbackRate.value));
+    assert.ok(end - ctx.currentTime >= .5 && end - ctx.currentTime <= .7, `pipe effect lasts ${end - ctx.currentTime}s`);
+    assert.equal(audio.emitter, previousEmitter, 'changing room coordinates must not change the next world emitter');
+    const nodes = ctx.nodes.slice(beforeNodes);
+    assert.ok(nodes.some(node => node.kind === 'filter' && node.type === 'lowpass'), 'recorded metal is softened inside the pipe');
+    assert.ok(nodes.filter(node => node.kind === 'panner').every(node => node.pan.value === 0), 'stale world coordinates cannot pan the transition away');
+    const count = ctx.starts.length;
+    audio.pipeTravel(entering);
+    assert.equal(ctx.starts.length, count, 'a repeated animation callback cannot stack the same departure or arrival');
+    pipeNodes.push(...nodes); pipeSources.push(...sources);
+  }
+  assert.equal(audio.loops.size, 6);
+  ctx.advance(.71);
+  assert.ok(pipeSources.every(source => !source.running));
+  assert.equal(audio.sources.size, 0); assert.equal(audio.voiceNodes.size, 0);
+  assert.ok(pipeNodes.every(node => node.connections.size === 0), 'sample filters and scheduled rim sources must disconnect on natural completion');
+  audio.destroy();
+});
+
+test('pipe effects obey gesture, mute and pause gating without replaying a delayed arrival rim', async () => {
+  const audio = new GameAudio({ samples: false });
+  audio.pipeTravel(); assert.equal(audio.context, null);
+  await audio.unlock(); await addPipeRecordings(audio);
+  const ctx = audio.context;
+  audio.update(snapshot(), 0);
+  audio.setAmbiencePaused(true);
+  audio.pipeTravel(false);
+  const shots = [...audio.sources], nodes = shots.flatMap(source => [source, ...audio.voiceNodes.get(source)]);
+  assert.ok(shots.some(source => source.startAt > ctx.currentTime), 'arrival schedules a rim contact after the air movement begins');
+  assert.ok([...audio.loops.values()].every(loop => loop.gain.gain.value === 0), 'passage mode allows only its transient movement sound');
+  audio.setPaused(true);
+  assert.equal(audio.sources.size, 0); assert.equal(audio.voiceNodes.size, 0);
+  assert.ok(shots.every(source => !source.running));
+  assert.ok(nodes.every(node => node.connections.size === 0));
+  const starts = ctx.starts.length;
+  audio.pipeTravel(true); audio.setPaused(false);
+  assert.equal(ctx.starts.length, starts, 'resume cannot replay the scheduled rim');
+  audio.setMuted(true); audio.pipeTravel(true); audio.pipeTravel(false);
+  audio.setMuted(false);
+  assert.equal(ctx.starts.length, starts, 'unmuting cannot queue a previously muted movement');
+  ctx.advance(.8);
+  audio.sampleBuffers.clear();
+  audio.pipeTravel(true);
+  assert.ok(audio.sources.size > 0, 'filtered mechanical fallback still plays while recordings load');
+  ctx.advance(.71);
+  assert.equal(audio.sources.size, 0, 'fallback voices have the same bounded lifetime');
+  audio.destroy(); audio.pipeTravel();
+  assert.equal(audio.context, null);
+});
+
 test('physical collisions and stomps remain spatial, rate limited, and within the voice budget', async () => {
   const audio = await prepare(), ctx = audio.context;
   audio.update(snapshot(), 0);
@@ -169,7 +238,10 @@ test('footsteps follow ground travel, never stationary time, flight, or teleport
 
 test('dense combat respects the voice cap and removing moving machinery fades its loop target to zero', async () => {
   const audio = await prepare(), ctx = audio.context;
-  for (let i = 0; i < 80; i++) { ctx.advance(.08); audio.bossImpact(); audio.shot(); audio.metalHit(); audio.attack(); }
+  for (let i = 0; i < 80; i++) {
+    ctx.advance(.08); audio.bossImpact(); audio.shot(); audio.metalHit(); audio.attack(); audio.pipeTravel(i % 2 === 0);
+    assert.ok(audio.sources.size <= 24);
+  }
   assert.ok(audio.sources.size <= 24); assert.equal(audio.loops.size, 6);
   audio.update(snapshot(), 1 / 60, { reel: 1 });
   assert.ok(audio.loops.get('lift').gain.gain.value > 0);

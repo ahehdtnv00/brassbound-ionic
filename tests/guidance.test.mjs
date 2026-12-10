@@ -71,7 +71,7 @@ test('skipping reel practice cannot block lever or optional-room teaching, and a
   assert.equal(show(state(1440)).id, 'lever');
   show(state(1440, { events: [{ type: 'lever', id: level.teaching.leverId, active: true }] }));
   const portal = level.portals[0];
-  assert.equal(show(state(portal.x)).id, 'portal-jump');
+  assert.equal(show(state(portal.branch?.landingX ?? portal.x, { player: { y: (portal.pipe?.baseY ?? portal.branch.floorY) - 25 } })).id, 'portal-jump');
   const entered = state(portal.x, { player: { y: portal.y + 30 }, portals: [{ ...portal, inRange: true }], events: [{ type: 'portal', id: portal.id, return: false }] });
   show(entered, { mode: 'passage' });
   renderer.setLevel(BONUS_ROOMS[portal.roomId]); renderer.setLevel(level);
