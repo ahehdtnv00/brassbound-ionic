@@ -301,6 +301,7 @@ export class GameRenderer {
     this.guidance = this.guidanceByLevel.get(guidanceKey);
     this.learned = this.guidance.completed;
     this.guidance.lastRope = null;
+    this.guidance.releasePrompt = null;
     this.guidanceCue = null;
     this.snapAfterIntro = false;
     const firstArrival = !this.arrivalSeen.has(guidanceKey);
@@ -331,7 +332,7 @@ export class GameRenderer {
   }
 
   _newGuidance() {
-    return { completed: new Set(), observedTime: null, lastRope: null, pendingRelease: false, jumped: false };
+    return { completed: new Set(), observedTime: null, lastRope: null, pendingRelease: false, jumped: false, releasePrompt: null };
   }
 
   resetGuidance(levelId = this.level?.id) {
@@ -1488,10 +1489,37 @@ export class GameRenderer {
     }
   }
 
+  _ropeReleaseCue(state, options = {}) {
+    const rope = state.rope, guide = this.guidance;
+    const anchor = rope?.targetKind === 'anchor' && (state.anchors || []).find(item => item.id === rope.targetId);
+    if (!guide || !anchor || !Number.isFinite(rope.b?.x) || !Number.isFinite(rope.b?.y) || !rope.facing) {
+      if (guide) guide.releasePrompt = null;
+      return null;
+    }
+    const age = Number.isFinite(rope.castAge) ? rope.castAge : state.time;
+    if (!guide.releasePrompt || guide.releasePrompt.targetId !== rope.targetId || age < guide.releasePrompt.age) {
+      guide.releasePrompt = { targetId: rope.targetId, age, crossedAt: null };
+    }
+    const prompt = guide.releasePrompt;
+    prompt.age = age;
+    // This is a release control reminder, not a prediction of a safe landing.
+    // The cast direction remains valid when the swing begins to turn back.
+    if (rope.facing * (state.player.x - rope.b.x) <= 55) return null;
+    if (prompt.crossedAt === null) prompt.crossedAt = age;
+    if (age - prompt.crossedAt > 2.8) return null;
+    const text = options.grappleSource === 'pointer' ? '우클릭 놓기' : this.touchControls ? '고리 놓기' : 'E 놓기';
+    return { id: 'release', text, x: rope.b.x, y: rope.b.y + 40, targetX: rope.b.x, targetY: rope.b.y + 13, compact: true };
+  }
+
   _updateGuidance(state, options = {}) {
     this.guidanceCue = null;
-    const teaching = this.level?.teaching, player = state.player;
-    if (!teaching || !player || !this.guidance) return;
+    const player = state.player;
+    if (!player || !this.guidance) return;
+    const releaseCue = this._ropeReleaseCue(state, options);
+    const canShow = (options.mode || 'playing') === 'playing' && options.showHints !== false && !state.dead && !state.inputLocked && !state.cinematic;
+    if (canShow) this.guidanceCue = releaseCue;
+    const teaching = this.level?.teaching;
+    if (!teaching) return;
     const guide = this.guidance, completed = guide.completed;
     const enemy = (state.enemies || []).find(item => item.id === teaching.combat?.enemyId);
     const lever = (state.levers || []).find(item => item.id === teaching.leverId);
@@ -1532,7 +1560,7 @@ export class GameRenderer {
       completed.add('crossing');
       if (!state.rope || guide.pendingRelease) { completed.add('release'); guide.pendingRelease = false; }
     }
-    if ((options.mode || 'playing') !== 'playing' || state.dead || state.inputLocked) return;
+    if (!canShow || this.guidanceCue) return;
     const touch = this.touchControls;
     const cue = (id, text, x, y, targetX = x, targetY = y + 22) => { this.guidanceCue = { id, text, x, y, targetX, targetY }; };
     if (!completed.has('move') && player.x <= teaching.moveEndX + 35) {
@@ -1568,9 +1596,6 @@ export class GameRenderer {
       const nearingLanding = player.x >= grapple.landingX - 155;
       if (!completed.has('reel') && state.rope.length > 114 && !nearingLanding) {
         cue('reel', touch ? '감기 · 줄을 짧게' : 'W · 줄 감기', player.x + 38, player.y - 83, player.x, player.y - 28);
-      } else if (!completed.has('release') && nearingLanding) {
-        const release = touch ? '고리 놓기 · 착지' : options.grappleSource === 'pointer' ? '우클릭 놓기 · 착지' : 'E 놓기 · 착지';
-        cue('release', release, player.x + 32, player.y - 83, player.x, player.y - 28);
       } else if (!player.grounded && player.x < grapple.landingX - 155) {
         cue('swing', touch ? '▶ · 건너가기' : 'D · 건너가기', player.x + 40, player.y - 83, player.x, player.y - 28);
       }
@@ -1604,20 +1629,23 @@ export class GameRenderer {
     if (!playing || !cue) return;
     const ctx = this.ctx;
     ctx.save();
-    ctx.font = '600 13px "Noto Sans CJK KR", "Noto Sans KR", "Malgun Gothic", sans-serif';
-    const width = Math.min(230, Math.ceil(ctx.measureText(cue.text).width) + 24);
-    const x = clamp(cue.x, this.camera.x + width / 2 + 16, this.camera.x + this.width - width / 2 - 16);
-    const y = clamp(cue.y, this.camera.y + 106, this.camera.y + this.height - 132);
+    const scale = cue.compact ? Math.max(1, this.height / Math.max(1, this.canvasRect?.height || this.height)) : 1;
+    ctx.font = `600 ${(cue.compact ? 12 : 13) * scale}px "Noto Sans CJK KR", "Noto Sans KR", "Malgun Gothic", sans-serif`;
+    const width = Math.min(230 * scale, Math.ceil(ctx.measureText(cue.text).width) + 24 * scale);
+    const x = clamp(cue.x, this.camera.x + width / 2 + 16 * scale, this.camera.x + this.width - width / 2 - 16 * scale);
+    const top = cue.compact ? (this.touchControls ? 108 : 84) * scale : 106;
+    const bottom = cue.compact ? (this.touchControls ? 122 : 72) * scale : 132;
+    const y = clamp(cue.compact ? cue.targetY + 27 * scale : cue.y, this.camera.y + top, this.camera.y + this.height - bottom);
     const targetX = clamp(cue.targetX, this.camera.x + 18, this.camera.x + this.width - 18);
     const targetY = clamp(cue.targetY, this.camera.y + 94, this.camera.y + this.height - 112);
     const outside = targetX !== cue.targetX || targetY !== cue.targetY;
     ctx.strokeStyle = '#b8a27780'; ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.moveTo(x, y + (targetY > y ? 13 : -13)); ctx.lineTo(targetX, targetY); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(x, y + (targetY > y ? 13 : -13) * scale); ctx.lineTo(targetX, targetY); ctx.stroke();
     if (outside) this._glyph(cue.targetX > targetX ? 'right' : cue.targetX < targetX ? 'left' : cue.targetY > targetY ? 'down' : 'up', targetX, targetY, 14, '#d7bf89');
-    ctx.fillStyle = '#102027ed'; ctx.fillRect(Math.round(x - width / 2), Math.round(y - 13), width, 26);
-    ctx.strokeStyle = '#ad9569'; ctx.strokeRect(Math.round(x - width / 2) + .5, Math.round(y - 13) + .5, width - 1, 25);
-    ctx.fillStyle = '#c7aa71'; ctx.fillRect(Math.round(x - width / 2 + 5), Math.round(y - 2), 3, 4);
-    ctx.fillStyle = '#ead9b4'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(cue.text, x + 3, y + .5);
+    ctx.fillStyle = '#102027ed'; ctx.fillRect(Math.round(x - width / 2), Math.round(y - 13 * scale), width, 26 * scale);
+    ctx.strokeStyle = '#ad9569'; ctx.strokeRect(Math.round(x - width / 2) + .5, Math.round(y - 13 * scale) + .5, width - 1, 26 * scale - 1);
+    ctx.fillStyle = '#c7aa71'; ctx.fillRect(Math.round(x - width / 2 + 5 * scale), Math.round(y - 2 * scale), 3 * scale, 4 * scale);
+    ctx.fillStyle = '#ead9b4'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(cue.text, x + 3 * scale, y + .5);
     ctx.restore();
   }
 

@@ -1,5 +1,5 @@
 import { PhysicsWorld, PHYSICS } from './game-physics.js?v=5.1.0';
-import { GameRenderer } from './game-renderer.js?v=5.1.0';
+import { GameRenderer } from './game-renderer.js?v=5.1.1';
 import { GameAudio } from './game-audio.js?v=5.1.0';
 import { GameMusic } from './game-music.js?v=5.1.0';
 import { LEVELS } from './levels.js?v=5.1.0';
@@ -452,7 +452,7 @@ function finishChapter() {
   clearInputs();
   travelAt = performance.now() + 800;
   setMode('travel');
-  announce(chapterIndex === LAST_CHAPTER ? '도시의 통제가 해제됐습니다.' : `${level.name}을 지나 다음 구역으로 이동합니다.`);
+  announce(chapterIndex === LAST_CHAPTER ? '도시의 통제가 해제됐습니다.' : '다음 구역으로 이동합니다.');
 }
 
 function ending() {
@@ -495,16 +495,24 @@ function openChapters() {
 function tryAutoGrapple() {
   if (!world || mode !== 'playing' || state.rope) return;
   const player = state.player;
-  const facing = (keys.has('KeyD') || keys.has('ArrowRight') || touchDown('right')) ? 1 :
-    (keys.has('KeyA') || keys.has('ArrowLeft') || touchDown('left')) ? -1 : player.facing;
+  const horizontalIntent = Number(keys.has('KeyD') || keys.has('ArrowRight') || touchDown('right')) -
+    Number(keys.has('KeyA') || keys.has('ArrowLeft') || touchDown('left'));
+  const facing = horizontalIntent || player.facing;
   const candidates = [
     ...state.anchors.map(anchor => ({ ...anchor, anchor: true })),
     ...state.bodies.filter(body => body.magnetic && !body.isStatic),
   ].map(target => {
     const distance = Math.hypot(target.x - player.x, target.y - player.y);
     const behind = (target.x - player.x) * facing < -70;
-    return { target, distance, score: distance + (behind ? 330 : 0) + (target.anchor ? 0 : 150) };
-  }).filter(item => item.distance < PHYSICS.grappleRange + 6 && world.findGrappleTarget(item.target.x, item.target.y))
+    return { target, distance, behind, score: distance + (behind ? 330 : 0) + (target.anchor ? 0 : 150) };
+  }).filter(item => {
+    if (item.distance >= PHYSICS.grappleRange + 6) return false;
+    const attachment = world.findGrappleTarget(item.target.x, item.target.y);
+    // While travelling, wait for the next ring to enter reach instead of
+    // catching the one behind. Cargo and body-backed boss weights can still
+    // be pulled while walking away from them.
+    return attachment && !(horizontalIntent && item.behind && item.target.anchor && !attachment.body);
+  })
     .sort((a, b) => a.score - b.score);
   const target = candidates[0]?.target;
   if (target && world.setGrapple(target.x, target.y)) {
@@ -887,7 +895,7 @@ function frame(now) {
     const candidate = pointer && world.findGrappleTarget(pointer.x, pointer.y);
     const aimTarget = candidate ? { id: candidate.id, kind: candidate.kind, point: { ...candidate.point }, reach: candidate.reach } : null;
     const renderStarted = performance.now();
-    renderer.draw(state, mode === 'paused' ? 0 : dt, { pointer, aimTarget, grappleSource, mode, reducedMotion, pipeTransit });
+    renderer.draw(state, mode === 'paused' ? 0 : dt, { pointer, aimTarget, grappleSource, mode, reducedMotion, pipeTransit, showHints: save.showHints !== false });
     if (mode === 'playing' && now - lastTimingSample >= 500) {
       // Read-only diagnostics for checking real input and rendering in browsers.
       hudData(canvas, 'frameMs', Math.round(frameMilliseconds));
