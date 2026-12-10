@@ -1,11 +1,11 @@
-import { PhysicsWorld, PHYSICS } from './game-physics.js?v=5.0.0';
-import { GameRenderer } from './game-renderer.js?v=5.0.0';
-import { GameAudio } from './game-audio.js?v=5.0.0';
-import { GameMusic, MUSIC_SCENES } from './game-music.js?v=5.0.0';
-import { LEVELS } from './levels.js?v=5.0.0';
-import { BONUS_ROOMS } from './bonus-rooms.js?v=5.0.0';
-import { normaliseRunState } from './game-run.js?v=5.0.0';
-import { normaliseDifficulty } from './game-difficulty.js?v=5.0.0';
+import { PhysicsWorld, PHYSICS } from './game-physics.js?v=5.1.0';
+import { GameRenderer } from './game-renderer.js?v=5.1.0';
+import { GameAudio } from './game-audio.js?v=5.1.0';
+import { GameMusic } from './game-music.js?v=5.1.0';
+import { LEVELS } from './levels.js?v=5.1.0';
+import { BONUS_ROOMS } from './bonus-rooms.js?v=5.1.0';
+import { normaliseRunState } from './game-run.js?v=5.1.0';
+import { normaliseDifficulty } from './game-difficulty.js?v=5.1.0';
 
 const $ = id => document.getElementById(id);
 const canvas = $('game');
@@ -42,7 +42,7 @@ function readSave() {
     const current = currentIndex >= 0 ? currentIndex : Number.isInteger(stored.current) ? bound(stored.current, 0, LAST_CHAPTER) : null;
     const preferences = currentSave ? stored : previous;
     return { records, current, currentId: current === null ? null : LEVELS[current].id,
-      difficulty: normaliseDifficulty(stored.difficulty), reducedMotion: stored.reducedMotion,
+      difficulty: normaliseDifficulty(stored.difficulty), reducedMotion: stored.reducedMotion, showHints: stored.showHints !== false,
       muted: (currentSave ? stored.muted : previous?.muted) === true,
       journey: stored.journey && LEVELS.some(level => level.id === stored.journey.levelId) ? stored.journey : null,
       sfxVolume: Number.isFinite(preferences?.sfxVolume) ? bound(preferences.sfxVolume, 0, 1) : .72,
@@ -64,11 +64,11 @@ let pointer = null, pointerClient = null, primaryPointer = null, grappleSource =
 let attackQueued = false, dashQueued = false;
 let queuedAttackFacing = null;
 let attackPointer = null;
-let sectionIndex = -1, musicPreview = null;
-let musicMenuPosition = null, hurtUntil = 0;
+let sectionIndex = -1, hurtUntil = 0;
 let repairQueued = false, pipeQueued = false, practiceMode = false, roomParent = null, pendingRoom = null;
 let pipeTransit = null, pausedMode = 'playing';
 let noticeUntil = 0, workshopSignature = '';
+let cinematicKey = '';
 const roomWorlds = new Map();
 const keys = new Set();
 const touchPointers = new Map();
@@ -83,16 +83,22 @@ function setMode(next) {
   for (const screen of screens) $(screen + '-screen').hidden = screen === 'play' ? !playVisible : !(
     (screen === 'pause' && next === 'paused') || screen === next
   );
+  $('play-screen').inert = next === 'paused';
   if (playVisible) requestAnimationFrame(() => renderer?.resize());
   audio.setAmbiencePaused(['dying', 'travel', 'passage', 'ending'].includes(next));
-  if (next === 'paused') { renderWorkshop(); storeJourney(); }
+  if (next === 'paused') {
+    $('pause-location').textContent = world?.level.name || '';
+    $('restart-button').disabled = !!state?.inputLocked;
+    $('pause-workshop-button').disabled = !!state?.inputLocked;
+    storeJourney();
+  }
   syncMusic();
 }
 
 function syncMusic() {
-  const scene = musicPreview || (mode === 'title' ? 'title' : mode === 'ending' || state?.boss?.defeated ? 'ending' : LEVELS[chapterIndex].music || 'explore');
+  const scene = mode === 'title' ? 'title' : mode === 'ending' || state?.boss?.defeated ? 'ending' : LEVELS[chapterIndex].music || 'explore';
   music.setScene(scene);
-  music.setPaused(document.hidden || (!musicPreview && (mode === 'paused' || mode === 'loading' || $('music-dialog').open)));
+  music.setPaused(document.hidden || mode === 'paused' || mode === 'loading');
 }
 
 function clearInputs() {
@@ -144,10 +150,10 @@ function storeJourney({ afterDeath = false } = {}) {
 }
 
 function refreshDifficulty() {
-  const labels = { easy: '쉬움', normal: '중간', hard: '어려움' };
+  const labels = { easy: '쉬움', normal: '보통', hard: '어려움' };
   const descriptions = {
     easy: '피해가 줄고, 반격할 틈이 넉넉합니다.',
-    normal: '탐험과 전투를 고르게 즐기는 난이도입니다.',
+    normal: '피해량과 반격 시간이 기본값입니다.',
     hard: '짧은 빈틈을 읽고 정확하게 반격해야 합니다.',
   };
   document.querySelectorAll('[data-difficulty]').forEach(button => {
@@ -155,7 +161,9 @@ function refreshDifficulty() {
   });
   $('difficulty-description').textContent = descriptions[save.difficulty];
   const continuing = save.journey?.runState?.difficulty || 'normal';
-  $('continue-button').textContent = `이어하기 · ${labels[normaliseDifficulty(continuing)]}`;
+  const current = LEVELS.find(level => level.id === save.journey?.levelId);
+  $('continue-detail').textContent = current ? `${current.name} · ${labels[normaliseDifficulty(continuing)]}` : '';
+  $('practice-difficulty').value = save.difficulty;
 }
 
 function renderWorkshop() {
@@ -165,33 +173,41 @@ function renderWorkshop() {
   const signature = JSON.stringify(shop);
   if (signature === workshopSignature) return;
   workshopSignature = signature;
+  const focusedItem = document.activeElement?.dataset?.shopItem;
   $('workshop-parts').textContent = shop.parts;
   $('workshop-list').replaceChildren(...shop.items.map(item => {
     const button = document.createElement('button');
     button.type = 'button'; button.className = 'workshop-item';
+    button.dataset.shopItem = item.id;
     button.disabled = !item.canBuy;
     button.setAttribute('aria-label', `${item.label} · 부품 ${item.cost}개${item.reason ? ` · ${item.reason}` : ''}`);
     const copy = document.createElement('span');
     const name = document.createElement('strong'); name.textContent = item.label;
     const detail = document.createElement('small'); detail.textContent = item.description;
     copy.append(name, detail);
-    const price = document.createElement('span'); price.className = 'workshop-price'; price.textContent = `◆ ${item.cost}`;
+    const price = document.createElement('span'); price.className = 'workshop-price'; price.textContent = `부품 ${item.cost}`;
     button.append(copy, price);
     button.addEventListener('click', () => {
       const result = world.purchaseUpgrade(item.id);
       if (!result.ok) { $('workshop-message').textContent = result.reason; return; }
       state = world.getState();
       storeJourney(); renderWorkshop(); updateHud();
-      $('workshop-message').textContent = item.id === 'heart' ? '동력통을 장착했습니다. 최대 체력이 늘어납니다.' : `${item.label}를 챙겼습니다.`;
+      $('workshop-message').textContent = item.id === 'heart' ? `최대 체력 ${state.combat.maxHp}칸.` : `${item.label} 1개를 챙겼습니다.`;
       audio.unlock(); audio.reward(item.id === 'capacitor' ? 'capacitor' : 'repair');
     });
     return button;
   }));
+  if (focusedItem && $('workshop-dialog').open) {
+    const replacement = [...$('workshop-list').children].find(button => button.dataset.shopItem === focusedItem && !button.disabled);
+    (replacement || $('workshop-title')).focus({ preventScroll: true });
+  }
 }
 
 function openWorkshop() {
-  if (mode !== 'playing' || state?.inputLocked) return;
-  pause();
+  if (!['playing', 'paused'].includes(mode) || state?.inputLocked) return;
+  if (mode === 'playing') pause();
+  renderWorkshop();
+  $('workshop-dialog').showModal();
   $('workshop-title').focus({ preventScroll: true });
 }
 
@@ -199,19 +215,24 @@ function updateSoundLabel() {
   $('mute-button').setAttribute('aria-pressed', String(save.muted));
   $('mute-button').setAttribute('aria-label', save.muted ? '소리 켜기' : '소리 끄기');
   $('mute-button').textContent = save.muted ? '소리 꺼짐' : '소리 켜짐';
-  $('music-toggle').textContent = save.muted ? '전체 소리 켜기' : '전체 소리 끄기';
+  $('music-toggle').setAttribute('aria-pressed', String(!save.muted));
+  $('sound-state').textContent = save.muted ? '꺼짐' : '켜짐';
 }
 
 function title() {
   clearInputs();
+  document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close());
   disposeWorlds();
   world = null;
   state = null;
   document.body.dataset.encounter = 'false';
+  document.body.dataset.cinematic = 'false';
+  cinematicKey = '';
   audio.setPaused(true);
   $('continue-button').hidden = !save.journey;
   refreshDifficulty();
   setMode('title');
+  (save.journey ? $('continue-button') : $('start-button')).focus({ preventScroll: true });
 }
 
 function disposeWorlds() {
@@ -403,7 +424,6 @@ function checkpointReset() {
   clearInputs();
   for (const [id, cached] of roomWorlds) { if (cached !== world) { cached.destroy(); roomWorlds.delete(id); } }
   state = died ? world.retryAfterDeath() : world.reset({ checkpoint: true });
-  if (world.boss?.stage === 'intro') { world.boss.interactNear(); state = world.getState(); }
   if (world.level.boss) music.restart('boss');
   renderer.snapTo?.(state.player);
   lastEvent = world.eventSequence;
@@ -414,7 +434,7 @@ function checkpointReset() {
   setMode('playing');
   canvas.focus({ preventScroll: true });
   storeJourney();
-  showNotice(died ? `${state.boss?.phase > 1 ? `보스 ${state.boss.phase}단계` : '구역 입구'}에서 다시 시작합니다. 체력 50%.` : state.checkpoint ? '마지막 랜턴으로 돌아왔습니다.' : '구역 입구로 돌아왔습니다.');
+  showNotice(died ? (state.boss?.phase > 1 ? `${state.boss.phase}단계부터 다시 시작` : '구간 입구로 돌아왔습니다') : state.checkpoint ? '랜턴으로 돌아왔습니다' : '입구로 돌아왔습니다', 1800);
   updateHud();
 }
 
@@ -444,6 +464,7 @@ function ending() {
 }
 
 function openChapters() {
+  $('practice-difficulty').value = save.difficulty;
   const list = $('chapter-list');
   list.replaceChildren();
   LEVELS.forEach((level, index) => {
@@ -463,7 +484,7 @@ function openChapters() {
     const record = document.createElement('span');
     record.className = 'chapter-record';
     const best = save.records[level.id];
-    record.textContent = best ? `${level.boss ? '격파' : `◆ ${best.cores}/${level.collectibles.length}`} · ${formatTime(best.time)}` : level.boss ? '보스 도전' : '들어가기';
+    record.textContent = best ? `${level.boss ? '격파' : `${best.cores}/${level.collectibles.length}`} · ${formatTime(best.time)}` : '';
     button.append(number, copy, record);
     button.addEventListener('click', () => startChapter(index, { practice: true }));
     list.append(button);
@@ -513,8 +534,44 @@ function hudTransform(id, value) { const node = $(id); if (node.style.transform 
 function hudClass(node, name, value) { if (node.classList.contains(name) !== value) node.classList.toggle(name, value); }
 function hudData(node, key, value) { const text = String(value); if (node.dataset[key] !== text) node.dataset[key] = text; }
 
+function updateCinematic() {
+  const scene = state?.cinematic;
+  const nextKey = scene ? `${scene.id}:${scene.stage}:${scene.lineIndex}` : '';
+  if (cinematicKey !== nextKey) {
+    clearInputs();
+    if (cinematicKey && !scene) {
+      canvas.focus({ preventScroll: true });
+      storeJourney();
+    }
+    cinematicKey = nextKey;
+  }
+  hudData(document.body, 'cinematic', !!scene);
+  hudHidden('scene-dialogue', !scene);
+  if (scene) {
+    document.querySelector('.scene-line').hidden = scene.stage !== 'dialogue';
+    hudText('scene-speaker', scene.speaker || '');
+    hudText('scene-text', scene.text || '');
+    $('scene-next').disabled = !scene.canAdvance;
+    $('scene-skip').disabled = !scene.canSkip;
+  }
+  hudData(canvas, 'cinematicId', scene?.id || '');
+  hudData(canvas, 'cinematicStage', scene?.stage || '');
+  hudData(canvas, 'cinematicLine', scene?.lineIndex ?? '');
+}
+
+function advanceScene(skip = false) {
+  if (mode !== 'playing' || !state?.cinematic) return;
+  clearInputs();
+  if (skip) world.skipCinematic();
+  else world.advanceCinematic();
+  state = world.getState();
+  updateCinematic();
+  canvas.focus({ preventScroll: true });
+}
+
 function updateHud() {
   if (!state) return;
+  updateCinematic();
   const level = world.level;
   const label = `${state.collected.length} / ${level.collectibles.length}`;
   const time = formatTime(elapsed);
@@ -557,7 +614,7 @@ function updateHud() {
   hudText('parts-count', inventory.parts || 0);
   hudAttribute('workshop-button', 'aria-label', `정비 · 보유 부품 ${inventory.parts || 0}개`);
   $('workshop-button').disabled = !!state.inputLocked || mode !== 'playing';
-  if (mode === 'paused') renderWorkshop();
+  if ($('workshop-dialog').open) renderWorkshop();
   hudData(document.body, 'supplies', inventory.repairKits > 0 || inventory.capacitors > 0);
   hudHidden('supply-controls', inventory.repairKits <= 0 && inventory.capacitors <= 0);
   hudHidden('repair-button', inventory.repairKits <= 0);
@@ -567,7 +624,7 @@ function updateHud() {
   hudAttribute('repair-button', 'aria-label', `수리 키트 ${inventory.repairKits}개 · 체력 2 회복 · H`);
   hudHidden('shield-counter', inventory.capacitors <= 0);
   hudText('shield-count', inventory.capacitors);
-  hudAttribute('shield-counter', 'aria-label', `축전기 ${inventory.capacitors}개 · 접촉과 공격 피해를 한 번씩 막습니다`);
+  hudAttribute('shield-counter', 'aria-label', `방호판 ${inventory.capacitors}개 · 공격 피해 1회 방어`);
   const dash = combat?.dash;
   const dashReady = dash?.ready ?? true;
   const charge = dashReady ? 1 : bound(1 - (dash?.cooldown || 0) / (world.difficulty?.dashCooldown || .72), 0, 1);
@@ -609,6 +666,7 @@ function updateHud() {
     nearbyDevice: nearby?.id || '',
     sequenceSolved: (state.sequenceLocks || []).filter(lock => lock.complete).length,
     sequenceProgress: (state.sequenceLocks || []).map(lock => `${lock.id}:${lock.progress}/${lock.total}`).join(','),
+    pressure: (state.pressureCircuits || []).map(circuit => `${circuit.id}:${Math.round(circuit.pressure)}:${circuit.complete ? 'open' : 'closed'}`).join(','),
     liftMoving: (state.lifts || []).some(lift => Math.abs(lift.velocity?.x || 0) + Math.abs(lift.velocity?.y || 0) > .01),
     fragileBroken: (state.fragiles || []).some(beam => beam.broken),
     steamActive: (state.steamJets || []).some(jet => jet.active),
@@ -628,6 +686,11 @@ function updateHud() {
     inputLocked: !!state.inputLocked,
     bossArena: state.boss?.arena?.mode || '',
     bossMechanisms: (state.boss?.mechanisms || []).map(item => `${item.id}:${item.latched || item.charged || item.active ? 'active' : 'idle'}`).join(','),
+    bossFeedLocks: (state.boss?.mechanisms || []).filter(item => item.kind === 'feedLock' && item.charged).length,
+    bossWeightLatched: (state.boss?.mechanisms || []).some(item => item.kind === 'counterweight' && item.latched),
+    bossRelayCharged: (state.boss?.mechanisms || []).some(item => item.kind === 'relay' && item.charged),
+    bossRequiredGround: (state.boss?.mechanisms || []).find(item => item.kind === 'conductor' && item.required)?.x ?? '',
+    bossX: state.boss ? Math.round(state.boss.x) : '', bossY: state.boss ? Math.round(state.boss.y) : '',
     sfxLoaded: audio.sampleBuffers.size,
     attackCombo: combat?.attack?.combo || '',
     attackCount: world.combat?.attackSerial || 0,
@@ -676,6 +739,8 @@ function processEvents(now) {
       case 'repair': audio.repair(); renderer.burst(event.x, event.y, '#a8d5c8', 15, .8); storeJourney(); break;
       case 'shieldBreak': audio.shieldBreak(); renderer.burst(event.x, event.y, '#b7e4ed', 18, .8); storeJourney(); break;
       case 'guardianIntro': audio.guardianIntro(event.kind || event.emblem); music.duck(.45); break;
+      case 'cinematicStart': clearInputs(); music.duck(.3); break;
+      case 'cinematicEnd': clearInputs(); storeJourney(); break;
       case 'guardianSlam': if (close) { audio.bossImpact(); renderer.burst(event.x, event.y, '#bd996d', 9, .6); } break;
       case 'guardianShield': if (close) { audio.shieldBreak(); renderer.burst(event.x, event.y, '#99ddd5', 14, .65); } break;
       case 'enemyGroupCleared': if (close) audio.gate(true); break;
@@ -836,23 +901,48 @@ function frame(now) {
   if (now >= hurtUntil) $('hit-flash').classList.remove('show');
   if (now >= noticeUntil) $('field-notice').classList.remove('visible');
   music.update(dt);
-  if ($('music-dialog').open) {
-    const playback = musicPreview && music.getClock(musicPreview);
-    $('music-playback').textContent = playback?.playing && playback.ready ? `${MUSIC_SCENES[musicPreview]} · ${formatTime(playback.position)}` : musicPreview ? '음악을 준비하고 있습니다…' : '';
-  }
   requestAnimationFrame(frame);
 }
 
 const gameKeys = new Set(['KeyA', 'KeyD', 'KeyW', 'KeyS', 'KeyE', 'KeyF', 'KeyR', 'KeyH', 'KeyJ', 'KeyZ', 'KeyK', 'ShiftLeft', 'ShiftRight', 'Space', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']);
 addEventListener('keydown', event => {
-  if (document.querySelector('dialog[open]')) return;
+  const openDialog = [...document.querySelectorAll('dialog[open]')].at(-1);
+  const menu = openDialog || (mode === 'paused' ? $('pause-screen') : mode === 'title' ? $('title-screen') : null);
+  if (menu) {
+    const editing = ['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement?.tagName);
+    const buttons = [...menu.querySelectorAll('button:not(:disabled)')].filter(button => !button.hidden && button.getClientRects().length);
+    if (!editing && ['ArrowUp', 'ArrowDown'].includes(event.code) && buttons.length) {
+      event.preventDefault();
+      const index = buttons.indexOf(document.activeElement);
+      const nextIndex = index < 0 ? (event.code === 'ArrowDown' ? 0 : buttons.length - 1) : (index + (event.code === 'ArrowDown' ? 1 : buttons.length - 1)) % buttons.length;
+      buttons[nextIndex].focus({ preventScroll: false });
+      return;
+    }
+    if (!openDialog && mode === 'paused' && event.code === 'Tab' && buttons.length) {
+      const index = buttons.indexOf(document.activeElement);
+      if (event.shiftKey && index <= 0) { event.preventDefault(); buttons.at(-1).focus(); }
+      else if (!event.shiftKey && (index < 0 || index === buttons.length - 1)) { event.preventDefault(); buttons[0].focus(); }
+    }
+    if (openDialog) return;
+  }
+  if (mode === 'playing' && state?.cinematic) {
+    if (['Escape', 'Enter', 'Space', 'KeyF'].includes(event.code)) {
+      if (['Enter', 'Space'].includes(event.code) && document.activeElement?.tagName === 'BUTTON') return;
+      event.preventDefault();
+      if (!event.repeat) advanceScene(event.code === 'Escape');
+    } else if (gameKeys.has(event.code)) event.preventDefault();
+    return;
+  }
   if (event.code === 'Escape') {
+    if (event.repeat) { event.preventDefault(); return; }
     if (mode === 'playing' || mode === 'passage') { event.preventDefault(); pause(); }
     else if (mode === 'paused') { event.preventDefault(); resume(); }
     return;
   }
   if (mode !== 'playing' || !gameKeys.has(event.code)) return;
   event.preventDefault();
+  // A key held through a scene or pause must be released before it can act.
+  if (event.repeat && !keys.has(event.code)) return;
   keys.add(event.code);
   if (event.code === 'Space' && !event.repeat) { jumpQueued = true; touchQueueOwners.delete('jump'); }
   if (event.code === 'KeyF' && !event.repeat) interactQueued = true;
@@ -978,11 +1068,29 @@ document.querySelectorAll('[data-touch]').forEach(button => {
   button.addEventListener('contextmenu', event => event.preventDefault());
 });
 
-$('start-button').addEventListener('click', () => { renderer?.resetPresentation?.(); startChapter(0); });
+$('start-button').addEventListener('click', () => {
+  refreshDifficulty();
+  $('new-game-warning').hidden = !save.journey;
+  $('difficulty-dialog').showModal();
+  document.querySelector(`[data-difficulty="${save.difficulty}"]`).focus();
+});
+$('begin-button').addEventListener('click', () => { renderer?.resetPresentation?.(); startChapter(0); });
 document.querySelectorAll('[data-difficulty]').forEach(button => button.addEventListener('click', () => {
   save.difficulty = normaliseDifficulty(button.dataset.difficulty); refreshDifficulty(); persist();
 }));
 $('workshop-button').addEventListener('click', openWorkshop);
+$('pause-workshop-button').addEventListener('click', openWorkshop);
+$('workshop-dialog').addEventListener('close', () => { if (mode === 'paused') $('pause-workshop-button').focus({ preventScroll: true }); });
+$('scene-next').addEventListener('click', () => advanceScene());
+$('scene-skip').addEventListener('click', () => advanceScene(true));
+$('practice-difficulty').addEventListener('change', event => {
+  save.difficulty = normaliseDifficulty(event.target.value); refreshDifficulty(); persist();
+});
+$('hints-toggle').checked = save.showHints !== false;
+document.body.dataset.hints = String(save.showHints !== false);
+$('hints-toggle').addEventListener('change', event => {
+  save.showHints = event.target.checked; document.body.dataset.hints = String(save.showHints); persist();
+});
 $('motion-toggle').checked = reducedMotion;
 $('motion-toggle').addEventListener('change', event => {
   reducedMotion = event.target.checked; save.reducedMotion = reducedMotion; persist();
@@ -994,8 +1102,6 @@ $('credits-button').addEventListener('click', () => $('credits-dialog').showModa
 $('pause-button').addEventListener('click', pause);
 $('resume-button').addEventListener('click', resume);
 $('restart-button').addEventListener('click', checkpointReset);
-$('pause-help-button').addEventListener('click', () => $('help-dialog').showModal());
-$('pause-chapters-button').addEventListener('click', openChapters);
 $('interact-button').addEventListener('click', () => { if (mode === 'playing') { interactQueued = true; canvas.focus({ preventScroll: true }); } });
 $('repair-button').addEventListener('click', () => { if (mode === 'playing') { repairQueued = true; canvas.focus({ preventScroll: true }); } });
 $('home-button').addEventListener('click', title);
@@ -1005,7 +1111,7 @@ $('reload-button').addEventListener('click', () => location.reload());
 function toggleSound() {
   save.muted = !save.muted;
   audio.unlock(); audio.setMuted(save.muted); music.setMuted(save.muted); music.unlock(); updateSoundLabel(); persist();
-  if ($('music-dialog').open) $('music-status').textContent = save.muted ? '전체 소리를 껐습니다. 보스의 박자는 계속 유지됩니다.' : '소리를 켰습니다.';
+  if ($('music-dialog').open) $('music-status').textContent = save.muted ? '소리 꺼짐' : '소리 켜짐';
 }
 $('mute-button').addEventListener('click', toggleSound);
 $('music-toggle').addEventListener('click', toggleSound);
@@ -1021,25 +1127,12 @@ addEventListener('resize', () => {
 addEventListener('orientationchange', pause);
 addEventListener('pagehide', () => { clearInputs(); audio.setPaused(true); music.setPaused(true); });
 
-function refreshMusicMenu() {
-  for (const key of Object.keys(MUSIC_SCENES)) {
-    const info = music.info(key);
-    $(`track-name-${key}`).textContent = info ? `${info.failed ? '재생 불가 · ' : ''}${info.name}` : '아직 선택한 음악 없음';
-    $(`track-preview-${key}`).disabled = !info || info.failed;
-    $(`track-remove-${key}`).hidden = !info?.local;
-    $(`track-preview-${key}`).textContent = musicPreview === key ? '듣기 중지' : '미리 듣기';
-  }
-}
 function openMusic() {
-  musicMenuPosition = music.capturePosition();
-  refreshMusicMenu();
   $('music-volume').value = Math.round(save.musicVolume * 100);
   $('music-volume-value').textContent = `${Math.round(save.musicVolume * 100)}%`;
   $('sfx-volume').value = Math.round(save.sfxVolume * 100);
   $('sfx-volume-value').textContent = `${Math.round(save.sfxVolume * 100)}%`;
-  $('music-status').textContent = save.muted ? '현재 전체 소리가 꺼져 있습니다. 아래의 전체 소리 켜기를 눌러 주세요.' : '네 곡이 준비되어 있습니다. 직접 만든 곡으로 바꾸는 경우 이 브라우저에만 적용됩니다.';
   $('music-dialog').showModal();
-  syncMusic();
   music.unlock();
 }
 for (const id of ['music-button', 'pause-music-button']) $(id).addEventListener('click', openMusic);
@@ -1048,44 +1141,10 @@ $('sfx-volume').addEventListener('input', event => {
   $('sfx-volume-value').textContent = `${Math.round(save.sfxVolume * 100)}%`;
   audio.setVolume(save.sfxVolume); persist();
 });
-music.onchange = refreshMusicMenu;
-for (const key of Object.keys(MUSIC_SCENES)) {
-  $(`track-file-${key}`).addEventListener('change', async event => {
-    const file = event.target.files?.[0];
-    if (!file) return;
-    event.target.disabled = true;
-    $('music-status').textContent = '음악을 준비하고 있습니다…';
-    try {
-      const result = await music.importFile(key, file);
-      $('music-status').textContent = result.saved ? '곡을 넣었습니다. 미리 듣거나 게임에서 만나 보세요.' : '곡을 넣었습니다. 현재 브라우저에서는 다음 방문까지 보관할 수 없어 이번 실행에서만 들을 수 있습니다.';
-    } catch (error) { $('music-status').textContent = error.message; }
-    finally { event.target.disabled = false; event.target.value = ''; refreshMusicMenu(); }
-  });
-  $(`track-preview-${key}`).addEventListener('click', () => {
-    musicPreview = musicPreview === key ? null : key;
-    syncMusic();
-    music.unlock();
-    refreshMusicMenu();
-  });
-  $(`track-remove-${key}`).addEventListener('click', async () => {
-    try {
-      await music.remove(key);
-      if (musicPreview === key) musicPreview = null;
-      syncMusic(); refreshMusicMenu();
-      $('music-status').textContent = '이 장면을 원래 음악으로 되돌렸습니다.';
-    } catch { $('music-status').textContent = '음악을 지우지 못했습니다. 잠시 후 다시 시도해 주세요.'; }
-  });
-}
 $('music-volume').addEventListener('input', event => {
   save.musicVolume = bound(Number(event.target.value) / 100, 0, 1);
   $('music-volume-value').textContent = `${event.target.value}%`;
   music.setVolume(save.musicVolume); music.unlock(); persist();
-});
-$('music-dialog').addEventListener('close', () => {
-  musicPreview = null;
-  music.restorePosition(musicMenuPosition);
-  musicMenuPosition = null;
-  syncMusic(); refreshMusicMenu();
 });
 
 async function loadAssets() {
