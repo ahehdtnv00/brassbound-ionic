@@ -26,7 +26,7 @@ weight.rewardPickups.push(reward('sw-repair-kit', 940, 620, 'repair', { plateId:
 weight.puzzleClues.push({ id: 'sw-weight-clue', kind: 'weight', x: 650, y: 430, plateId: 'sw-scale', requiredCount: 1, text: '추를 남겨 두세요.' });
 weight.tutorials.push({ x: 440, y: 465, text: '상자 → 저울 → 수리 키트', kind: 'weight' });
 
-const sequence = base('service-sequence', '끊어진 신호실', 1180, '두 명판을 함께 읽으세요. I보다 III가 먼저, II는 마지막입니다. 순서를 찾아 밸브를 돌리면 보호막을 얻습니다.');
+const sequence = base('service-sequence', '끊어진 신호실', 1180, '두 명판을 함께 읽으세요. I보다 III가 먼저, II는 마지막입니다. 순서를 찾아 밸브를 돌리면 방호판을 얻습니다.');
 sequence.solids.push(floor('ss-floor', 0, 1180));
 sequence.levers.push(...[['i', 'I', 370], ['ii', 'II', 535], ['iii', 'III', 700]].map(([id, glyph, x]) => lever(`ss-valve-${id}`, x, 620, { kind: 'valve', glyph, label: `밸브 ${glyph}` })));
 sequence.sequenceLocks.push({ id: 'ss-order', levers: ['ss-valve-iii', 'ss-valve-i', 'ss-valve-ii'] });
@@ -42,7 +42,7 @@ belt.plates.push(plate('sb-scale', 1050));
 belt.rewardPickups.push(reward('sb-repair-kit', 1230, 620, 'repair', { plateId: 'sb-scale', leverIds: ['sb-direction'] }));
 belt.puzzleClues.push({ id: 'sb-flow-clue', kind: 'direction', x: 310, y: 430, leverId: 'sb-direction', text: '화물을 오른쪽으로' });
 
-const hoist = base('service-hoist', '상층 화물 보관소', 1460, '화물과 함께 승강기에 올라 F. 위층 저울에 주물을 남기면 축전기를 꺼낼 수 있습니다.');
+const hoist = base('service-hoist', '상층 화물 보관소', 1460, '화물과 함께 승강기에 올라 F. 위층 저울에 주물을 남기면 방호판을 꺼낼 수 있습니다.');
 hoist.solids.push(floor('sh-start', 0, 280), floor('sh-under-belt', 280, 520, 660), floor('sh-shaft', 520, 700, 720), floor('sh-upper', 700, 1460, 430));
 hoist.props.push(cargo('sh-cargo', 350));
 hoist.conveyors.push({ id: 'sh-loading-belt', x: 400, y: 630, w: 240, h: 20, speed: 85 });
@@ -89,7 +89,7 @@ for (const [room, levelId, levelName, supportId, fixture] of connections) {
   });
   const kind = room.rewardPickups[0].kind;
   room.optionalChallenge = true;
-  room.rewardLabel = kind === 'repair' ? '수리 키트 1개 · 체력 2 회복' : '보호막 1개 · 피해 한 번 방어';
+  room.rewardLabel = kind === 'repair' ? '수리 키트 1개 · 체력 2 회복' : '방호판 1개 · 피해 한 번 방어';
   room.objective = `${room.rewardLabel} — 언제든 입구 토관으로 돌아갈 수 있습니다.`;
 }
 
