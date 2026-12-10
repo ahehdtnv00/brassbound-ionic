@@ -56,9 +56,7 @@ button:not(:disabled) { touch-action: manipulation; }
 .shield-counter > span { font-size: 22px; }
 #sfx-volume { width: 100%; margin: 18px 0 0; accent-color: #a8d5c8; cursor: pointer; }
 body[data-mode='passage'] .screen-art { visibility: hidden; }
-body[data-mode='passage'] .game-frame::after { content: ''; position: absolute; inset: 0; z-index: 20; background: #061019; animation: pipe-entry .3s ease-in both; pointer-events: none; }
 body[data-side-room='true'] .journey-track { display: none; }
-@keyframes pipe-entry { from { opacity: 0; } to { opacity: 1; } }
 strong { font-weight: 500; }
 ::selection { color: var(--navy); background: var(--brass-light); }
 #game-shell { position: relative; isolation: isolate; width: 100%; min-height: 100svh; }

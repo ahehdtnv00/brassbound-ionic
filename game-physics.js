@@ -1,9 +1,9 @@
 // BRASSBOUND physics. Matter handles contact, mass, friction and hinges;
 // the controller supplies a limited walking force and a unilateral cable.
-import { BossEncounter } from './game-boss.js?v=4.1.0';
-import { CombatSystem } from './game-combat.js?v=4.1.0';
-import { EnemyDirector } from './game-enemies.js?v=4.1.0';
-import { normaliseRunState } from './game-run.js?v=4.1.0';
+import { BossEncounter } from './game-boss.js?v=4.2.0';
+import { CombatSystem } from './game-combat.js?v=4.2.0';
+import { EnemyDirector } from './game-enemies.js?v=4.2.0';
+import { normaliseRunState } from './game-run.js?v=4.2.0';
 
 const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, Number.isFinite(v) ? v : a));
 const finite = (v, fallback = 0) => Number.isFinite(v) ? v : fallback;
@@ -81,6 +81,8 @@ export class PhysicsWorld {
     this.jumpHeld = false;
     this.interactHeld = false;
     this.interactBuffer = 0;
+    this.pipeHeld = false;
+    this.pipeBuffer = 0;
     this.ignoreGroundUntil = 0;
     this.events = [];
     this.pendingEvents = [];
@@ -120,6 +122,12 @@ export class PhysicsWorld {
       const body = M.Bodies.rectangle(s.x, s.y, s.w, s.h, { isStatic: true, angle: finite(s.angle), friction: .48, restitution: .02 });
       this._add(body, { ...s, id: s.id || `solid-${i}`, kind: s.kind || 'stone', w: s.w, h: s.h, magnetic: !!s.magnetic });
     });
+    for (const portal of this.portals.filter(item => item.kind === 'pipe' && item.pipe)) {
+      const { rimY, baseY, width } = portal.pipe;
+      portal.bodyId = `${portal.id}-body`;
+      const body = M.Bodies.rectangle(portal.x, (rimY + baseY) / 2, width, baseY - rimY, { isStatic: true, friction: .55, restitution: 0 });
+      this._add(body, { id: portal.bodyId, kind: 'pipe', portalId: portal.id, w: width, h: baseY - rimY, magnetic: false });
+    }
     (this.level.props || []).forEach((p, i) => this._makeProp(p, i));
     (this.level.conveyors || []).forEach((c, i) => {
       const baseSpeed = clamp(finite(c.speed, 85), -240, 240);
@@ -388,18 +396,64 @@ export class PhysicsWorld {
     }
   }
 
+  _portalInRange(portal) {
+    if (!this.player) return false;
+    if (portal.kind !== 'pipe' || !portal.pipe) return distance(this.player.position, portal) <= portal.radius;
+    const body = this.bodyById.get(portal.bodyId);
+    return !!body && this.grounded && Math.abs(this.player.position.x - portal.x) <= 28
+      && Math.abs(materialBounds(this.player).max.y - portal.pipe.rimY) <= 6
+      && this._standsOn(this.player, body);
+  }
+
+  _enterPortal(portal) {
+    this.interactBuffer = 0;
+    this.pipeBuffer = 0;
+    this.portalPending = true;
+    this.releaseGrapple();
+    this._emit('portal', { id: portal.id, roomId: portal.roomId, return: !!portal.return, x: portal.x, y: portal.y });
+    return true;
+  }
+
+  _tryPipe() {
+    if (this.inputLocked) return false;
+    const portal = this.portals.find(item => item.kind === 'pipe' && this._portalInRange(item));
+    return portal ? this._enterPortal(portal) : false;
+  }
+
+  arriveAtPortal(id) {
+    const portal = this.portals.find(item => item.id === id && item.kind === 'pipe' && item.pipe);
+    if (!portal || !this.player || !this.engine) return this.getState();
+    this.releaseGrapple(false);
+    this.clearInputState();
+    // Travel ends with a stationary emergence, even if the departure press
+    // interrupted a dash or wrench swing. Ordinary pause still preserves them.
+    this.combat.dashRemaining = 0;
+    this.combat.attack = null;
+    const body = this.player;
+    this.M.Body.setAngle(body, 0);
+    const feetOffset = materialBounds(body).max.y - body.position.y;
+    this.M.Body.setPosition(body, { x: portal.x, y: portal.pipe.rimY - feetOffset });
+    this.M.Body.setVelocity(body, { x: 0, y: 0 });
+    this.M.Body.setAngularVelocity(body, 0);
+    body.force.x = 0; body.force.y = 0; body.torque = 0;
+    body.positionImpulse.x = 0; body.positionImpulse.y = 0;
+    body.constraintImpulse.x = 0; body.constraintImpulse.y = 0; body.constraintImpulse.angle = 0;
+    this.grounded = true;
+    this.coyote = PHYSICS.coyoteSeconds;
+    this.ignoreGroundUntil = 0;
+    this.ridingLift = null;
+    this.accumulator = 0;
+    return this.getState();
+  }
+
   _tryInteract() {
     if (this.portalPending) return false;
     if (this.boss?.interactNear?.()) { this.interactBuffer = 0; return true; }
     if (this.inputLocked) return false;
     const nearest = this.levers.filter(lever => lever.enabled !== false).map(lever => ({ lever, distance: distance(this.player.position, lever) })).filter(item => item.distance <= item.lever.radius).sort((a, b) => a.distance - b.distance)[0]?.lever;
-    const portal = this.portals.filter(item => distance(this.player.position, item) <= item.radius).sort((a, b) => distance(this.player.position, a) - distance(this.player.position, b))[0];
+    const portal = this.portals.filter(item => this._portalInRange(item)).sort((a, b) => distance(this.player.position, a) - distance(this.player.position, b))[0];
     if (portal && (!nearest || distance(this.player.position, portal) < distance(this.player.position, nearest))) {
-      this.interactBuffer = 0;
-      this.portalPending = true;
-      this.releaseGrapple();
-      this._emit('portal', { id: portal.id, roomId: portal.roomId, return: !!portal.return, x: portal.x, y: portal.y });
-      return true;
+      return this._enterPortal(portal);
     }
     if (!nearest) return false;
     this.interactBuffer = 0;
@@ -435,6 +489,7 @@ export class PhysicsWorld {
   clearInputState() {
     this.jumpBuffer = 0; this.jumpHeld = false;
     this.interactBuffer = 0; this.interactHeld = false;
+    this.pipeBuffer = 0; this.pipeHeld = false;
     this.combat?.clearInputState();
   }
 
@@ -467,6 +522,8 @@ export class PhysicsWorld {
     this.jumpHeld = jumping;
     if (input.interactPressed && !this.interactHeld) this.interactBuffer = PHYSICS.interactBufferSeconds;
     this.interactHeld = !!input.interactPressed;
+    if (input.pipePressed && !this.pipeHeld) this.pipeBuffer = PHYSICS.interactBufferSeconds;
+    this.pipeHeld = !!input.pipePressed;
     this.combat.queueInput(input);
     this.accumulator = Math.min(.25, this.accumulator + clamp(dt, 0, .25));
     const move = clamp(input.move ?? input.axisX ?? 0, -1, 1);
@@ -494,6 +551,9 @@ export class PhysicsWorld {
       this.combat.attackHeld = false; this.combat.dashHeld = false;
     }
     this.combat.beforeStep(dt, move);
+    if (this.pipeBuffer > 0) {
+      if (!this._tryPipe()) this.pipeBuffer = Math.max(0, this.pipeBuffer - dt);
+    }
     if (this.interactBuffer > 0) {
       if (!this._tryInteract()) this.interactBuffer = Math.max(0, this.interactBuffer - dt);
     }
@@ -858,7 +918,7 @@ export class PhysicsWorld {
       combat: this.combat?.getState() || null,
       enemies: this.enemies?.getState() || [],
       inputLocked: this.inputLocked, sideRoom: !!this.level.sideRoom,
-      portals: this.portals.map(portal => ({ ...portal, inRange: !!p && distance(p.position, portal) <= portal.radius, completed: (portal.rewardIds || []).some(id => this.claimedRewards.has(id)) })),
+      portals: this.portals.map(portal => ({ ...portal, inRange: this._portalInRange(portal), completed: (portal.rewardIds || []).some(id => this.claimedRewards.has(id)) })),
       rewardPickups: this.rewardPickups.map(reward => ({ ...reward, available: this.rewardAvailable(reward), collected: this.claimedRewards.has(reward.id) })),
       collectibles: this.collectibles.map(c => ({ ...c, collected: this.collected.has(c.id) })),
       collected: [...this.collected], checkpoint: this.checkpoint ? { ...this.checkpoint } : null,

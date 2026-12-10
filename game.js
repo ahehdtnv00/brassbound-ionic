@@ -1,10 +1,10 @@
-import { PhysicsWorld, PHYSICS } from './game-physics.js?v=4.1.0';
-import { GameRenderer } from './game-renderer.js?v=4.1.0';
-import { GameAudio } from './game-audio.js?v=4.1.0';
-import { GameMusic, MUSIC_SCENES } from './game-music.js?v=4.1.0';
-import { LEVELS } from './levels.js?v=4.1.0';
-import { BONUS_ROOMS } from './bonus-rooms.js?v=4.1.0';
-import { normaliseRunState } from './game-run.js?v=4.1.0';
+import { PhysicsWorld, PHYSICS } from './game-physics.js?v=4.2.0';
+import { GameRenderer } from './game-renderer.js?v=4.2.0';
+import { GameAudio } from './game-audio.js?v=4.2.0';
+import { GameMusic, MUSIC_SCENES } from './game-music.js?v=4.2.0';
+import { LEVELS } from './levels.js?v=4.2.0';
+import { BONUS_ROOMS } from './bonus-rooms.js?v=4.2.0';
+import { normaliseRunState } from './game-run.js?v=4.2.0';
 
 const $ = id => document.getElementById(id);
 const canvas = $('game');
@@ -62,7 +62,8 @@ let queuedAttackFacing = null;
 let attackPointer = null;
 let sectionIndex = -1, musicPreview = null;
 let musicMenuPosition = null, hurtUntil = 0;
-let repairQueued = false, practiceMode = false, roomParent = null, pendingRoom = null;
+let repairQueued = false, pipeQueued = false, practiceMode = false, roomParent = null, pendingRoom = null;
+let pipeTransit = null, pausedMode = 'playing';
 const roomWorlds = new Map();
 const keys = new Set();
 const touchPointers = new Map();
@@ -92,6 +93,7 @@ function clearInputs() {
   keys.clear();
   jumpQueued = false;
   interactQueued = false;
+  pipeQueued = false;
   attackQueued = false;
   queuedAttackFacing = null;
   dashQueued = false;
@@ -132,7 +134,7 @@ function disposeWorlds() {
   for (const cached of roomWorlds.values()) cached.destroy();
   roomWorlds.clear();
   roomParent?.world.destroy();
-  roomParent = null; pendingRoom = null;
+  roomParent = null; pendingRoom = null; pipeTransit = null;
   world?.destroy();
 }
 
@@ -183,7 +185,7 @@ function enterBonus(event) {
   if (roomParent || !BONUS_ROOMS[event.roomId]) { world.portalPending = false; return; }
   const mainWorld = world, runState = mainWorld.exportRunState();
   clearInputs();
-  roomParent = { world: mainWorld, elapsed, sectionIndex, level: mainWorld.level };
+  roomParent = { world: mainWorld, elapsed, sectionIndex, level: mainWorld.level, portalId: event.id };
   mainWorld.portalPending = false;
   const room = BONUS_ROOMS[event.roomId];
   const cached = roomWorlds.get(event.roomId);
@@ -195,6 +197,8 @@ function enterBonus(event) {
     window.Matter.Body.setPosition(world.player, { ...room.spawn });
     window.Matter.Body.setVelocity(world.player, { x: 0, y: 0 });
   }
+  const returnPipe = world.portals.find(portal => portal.return);
+  if (returnPipe) world.arriveAtPortal(returnPipe.id);
   roomWorlds.set(event.roomId, world);
   state = world.getState(); lastEvent = world.eventSequence; lastHud = ''; sectionIndex = -1;
   renderer.setLevel(room); renderer.snapTo(state.player);
@@ -202,7 +206,6 @@ function enterBonus(event) {
   $('chapter-number').textContent = '정비 배관';
   $('chapter-objective').textContent = '';
   audio.setPaused(false);
-  audio.roomTransition(true);
   world.combat.grantInvulnerability(.5);
 }
 
@@ -214,6 +217,7 @@ function leaveBonus() {
   roomParent = null; world = parent.world;
   world.portalPending = false;
   world.applyRunState(runState); world.combat.grantInvulnerability(.65);
+  if (parent.portalId) world.arriveAtPortal(parent.portalId);
   const returnedProgress = world.commitReturnProgress();
   if (!practiceMode) {
     save.journey = { levelId: world.level.id, runState: normaliseRunState(world.entryRunState), checkpoint: returnedProgress, elapsed };
@@ -224,16 +228,55 @@ function leaveBonus() {
   $('chapter-name').textContent = parent.level.name;
   $('chapter-number').textContent = `${String(chapterIndex + 1).padStart(2, '0')} / ${String(LEVELS.length).padStart(2, '0')}`;
   audio.setPaused(false);
-  audio.roomTransition(false);
+}
+
+function beginPipeTravel(event) {
+  if (pipeTransit) return;
+  pendingRoom = event;
+  pipeTransit = { stage: 'enter', portalId: event.id, progress: 0, elapsed: 0, duration: .72, fromX: state.player.x, fromY: state.player.y };
+  clearInputs();
+  setMode('passage');
+  audio.pipeTravel(true);
+}
+
+function advancePipeTravel(dt) {
+  if (!pipeTransit || document.hidden) return;
+  pipeTransit.elapsed += dt;
+  pipeTransit.progress = bound(pipeTransit.elapsed / pipeTransit.duration, 0, 1);
+  if (pipeTransit.progress < 1) return;
+  if (pipeTransit.stage === 'enter') {
+    const request = pendingRoom;
+    const destinationId = request?.return ? roomParent?.portalId : BONUS_ROOMS[request?.roomId]?.portals.find(portal => portal.return)?.id;
+    const previousWorld = world;
+    pendingRoom = null;
+    if (request?.return) leaveBonus(); else if (request) enterBonus(request);
+    if (world === previousWorld || !destinationId) {
+      pipeTransit = null; world.portalPending = false; state = world.getState();
+      clearInputs(); setMode('playing'); canvas.focus({ preventScroll: true });
+      return;
+    }
+    world.portalPending = true;
+    state = world.getState();
+    pipeTransit = { stage: 'exit', portalId: destinationId, progress: 0, elapsed: 0, duration: .58, fromX: state.player.x, fromY: state.player.y };
+    audio.pipeTravel(false);
+  } else {
+    pipeTransit = null;
+    world.portalPending = false;
+    world.combat.grantInvulnerability(.45);
+    clearInputs(); state = world.getState();
+    setMode('playing'); canvas.focus({ preventScroll: true });
+  }
 }
 
 function pause() {
-  if (mode !== 'playing') return;
+  if (mode !== 'playing' && mode !== 'passage') return;
+  pausedMode = mode;
   world?.clearInputState?.();
   // Keep an attached cable while paused, but never leave a held input running.
   keys.clear();
   jumpQueued = false;
   interactQueued = false;
+  pipeQueued = false;
   attackQueued = false;
   queuedAttackFacing = null;
   dashQueued = false;
@@ -257,13 +300,14 @@ function resume() {
   music.unlock();
   grappleSource = world?.rope ? 'auto' : null;
   previousFrame = performance.now();
-  setMode('playing');
+  setMode(pausedMode === 'passage' && pipeTransit ? 'passage' : 'playing');
   canvas.focus({ preventScroll: true });
   if (world?.rope) announce('매달린 줄을 유지했습니다.');
 }
 
 function checkpointReset() {
   if (!world) return;
+  pipeTransit = null; pendingRoom = null;
   clearInputs();
   for (const [id, cached] of roomWorlds) { if (cached !== world) { cached.destroy(); roomWorlds.delete(id); } }
   state = world.reset({ checkpoint: true });
@@ -358,7 +402,7 @@ function tryAutoGrapple() {
 function nearbyDevice() {
   if (!state) return null;
   if (state.boss?.interaction?.inRange) return { ...state.boss.interaction, deviceKind: 'boss' };
-  return [...(state.levers || []), ...(state.portals || []).map(portal => ({ ...portal, deviceKind: 'portal' }))].filter(lever => lever.enabled !== false && Math.hypot(lever.x - state.player.x, lever.y - state.player.y) <= (lever.radius || 95))
+  return [...(state.levers || []), ...(state.portals || []).filter(portal => portal.inRange).map(portal => ({ ...portal, deviceKind: 'portal' }))].filter(lever => lever.enabled !== false && (lever.deviceKind === 'portal' || Math.hypot(lever.x - state.player.x, lever.y - state.player.y) <= (lever.radius || 95)))
     .sort((a, b) => Math.hypot(a.x - state.player.x, a.y - state.player.y) - Math.hypot(b.x - state.player.x, b.y - state.player.y))[0] || null;
 }
 
@@ -402,8 +446,9 @@ function updateHud() {
   hudHidden('interact-button', !nearby || mode !== 'playing');
   if (nearby) {
     const isValve = (state.sequenceLocks || []).some(lock => lock.levers.includes(nearby.id));
-    const action = nearby.deviceKind === 'portal' ? (nearby.return ? '본선으로' : '배관 안으로') : nearby.deviceKind === 'boss' ? nearby.label : isValve ? `밸브 ${nearby.label || nearby.glyph || ''}` : nearby.label || '레버';
-    hudText('interact-button', `${coarsePointer.matches ? '' : 'F · '}${action}`);
+    const action = nearby.deviceKind === 'portal' ? (nearby.return ? '본선으로' : '들어가기') : nearby.deviceKind === 'boss' ? nearby.label : isValve ? `밸브 ${nearby.label || nearby.glyph || ''}` : nearby.label || '레버';
+    const input = nearby.deviceKind === 'portal' ? '↓ · ' : 'F · ';
+    hudText('interact-button', `${coarsePointer.matches ? '' : input}${action}`);
   }
   const combat = state.combat;
   const playerHp = Math.max(0, combat?.hp ?? state.player.hp ?? state.boss?.playerHp ?? 5);
@@ -486,6 +531,8 @@ function updateHud() {
     attackCount: world.combat?.attackSerial || 0,
     enemyTops: (state.enemies || []).map(enemy => `${enemy.id}:${enemy.topArmor || ''}`).join(','),
     attachedLevers: (state.levers || []).filter(lever => lever.parentLiftId).map(lever => `${lever.id}:${Math.round(lever.x)},${Math.round(lever.y)}`).join(','),
+    pipeStage: pipeTransit?.stage || '', pipeProgress: pipeTransit ? Number(pipeTransit.progress.toFixed(3)) : '',
+    pipeReady: (state.portals || []).find(portal => portal.inRange)?.id || '',
   };
   for (const [key, value] of Object.entries(readout)) hudData(canvas, key, value);
 }
@@ -516,8 +563,7 @@ function processEvents(now) {
         if (!practiceMode && !roomParent && save.journey) { save.journey.checkpoint = world.exportCheckpoint(); save.journey.elapsed = elapsed; persist(); }
         announce('진행 저장'); break;
       case 'portal':
-        pendingRoom = event; travelAt = now + 300;
-        clearInputs(); setMode('passage');
+        beginPipeTravel(event);
         break;
       case 'reward': audio.reward(event.kind); renderer.burst(event.x, event.y, '#a8d5c8', 18, .8); break;
       case 'repair': audio.repair(); renderer.burst(event.x, event.y, '#a8d5c8', 15, .8); break;
@@ -611,6 +657,7 @@ function frame(now) {
       jump: keys.has('Space') || touchDown('jump'),
       jumpPressed: jumpQueued,
       interactPressed: interactQueued,
+      pipePressed: pipeQueued,
       attack: attackPointer !== null || keys.has('KeyJ') || keys.has('KeyZ') || touchDown('attack'),
       attackPressed: attackQueued,
       attackFacing: attackPointer !== null && pointer ? Math.sign(pointer.x - state.player.x) || state.player.facing : queuedAttackFacing ?? undefined,
@@ -626,6 +673,7 @@ function frame(now) {
     state = world.update(dt, input);
     jumpQueued = false;
     interactQueued = false;
+    pipeQueued = false;
     attackQueued = false;
     queuedAttackFacing = null;
     dashQueued = false;
@@ -637,16 +685,12 @@ function frame(now) {
   else if (mode === 'travel' && now >= travelAt) {
     if (chapterIndex === LAST_CHAPTER) ending();
     else startChapter(chapterIndex + 1, { runState: world.exportRunState(), practice: practiceMode });
-  } else if (mode === 'passage' && now >= travelAt) {
-    const request = pendingRoom; pendingRoom = null;
-    if (request?.return) leaveBonus(); else if (request) enterBonus(request);
-    setMode('playing'); canvas.focus({ preventScroll: true });
-  }
+  } else if (mode === 'passage') advancePipeTravel(dt);
   if (world && state && ['playing', 'paused', 'dying', 'travel', 'passage', 'ending'].includes(mode)) {
     if (pointerClient) pointer = renderer.toWorld(pointerClient.x, pointerClient.y);
     const candidate = pointer && world.findGrappleTarget(pointer.x, pointer.y);
     const aimTarget = candidate ? { id: candidate.id, kind: candidate.kind, point: { ...candidate.point }, reach: candidate.reach } : null;
-    renderer.draw(state, mode === 'paused' ? 0 : dt, { pointer, aimTarget, grappleSource, mode, reducedMotion });
+    renderer.draw(state, mode === 'paused' ? 0 : dt, { pointer, aimTarget, grappleSource, mode, reducedMotion, pipeTransit });
     updateHud();
   }
   if (now >= hurtUntil) $('hit-flash').classList.remove('show');
@@ -662,7 +706,7 @@ const gameKeys = new Set(['KeyA', 'KeyD', 'KeyW', 'KeyS', 'KeyE', 'KeyF', 'KeyR'
 addEventListener('keydown', event => {
   if (document.querySelector('dialog[open]')) return;
   if (event.code === 'Escape') {
-    if (mode === 'playing') { event.preventDefault(); pause(); }
+    if (mode === 'playing' || mode === 'passage') { event.preventDefault(); pause(); }
     else if (mode === 'paused') { event.preventDefault(); resume(); }
     return;
   }
@@ -671,6 +715,7 @@ addEventListener('keydown', event => {
   keys.add(event.code);
   if (event.code === 'Space' && !event.repeat) jumpQueued = true;
   if (event.code === 'KeyF' && !event.repeat) interactQueued = true;
+  if (['KeyS', 'ArrowDown'].includes(event.code) && !event.repeat && !world?.rope) pipeQueued = true;
   if (['KeyJ', 'KeyZ'].includes(event.code) && !event.repeat) { attackQueued = true; queuedAttackFacing = null; }
   if (['ShiftLeft', 'ShiftRight', 'KeyK'].includes(event.code) && !event.repeat) dashQueued = true;
   if (event.code === 'KeyH' && !event.repeat) repairQueued = true;
@@ -882,9 +927,10 @@ async function loadAssets() {
     ['interior', './assets/tower-interior.png'],
     ['roof', './assets/tower-roof.png'],
     ['cover', './assets/cover.png'],
+    ['pipe', './assets/service-pipe.png'],
   ];
   let loaded = 0;
-  const metadata = [['repairerMeta', './assets/repairer-atlas.json'], ['objectsMeta', './assets/objects-atlas.json'], ['mechanismsMeta', './assets/mechanisms-atlas.json'], ['bossMeta', './assets/boss-atlas.json'], ['heartMeta', './assets/heart-atlas.json'], ['enemiesMeta', './assets/enemies-atlas.json'], ['bossBeatMap', './music/boss-beats.json']];
+  const metadata = [['repairerMeta', './assets/repairer-atlas.json'], ['objectsMeta', './assets/objects-atlas.json'], ['mechanismsMeta', './assets/mechanisms-atlas.json'], ['bossMeta', './assets/boss-atlas.json'], ['heartMeta', './assets/heart-atlas.json'], ['enemiesMeta', './assets/enemies-atlas.json'], ['pipeMeta', './assets/service-pipe.json'], ['bossBeatMap', './music/boss-beats.json']];
   const progress = () => { $('loading-detail').textContent = `${++loaded} / ${items.length + metadata.length}`; };
   await Promise.all([
     ...items.map(async ([key, path]) => {

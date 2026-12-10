@@ -147,6 +147,7 @@ export class GameRenderer {
     this.lastState = state;
     this.reducedMotion = !!options.reducedMotion;
     const playing = (options.mode || 'playing') === 'playing';
+    const pipeTransit = this._pipeTransitPose(state, options.pipeTransit);
     const step = clamp(Number.isFinite(dt) ? dt : 0, 0, .08);
     const animationStep = playing ? step : 0;
     this._updateGuidance(state, options);
@@ -182,7 +183,7 @@ export class GameRenderer {
       this._chain({ x: anchor.x + 8, y: Math.max(0, this.camera.y - 12) }, { x: anchor.x + 8, y: anchor.y - 30 }, true);
     }
     for (const body of state.bodies || []) {
-      if (body.isStatic && body.kind !== 'door' && body.kind !== 'plate' && !body.id.startsWith('wall-')) this._body(body);
+      if (body.isStatic && body.kind !== 'door' && body.kind !== 'plate' && body.kind !== 'pipe' && !body.id.startsWith('wall-')) this._body(body);
     }
     this._bossArena(state.boss);
     for (const conveyor of state.conveyors || []) this._conveyor(conveyor);
@@ -207,10 +208,14 @@ export class GameRenderer {
     for (const jet of steamJets) this._steamJet(jet, animationStep);
     for (const anchor of state.anchors || []) if (anchor.kind !== 'bossCore' && anchor.kind !== 'bossMechanism') this._anchor(anchor, state);
     for (const core of state.collectibles || []) if (!core.collected) this._core(core);
-    this._rope(state.rope);
-    this._dashAfterimages();
-    this._player(state.player, state.rope, state.dead);
-    this._wrench(state.player, state.combat?.attack);
+    if (pipeTransit) {
+      this._pipeTraveller(pipeTransit);
+    } else {
+      this._rope(state.rope);
+      this._dashAfterimages();
+      this._player(state.player, state.rope, state.dead);
+      this._wrench(state.player, state.combat?.attack);
+    }
     this._projectiles(state.combat?.projectiles || []);
     this._enemyWarnings(state.enemies || []);
     this._bossWarnings(state.boss);
@@ -220,6 +225,7 @@ export class GameRenderer {
     ctx.restore();
     this._encounterName(state);
     this._atmosphere();
+    if (pipeTransit) this._pipeFade(pipeTransit);
   }
 
   _clampCamera() {
@@ -791,45 +797,127 @@ export class GameRenderer {
     ctx.fillStyle = '#e5d1a2'; ctx.font = '600 12px "Noto Sans CJK KR", "Noto Sans KR", ui-monospace, monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(text, x, y + .5); ctx.restore();
   }
 
-  _portal(portal, playing) {
-    if (!this._visible(portal.x, portal.y, 160, 220)) return;
-    const ctx = this.ctx, x = portal.x, y = portal.y, w = portal.w || 100, h = portal.h || 110;
-    const live = portal.inRange || portal.return, color = portal.completed ? '#a6c9ad' : '#d1b27b';
-    // A bolted service pipe with a hinged hatch; the dark ribs recede into the
-    // tower. It is not a glowing hole laid over the scenery.
-    ctx.fillStyle = '#17272d'; this._bevelPath(x, y, w + 15, h + 12, 17); ctx.fill();
-    ctx.fillStyle = '#6b573c'; this._bevelPath(x, y - 2, w + 9, h + 5, 16); ctx.fill();
-    ctx.fillStyle = '#ae9360'; this._bevelPath(x, y - 3, w + 1, h - 2, 14); ctx.fill();
-    ctx.fillStyle = '#374040'; this._bevelPath(x, y, w - 9, h - 13, 11); ctx.fill();
-    ctx.fillStyle = '#08151c'; this._bevelPath(x, y + 1, w - 23, h - 25, 10); ctx.fill();
-    for (let i = 0; i < 4; i++) {
-      const inset = i * 7;
-      ctx.strokeStyle = i ? '#283a3d' : '#655f48'; ctx.lineWidth = i ? 2 : 4;
-      this._bevelPath(x + inset * .26, y + 1, w - 28 - inset, h - 31 - inset, Math.max(3, 10 - i)); ctx.stroke();
-    }
-    for (const sx of [-1, 1]) for (const sy of [-1, 0, 1]) {
-      ctx.fillStyle = '#242e30'; ctx.fillRect(x + sx * (w * .45) - 3, y + sy * h * .31 - 2, 6, 5);
-      ctx.fillStyle = '#d1b985'; ctx.fillRect(x + sx * (w * .45) - 2, y + sy * h * .31 - 2, 3, 2);
-    }
-    ctx.save(); ctx.translate(x - w * .58, y + 3); ctx.rotate(-.19);
-    this._bossSprite(1, 0, 0, w * .38, h * .77);
-    ctx.fillStyle = '#9b7b4d'; ctx.fillRect(w * .13, -h * .25, 13, 7); ctx.fillRect(w * .13, h * .2, 13, 7); ctx.restore();
-    ctx.fillStyle = '#3c4741'; ctx.fillRect(x - w * .29, y + h * .39, w * .58, 7);
-    ctx.fillStyle = color; ctx.fillRect(x - 9, y - h * .44, 18, 3);
-    this._glow(x, y - h * .42, live ? 34 : 22, `rgba(181,219,178,${live ? .16 : .06})`);
-    this._serviceMark(x + w * .10, y + 1, 20, portal.return ? '#9cbea9' : '#baa477', portal.return);
-    if (playing && portal.inRange && !this.guidanceCue) this._keyCue(this.touchControls ? portal.return ? '본선으로' : '정비실' : portal.return ? 'F · 본선' : 'F · 정비', x, y - h / 2 - 24, this.touchControls ? 70 : 80);
+  _pipeGeometry(portal) {
+    const pipe = portal.pipe || {}, w = pipe.width || 104, h = pipe.height || 58;
+    const baseY = pipe.baseY ?? portal.branch?.floorY ?? portal.y + 55;
+    const rimY = pipe.rimY ?? baseY - h;
+    const source = this.assets.pipeMeta?.sourceRect;
+    const mouth = clamp(this.assets.pipeMeta?.mouthY ?? .17, .05, .4);
+    const front = clamp(this.assets.pipeMeta?.frontY ?? .29, mouth, .5);
+    const spriteH = (baseY - rimY) / (1 - mouth);
+    return { x: portal.x, rimY, baseY, w, h: baseY - rimY, lip: w * .105,
+      spriteY: rimY - mouth * spriteH, spriteH, source,
+      frontY: ready(this.assets.pipe) ? rimY + (front - mouth) * spriteH : rimY + w * .055 };
   }
 
-  _serviceMark(x, y, size, color, returning = false) {
-    if (returning) { this._glyph('left', x, y, size, color); return; }
-    const ctx = this.ctx;
-    ctx.save(); ctx.translate(x, y); ctx.rotate(-Math.PI / 4);
-    ctx.fillStyle = color; ctx.fillRect(-size * .11, -size * .29, size * .22, size * .69);
-    ctx.fillRect(-size * .30, -size * .42, size * .60, size * .14);
-    ctx.fillRect(-size * .30, -size * .63, size * .16, size * .28);
-    ctx.fillRect(size * .14, -size * .63, size * .16, size * .28);
-    ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(0, size * .43, size * .12, 0, TAU); ctx.stroke(); ctx.restore();
+  _pipeSprite(geometry) {
+    const image = this.assets.pipe;
+    if (!ready(image)) return false;
+    const { x, w, spriteY, spriteH } = geometry;
+    const [sx, sy, sw, sh] = geometry.source || [0, 0, image.naturalWidth || image.width, image.naturalHeight || image.height];
+    this.ctx.drawImage(image, sx, sy, sw, sh, Math.round(x - w / 2), Math.round(spriteY), w, Math.ceil(spriteH));
+    return true;
+  }
+
+  _pipeShape(portal) {
+    const g = this._pipeGeometry(portal), { x, rimY: y, baseY, w, lip } = g, ctx = this.ctx;
+    if (this._pipeSprite(g)) return g;
+    // Standalone fallback: one open cylinder. The dark mouth is above the
+    // barrel and the lower half of its brass rim can cover a descending body.
+    const half = w * .42, height = baseY - y;
+    ctx.fillStyle = '#101e23'; ctx.fillRect(x - half - 3, y + 2, half * 2 + 6, height - 1);
+    ctx.fillStyle = '#214045'; ctx.fillRect(x - half, y + 3, half * 2, height - 5);
+    ctx.fillStyle = '#31575a'; ctx.fillRect(x - half + 5, y + 6, w * .17, height - 12);
+    ctx.fillStyle = '#426665'; ctx.fillRect(x - half + 8, y + 8, 3, height - 15);
+    ctx.fillStyle = '#182e34'; ctx.fillRect(x + w * .22, y + 5, w * .20, height - 10);
+    ctx.fillStyle = '#4e665c'; ctx.fillRect(x - w * .07, y + 7, 2, height - 12);
+    for (let i = 0; i < 12; i++) {
+      const xx = x - half + 7 + hash(i, x) * (half * 2 - 14), yy = y + 14 + hash(i + 7, x) * Math.max(1, height - 24);
+      ctx.fillStyle = i % 3 ? '#50645a' : '#8a7651'; ctx.fillRect(Math.round(xx), Math.round(yy), i % 2 + 1, 1);
+    }
+    ctx.fillStyle = '#14272c'; ctx.fillRect(x - w * .48, baseY - 7, w * .96, 8);
+    ctx.fillStyle = '#78694a'; ctx.fillRect(x - w * .47, baseY - 7, w * .94, 3);
+    ctx.fillStyle = '#c2a573'; ctx.fillRect(x - w * .43, baseY - 7, w * .68, 1);
+    for (const side of [-1, 1]) { ctx.fillStyle = '#c2aa78'; ctx.fillRect(x + side * w * .38 - 2, baseY - 4, 4, 3); ctx.fillStyle = '#405054'; ctx.fillRect(x + side * w * .38, baseY - 3, 2, 1); }
+    const ellipse = (rx, ry, cy, color) => { ctx.fillStyle = color; ctx.beginPath(); ctx.ellipse(x, cy, rx, ry, 0, 0, TAU); ctx.fill(); };
+    ellipse(w * .50, lip + 4, y + 3, '#17252a');
+    ellipse(w * .49, lip + 2, y + 1, '#826740');
+    ellipse(w * .48, lip, y - 1, '#c5a46b');
+    ellipse(w * .39, lip * .70, y - 1, '#584b34');
+    ellipse(w * .375, lip * .58, y, '#071219');
+    ctx.strokeStyle = '#e0c58f'; ctx.lineWidth = 2; ctx.beginPath(); ctx.ellipse(x, y - 1, w * .45, lip * .84, 0, Math.PI * 1.06, Math.PI * 1.84); ctx.stroke();
+    ctx.strokeStyle = '#685738'; ctx.lineWidth = 3; ctx.beginPath(); ctx.ellipse(x, y + 2, w * .47, lip, 0, .13, Math.PI - .13); ctx.stroke();
+    for (const angle of [.15, .85, 2.30, 2.98, 3.82, 5.55]) {
+      const bx = Math.round(x + Math.cos(angle) * w * .435), by = Math.round(y - 1 + Math.sin(angle) * lip * .84);
+      ctx.fillStyle = '#5e543e'; ctx.fillRect(bx - 2, by - 2, 4, 4); ctx.fillStyle = '#e1c48a'; ctx.fillRect(bx - 1, by - 2, 2, 1);
+    }
+    return g;
+  }
+
+  _portal(portal, playing) {
+    const g = this._pipeGeometry(portal);
+    if (!this._visible(g.x, (g.rimY + g.baseY) / 2, g.w + 30, g.h + 80)) return;
+    this._pipeShape(portal);
+    if (!playing || this.guidanceCue) return;
+    if (portal.inRange) {
+      const text = this.touchControls ? portal.return ? '내려가기 · 본선' : '내려가기' : portal.return ? '↓ · 본선으로' : '↓ · 들어가기';
+      this._keyCue(text, g.x, g.rimY - 91, this.touchControls && portal.return ? 120 : 106);
+    } else {
+      const approach = this._pipeApproach(portal, this.lastState?.player);
+      if (approach) this._keyCue('토관 위로', clamp(approach.x, this.camera.x + 56, this.camera.x + this.width - 56), clamp(approach.y, this.camera.y + 106, this.camera.y + this.height - 132), 79);
+    }
+  }
+
+  _pipeApproach(portal, player) {
+    if (!player?.grounded) return null;
+    const g = this._pipeGeometry(portal), branch = portal.branch || {}, foot = player.y + player.h / 2;
+    if (foot <= g.rimY + 8 || player.y - g.rimY >= 165) return null;
+    if (foot > g.baseY + 8 && Number.isFinite(branch.approachX) && Number.isFinite(branch.landingX)) {
+      const side = Math.sign(branch.approachX - branch.landingX), edge = side > 0 ? branch.toX : branch.fromX;
+      if (Math.abs(player.x - branch.approachX) > 95 || Number.isFinite(edge) && side * (player.x - edge) < player.w / 2 - 4) return null;
+      return { x: branch.landingX, y: g.baseY - 62, targetX: branch.landingX, targetY: g.baseY - 7 };
+    }
+    if (Math.abs(player.x - g.x) >= 150) return null;
+    return { x: g.x, y: g.rimY - 36, targetX: g.x, targetY: g.rimY - 5 };
+  }
+
+  _pipeTransitPose(state, transition) {
+    if (!transition || !['enter', 'exit'].includes(transition.stage)) return null;
+    const portal = (state.portals || []).find(item => item.id === transition.portalId);
+    if (!portal) return null;
+    const geometry = this._pipeGeometry(portal), progress = clamp(Number.isFinite(transition.progress) ? transition.progress : 0, 0, 1);
+    const ease = value => { const t = clamp(value, 0, 1); return t * t * (3 - 2 * t); };
+    // Physics uses a compound body with a foot sensor. Its material foot is
+    // not exactly h/2 from the centre, so retain the settled snapshot centre.
+    const standingY = state.player.y, travel = 79;
+    let x = geometry.x, y;
+    if (transition.stage === 'enter') {
+      const align = ease(progress / .20), descend = ease((progress - .18) / .70);
+      const fromX = Number.isFinite(transition.fromX) ? transition.fromX : state.player.x;
+      const fromY = Number.isFinite(transition.fromY) ? transition.fromY : state.player.y;
+      x = fromX + (geometry.x - fromX) * align;
+      y = fromY + descend * travel;
+    } else y = standingY + (1 - ease((progress - .06) / .82)) * travel;
+    return { portal, geometry, progress, stage: transition.stage,
+      player: { ...state.player, x, y, vx: 0, vy: 0, grounded: false, pipeTransit: true } };
+  }
+
+  _pipeTraveller(transit) {
+    const ctx = this.ctx, g = transit.geometry;
+    ctx.save();
+    ctx.beginPath(); ctx.rect(this.camera.x - 100, this.camera.y - 100, this.width + 200, Math.max(0, g.frontY - this.camera.y + 100)); ctx.clip();
+    this._player(transit.player, null, false, 1, 0);
+    ctx.restore();
+    // Redraw only the lip and barrel in front. Normal jumps and falls never
+    // enter this clipped path and keep their ordinary physical player pose.
+    ctx.save(); ctx.beginPath(); ctx.rect(g.x - g.w / 2 - 2, g.frontY, g.w + 4, g.baseY - g.frontY + 3); ctx.clip();
+    this._pipeShape(transit.portal); ctx.restore();
+  }
+
+  _pipeFade(transit) {
+    const amount = transit.stage === 'enter' ? clamp((transit.progress - .90) / .10, 0, 1) : clamp(1 - transit.progress / .10, 0, 1);
+    if (amount <= 0) return;
+    this.ctx.save(); this.ctx.fillStyle = `rgba(5,13,18,${amount})`; this.ctx.fillRect(0, 0, this.width, this.height); this.ctx.restore();
   }
 
   _servicePipe(points, active = false) {
@@ -850,65 +938,26 @@ export class GameRenderer {
   }
 
   _portalFacility(portal, state) {
-    const branch = portal.branch || {}, w = portal.w || 100, h = portal.h || 110;
-    const support = (state.bodies || []).find(body => body.id === portal.supportId);
-    const floorY = support ? support.y - support.h / 2 : branch.floorY ?? portal.y + h / 2;
-    const left = branch.fromX ?? portal.x - 94, right = branch.toX ?? portal.x + 94;
-    const top = branch.headerY ?? portal.y - h / 2 - 66, width = right - left;
-    if (!this._visible((left + right) / 2, (top + floorY) / 2, width + 80, floorY - top + 30)) return;
-    const ctx = this.ctx, fixture = branch.fixture || 'storage';
-    const machine = [...(state.lifts || []), ...(state.conveyors || []), ...(state.levers || []), ...(state.plates || []), ...(state.steamJets || []), ...(state.bodies || [])].find(item => item.id === portal.connectedMachineId);
-    const live = portal.inRange || portal.completed;
-    // This is a recessed wall assembly. Its only walkable sill is the authored
-    // support body, drawn later with the other real collision surfaces.
+    const g = this._pipeGeometry(portal), branch = portal.branch || {};
+    const bottom = Math.max(g.baseY + 22, Math.min(g.baseY + 148, (branch.approachFloorY ?? g.baseY + 88) + 25));
+    if (!this._visible(g.x, (g.baseY + bottom) / 2, g.w + 40, bottom - g.baseY + 30)) return;
+    const ctx = this.ctx, half = g.w * .35;
+    // A dim continuation descends behind the real walkway. Only the short,
+    // bright pipe above its authored deck is a foreground collision body.
     ctx.save();
-    ctx.fillStyle = '#0a1821c9'; ctx.fillRect(left + 5, top + 6, width - 10, floorY - top - 6);
-    ctx.fillStyle = '#293a3c'; ctx.fillRect(left + 5, top + 8, 8, floorY - top - 8); ctx.fillRect(right - 13, top + 8, 8, floorY - top - 8);
-    ctx.fillStyle = '#5b604b'; ctx.fillRect(left + 6, top + 9, 2, floorY - top - 9); ctx.fillRect(right - 8, top + 9, 2, floorY - top - 9);
-    ctx.fillStyle = '#25373a'; ctx.fillRect(left + 6, top + 6, width - 12, 17);
-    ctx.fillStyle = '#6e6b4d'; ctx.fillRect(left + 8, top + 9, width - 16, 2);
-    for (const x of [left + 10, right - 12]) for (let y = top + 15; y < floorY - 12; y += 42) {
-      ctx.fillStyle = '#9d8b60'; ctx.fillRect(x, y, 3, 3); ctx.fillStyle = '#152a30'; ctx.fillRect(x + 1, y + 2, 2, 2);
+    ctx.fillStyle = '#0e2228'; ctx.fillRect(g.x - half - 3, g.baseY, half * 2 + 6, bottom - g.baseY);
+    ctx.fillStyle = '#1b353b'; ctx.fillRect(g.x - half, g.baseY, half * 2, bottom - g.baseY);
+    ctx.fillStyle = '#284448'; ctx.fillRect(g.x - half + 5, g.baseY, 7, bottom - g.baseY);
+    ctx.fillStyle = '#10272e'; ctx.fillRect(g.x + half - 15, g.baseY, 15, bottom - g.baseY);
+    for (let y = g.baseY + 27; y < bottom - 3; y += 63) {
+      ctx.fillStyle = '#354c49'; ctx.fillRect(g.x - half - 3, y, half * 2 + 6, 6);
+      ctx.fillStyle = '#756a4b'; ctx.fillRect(g.x - half + 3, y + 1, 3, 2); ctx.fillRect(g.x + half - 6, y + 1, 3, 2);
     }
-    const badgeX = clamp(portal.x, left + 38, right - 38), badgeY = top + 34;
-    this._cluePanel(badgeX, badgeY, 70, 29, portal.completed ? 'ready' : '');
-    this._serviceMark(badgeX - 20, badgeY + 1, 13, portal.completed ? '#b1c8a1' : '#b9a16e', portal.return);
-    ctx.fillStyle = '#c7b78c'; ctx.font = '500 12px "Noto Sans CJK KR", "Noto Sans KR", sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(portal.return ? '본선' : '정비', badgeX + 10, badgeY + 1);
-    const pipeX = portal.x + w * .34;
-    this._servicePipe([{ x: pipeX, y: portal.y - h * .43 }, { x: pipeX, y: top + 53 }, { x: right - 7, y: top + 53 }, { x: right - 7, y: floorY + 8 }], live);
-    const connection = portal.pipePath?.length > 1 ? portal.pipePath : machine ? [
-      { x: right - 7, y: top + 53 },
-      { x: machine.baseX ?? machine.x, y: top + 53 },
-      { x: machine.baseX ?? machine.x, y: machine.baseY ?? machine.y },
-    ] : null;
-    if (connection) this._servicePipe(connection, portal.completed);
-    const fx = left + 28, fy = top + 67;
-    if (fixture === 'pump' || fixture === 'vent') {
-      this._pressureGauge(fx, fy + 16, 24, portal.completed ? .2 : .58, live);
-      if (fixture === 'vent') {
-        ctx.fillStyle = '#15282e'; ctx.fillRect(fx - 16, fy + 39, 32, 36);
-        for (let y = fy + 43; y < fy + 71; y += 6) { ctx.fillStyle = '#586455'; ctx.fillRect(fx - 13, y, 26, 2); }
-      } else this._servicePipe([{ x: fx, y: fy + 34 }, { x: fx, y: floorY - 15 }, { x: portal.x - w / 2, y: floorY - 15 }], live);
-    } else if (fixture === 'hoist') {
-      this._object(9, fx, fy + 7, 27, 27);
-      ctx.strokeStyle = '#40514a'; ctx.lineWidth = 2;
-      ctx.beginPath(); ctx.moveTo(fx - 7, fy + 18); ctx.lineTo(fx - 7, floorY - 14); ctx.moveTo(fx + 7, fy + 18); ctx.lineTo(fx + 7, floorY - 14); ctx.stroke();
-      ctx.fillStyle = '#596148'; ctx.fillRect(fx - 11, floorY - 24, 22, 8);
-    } else {
-      ctx.fillStyle = '#12252c'; ctx.fillRect(fx - 16, fy - 6, 32, 58);
-      ctx.strokeStyle = '#667052'; ctx.lineWidth = 2; ctx.strokeRect(fx - 15, fy - 5, 30, 56);
-      if (fixture === 'switchboard') {
-        for (let i = 0; i < 3; i++) { ctx.fillStyle = live && i === 0 ? '#adc496' : '#8e7d52'; ctx.fillRect(fx - 10, fy + 3 + i * 13, 6, 4); ctx.fillStyle = '#3d5149'; ctx.fillRect(fx + 1, fy + 2 + i * 13, 10, 6); }
-      } else if (fixture === 'balance') {
-        ctx.strokeStyle = '#aca077'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(fx - 10, fy + 14); ctx.lineTo(fx + 10, fy + 14); ctx.moveTo(fx, fy + 7); ctx.lineTo(fx, fy + 35); ctx.stroke();
-        ctx.fillStyle = '#7b8969'; ctx.fillRect(fx - 11, fy + 17, 6, 9); ctx.fillRect(fx + 5, fy + 17, 6, 9);
-      } else {
-        ctx.fillStyle = '#58624f'; ctx.fillRect(fx - 1, fy, 2, 44); ctx.fillStyle = '#b3a276'; ctx.fillRect(fx + 4, fy + 18, 3, 10);
-      }
+    const machine = [...(state.lifts || []), ...(state.levers || []), ...(state.bodies || [])].find(item => item.id === portal.connectedMachineId);
+    if (machine && Math.abs(machine.x - g.x) > g.w) {
+      const side = Math.sign(machine.x - g.x), joinY = Math.min(bottom - 12, g.baseY + 38);
+      this._servicePipe([{ x: g.x + side * half, y: joinY }, { x: machine.baseX ?? machine.x, y: joinY }, { x: machine.baseX ?? machine.x, y: Math.max(joinY, machine.baseY ?? machine.y) }], false);
     }
-    // A small bolted flange lies on the real deck; it adds no false ledge.
-    ctx.fillStyle = '#5b624c'; ctx.fillRect(portal.x - w * .42, floorY - 2, w * .84, 2);
-    for (const side of [-1, 1]) { ctx.fillStyle = '#ad9b6e'; ctx.fillRect(portal.x + side * w * .37 - 2, floorY - 5, 4, 3); }
     ctx.restore();
   }
 
@@ -1053,9 +1102,13 @@ export class GameRenderer {
       cue('lever', touch ? '조작 · 레버 당기기' : 'F · 레버 당기기', lever.x, lever.y - 68, lever.x, lever.y - 31);
       return;
     }
-    if (portal && !completed.has('portal') && Math.abs(player.x - portal.x) < 155) {
-      if (portal.inRange) cue('portal', touch ? '조작 · 선택 정비실' : 'F · 선택 정비실', portal.x, portal.y - portal.h / 2 - 38, portal.x, portal.y - portal.h / 2 - 9);
-      else if (player.grounded && player.y > portal.y + 40 && Math.abs(player.y - portal.y) < 160) cue('portal-jump', touch ? '점프 · 선택 정비실' : 'SPACE · 선택 정비실', portal.x, portal.y - portal.h / 2 - 38, portal.x, portal.y - portal.h / 2 - 9);
+    if (portal && !completed.has('portal')) {
+      const rimY = this._pipeGeometry(portal).rimY;
+      if (portal.inRange) cue('portal', touch ? '내려가기' : '↓ · 들어가기', portal.x, rimY - 91, portal.x, rimY - 6);
+      else {
+        const approach = this._pipeApproach(portal, player);
+        if (approach) cue('portal-jump', '토관 위로', approach.x, approach.y, approach.targetX, approach.targetY);
+      }
     }
   }
 
@@ -2420,7 +2473,7 @@ export class GameRenderer {
     if (poseOverride !== null) frameIndex = poseOverride;
     const frame = this.assets.repairerMeta?.cellFrames?.[frameIndex];
     const foot = player.y + player.h / 2;
-    if (player.grounded && opacity === 1) {
+    if (player.grounded && opacity === 1 && !player.pipeTransit) {
       ctx.fillStyle = 'rgba(3,9,13,.42)';
       ctx.beginPath(); ctx.ellipse(player.x, foot + 1, 18, 3, 0, 0, TAU); ctx.fill();
     }
@@ -2430,7 +2483,7 @@ export class GameRenderer {
       const scale = 65 / 386;
       ctx.save();
       ctx.translate(Math.round(player.x), Math.round(foot));
-      if (!this.reducedMotion && opacity === 1 && !dead) {
+      if (!this.reducedMotion && opacity === 1 && !dead && !player.pipeTransit) {
         const land = this.playerMotion.land, recoil = this.playerMotion.recoil;
         const attack = this.lastState?.combat?.attack;
         const windup = attack && attack.progress < .2 ? Math.sin(attack.progress / .2 * Math.PI) : 0;
@@ -2440,7 +2493,7 @@ export class GameRenderer {
         ctx.scale(1 + land * .045, 1 - land * .07);
       }
       ctx.scale(player.facing < 0 ? -1 : 1, 1);
-      const protectedPlayer = (this.lastState?.combat?.invulnerableFor > 0 || this.lastState?.boss?.invulnerable) && !this.lastState?.inputLocked && !this.lastState?.boss?.inputLocked && !this.reducedMotion;
+      const protectedPlayer = !player.pipeTransit && (this.lastState?.combat?.invulnerableFor > 0 || this.lastState?.boss?.invulnerable) && !this.lastState?.inputLocked && !this.lastState?.boss?.inputLocked && !this.reducedMotion;
       ctx.globalAlpha *= opacity * (dead ? .64 : protectedPlayer && Math.floor(this.clock * 8) % 2 ? .5 : 1);
       ctx.drawImage(image, sx, sy, sw, sh, -222 * scale, -baseline * scale, sw * scale, sh * scale);
       ctx.restore();

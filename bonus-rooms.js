@@ -8,7 +8,7 @@ const lever = (id, x, top = 620, extra = {}) => ({ id, x, y: top - 40, radius: 9
 const reward = (id, x, top, kind, requires) => ({ id, x, y: top - 50, r: 24, kind, amount: kind === 'repair' ? 2 : 1, requires });
 const base = (id, name, width, description) => ({
   id, name, subtitle: 'MAINTENANCE ANNEX', sideRoom: true, difficulty: '선택 정비',
-  width, height: 900, spawn: { x: 130, y: 564 }, parTime: 999,
+  width, height: 900, spawn: { x: 130, y: 537 }, parTime: 999,
   description, hint: description, objective: description, theme: 'verdigris', accent: '#a8cdbd', music: 'explore',
   sections: [{ name, from: 0, to: width, hint: description }],
   solids: walls(width), props: [], enemies: [], anchors: [], hazards: [], plates: [], doors: [],
@@ -18,7 +18,7 @@ const base = (id, name, width, description) => ({
   scenery: [{ kind: 'pipe', x: 120, y: 300, h: 360 }, { kind: 'gear', x: width - 170, y: 255, r: 135 }],
 });
 
-const weight = base('service-weight', '추를 남기는 작업실', 1120, '상자를 저울 위에 남기면 수리 키트 보관함이 열립니다. F 배관으로 언제든 돌아갑니다.');
+const weight = base('service-weight', '추를 남기는 작업실', 1120, '상자를 저울 위에 남기면 수리 키트 보관함이 열립니다. 입구 토관 위에서 ↓ 또는 F로 돌아갑니다.');
 weight.solids.push(floor('sw-floor', 0, 1120));
 weight.props.push(cargo('sw-cargo', 400));
 weight.plates.push(plate('sw-scale', 680));
@@ -83,8 +83,8 @@ const connections = [
 ];
 for (const [room, levelId, levelName, supportId, fixture] of connections) {
   room.connection = { levelId, portalId: `${levelId}-service-pipe`, label: levelName, fixture };
-  Object.assign(room.portals[0], { kind: 'maintenance', label: `${levelName} 복귀`, supportId,
-    branch: { side: 'rear', fromX: 40, toX: 220, floorY: 620, headerY: 445, fixture },
+  Object.assign(room.portals[0], { kind: 'pipe', x: 130, y: 539, w: 104, h: 58, pipe: { rimY: 562, baseY: 620, width: 104, height: 58 }, label: `${levelName} 복귀`, supportId,
+    branch: { side: 'rear', fromX: 40, toX: 250, floorY: 620, headerY: 445, landingX: 230, approachX: 250, approachFloorY: 620, fixture },
     pipePath: [{ x: 130, y: 565 }, { x: 55, y: 565 }, { x: 55, y: 460 }, { x: 20, y: 460 }],
   });
 }

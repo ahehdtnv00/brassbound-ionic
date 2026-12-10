@@ -244,7 +244,7 @@ export class GameAudio {
     source.start(start, .04); source.stop(start + duration + .025);
   }
 
-  sample(kind, { gain = .22, rate = 1, delay = 0 } = {}) {
+  sample(kind, { gain = .22, rate = 1, delay = 0, lowpass = 0 } = {}) {
     const ctx = this.context, list = this.sampleManifest?.[kind];
     if (!ctx || !list?.length || this.sources.size >= 24 || this.muted || this.paused || this.destroyed) return false;
     const index = this.sampleCursor.get(kind) || 0, buffer = this.sampleBuffers.get(list[index % list.length]);
@@ -254,8 +254,13 @@ export class GameAudio {
     if (gain < .0002) return false;
     const source = ctx.createBufferSource(), envelope = ctx.createGain(), panner = ctx.createStereoPanner?.();
     source.buffer = buffer; source.playbackRate.value = clamp(rate, .55, 1.6);
-    envelope.gain.value = clamp(gain, 0, .65); source.connect(envelope);
+    envelope.gain.value = clamp(gain, 0, .65);
     const nodes = [envelope];
+    if (lowpass > 0) {
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass'; filter.frequency.value = Math.max(40, lowpass); filter.Q.value = .6;
+      source.connect(filter); filter.connect(envelope); nodes.push(filter);
+    } else source.connect(envelope);
     if (panner) { panner.pan.value = space.pan; envelope.connect(panner); panner.connect(this.master); nodes.push(panner); }
     else envelope.connect(this.master);
     this.track(source, nodes); source.start(ctx.currentTime + Math.max(0, delay));
@@ -493,14 +498,46 @@ export class GameAudio {
     this.impact({ frequency: flying ? 1450 : 250, duration: .65, gain: .045, q: 2 });
   }
 
-  roomTransition(entering = true) {
-    if (!this.canPlay('room-transition', .65)) return;
-    this.sample('latch', { gain: .22, rate: entering ? .86 : 1.08 });
-    this.impact({ frequency: 620, duration: .65, gain: .065, q: .45 });
-    this.sample('plate', { gain: .12, rate: .7, delay: .26 });
-    this.tone({ hz: entering ? 135 : 85, end: entering ? 85 : 135, duration: .4, gain: .026 });
+  pipeTravel(entering = true) {
+    // An arrival can follow its departure before the same-direction cooldown.
+    if (!this.canPlay(entering ? 'pipe-enter' : 'pipe-exit', .65)) return;
+    const previousEmitter = this.emitter;
+    // A scene switch changes coordinates before the next listener update. This
+    // close movement belongs to the player, not an emitter in the previous room.
+    this.emitter = null;
+    try {
+      const ctx = this.context, start = ctx.currentTime, duration = entering ? .58 : .54;
+      if (this.noise && this.sources.size < 24) {
+        const source = ctx.createBufferSource(), filter = ctx.createBiquadFilter(), envelope = ctx.createGain();
+        source.buffer = this.noise;
+        filter.type = 'bandpass'; filter.Q.value = .8;
+        // Descending closes the pipe's bright opening; ascending opens it again.
+        // Filtered air supplies the movement rather than a pitched teleport tone.
+        filter.frequency.setValueAtTime(entering ? 800 : 220, start);
+        filter.frequency.exponentialRampToValueAtTime(entering ? 220 : 820, start + duration * .8);
+        envelope.gain.setValueAtTime(0, start);
+        envelope.gain.linearRampToValueAtTime(entering ? .13 : .14, start + (entering ? .055 : .12));
+        envelope.gain.exponentialRampToValueAtTime(.045, start + duration * .62);
+        envelope.gain.exponentialRampToValueAtTime(.0001, start + duration);
+        source.connect(filter); filter.connect(envelope); envelope.connect(this.master);
+        this.track(source, [filter, envelope]);
+        source.start(start, .12); source.stop(start + duration + .025);
+      }
+      const rimDelay = entering ? 0 : .36;
+      if (!this.sample('metalStep', { gain: entering ? .13 : .15, rate: entering ? .88 : 1.1, delay: rimDelay, lowpass: entering ? 850 : 1250 })) {
+        this.impact({ frequency: 920, duration: .07, gain: .065, q: 1.8, delay: rimDelay });
+      }
+      if (!this.sample('heavy', { gain: .085, rate: entering ? .78 : .86, delay: entering ? .12 : 0, lowpass: 380 })) {
+        this.impact({ frequency: 280, duration: .14, gain: .08, q: .7, type: 'lowpass', delay: entering ? .12 : 0 });
+      }
+      this.impact({ frequency: entering ? 205 : 240, duration: entering ? .48 : .4, gain: .11, q: 2.8, delay: entering ? .07 : .1 });
+    } finally {
+      this.emitter = previousEmitter;
+    }
     this.lastPlayer = null; this.stepDistance = 0;
   }
+
+  roomTransition(entering = true) { this.pipeTravel(entering); }
 
   reward(kind = 'repair') {
     if (!this.canPlay('reward', .25)) return;
