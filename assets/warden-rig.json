@@ -1,0 +1,164 @@
+{
+  "image": "warden-rig.png",
+  "width": 1536,
+  "height": 1024,
+  "version": 1,
+  "design": {
+    "bodyWidth": 104,
+    "bodyHeight": 84,
+    "lidToHip": 50,
+    "hipToFloor": 34,
+    "shinKneeToSole": 19,
+    "stepDistance": 46,
+    "torsoWidthScale": 1.25,
+    "torsoOffsetX": -8,
+    "legWidthScale": 1.15,
+    "stance": [-5, 6]
+  },
+  "parts": {
+    "torsoClosed": {
+      "sourceRect": [
+        32,
+        112,
+        448,
+        328
+      ],
+      "bodyStartY": 174,
+      "pivot": [
+        224,
+        124
+      ],
+      "shoulder": [
+        335,
+        300
+      ],
+      "hips": [
+        [
+          126,
+          410
+        ],
+        [
+          318,
+          410
+        ]
+      ],
+      "optic": [
+        447,
+        235
+      ]
+    },
+    "torsoOpen": {
+      "sourceRect": [
+        544,
+        112,
+        448,
+        328
+      ],
+      "bodyStartY": 174,
+      "pivot": [
+        736,
+        124
+      ],
+      "shoulder": [
+        847,
+        300
+      ],
+      "hips": [
+        [
+          638,
+          410
+        ],
+        [
+          830,
+          410
+        ]
+      ],
+      "core": [
+        725,
+        300
+      ],
+      "optic": [
+        959,
+        235
+      ]
+    },
+    "cap": {
+      "sourceRect": [
+        54,
+        118,
+        342,
+        58
+      ],
+      "pivot": [
+        223.5,
+        124
+      ],
+      "contactX": [
+        65,
+        382
+      ]
+    },
+    "ramArm": {
+      "sourceRect": [
+        1074,
+        141,
+        432,
+        250
+      ],
+      "pivot": [
+        1143,
+        209
+      ],
+      "tip": [
+        1493,
+        320
+      ]
+    },
+    "upperLeg": {
+      "sourceRect": [
+        175,
+        632,
+        150,
+        228
+      ],
+      "pivot": [
+        266,
+        691
+      ],
+      "tip": [
+        222,
+        818
+      ]
+    },
+    "lowerLegBoot": {
+      "sourceRect": [
+        618,
+        621,
+        260,
+        286
+      ],
+      "pivot": [
+        748,
+        907
+      ],
+      "knee": [
+        758,
+        671
+      ]
+    },
+    "wreck": {
+      "sourceRect": [
+        1020,
+        626,
+        510,
+        302
+      ],
+      "pivot": [
+        1264,
+        928
+      ],
+      "logicalWidth": 112
+    }
+  },
+  "notes": "Generated PNG is unchanged. Pivots are absolute source pixels. Both torso frames share the same registered canvas; bodyStartY omits their painted lid so cap is drawn once at the physical contact width. Live soles use the lower-part crop's bottom edge; sprites are never fit to independent bounding boxes per pose."
+}
