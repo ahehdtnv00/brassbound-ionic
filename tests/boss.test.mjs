@@ -29,7 +29,7 @@ function controls(world,s,{observeUntil=0}={}){
  if(b.pattern==='dive'&&b.attackState==='warning'){
   const line=b.telegraphs.find(q=>q.kind==='dive');if(line)goal=line.toX+(line.toX<900?200:-200);
  }
- if(b.stage==='heart'&&b.attackState==='active'&&['orbit','dive'].includes(b.pattern)&&Math.abs(p.x-b.x)<190&&s.combat.dash.ready){dash=true;goal=p.x+(p.x<b.x?-240:240);}
+ if(b.stage==='heart'&&b.attackState==='active'&&['orbit','dive'].includes(b.pattern)&&Math.abs(p.x-b.x)<(b.pattern==='orbit'?130:190)&&s.combat.dash.ready){dash=true;goal=p.x+(b.pattern==='orbit'?(p.x<b.x?240:-240):(p.x<b.x?-240:240));}
  move=Math.abs(goal-p.x)>18?Math.sign(goal-p.x):0;
  if(b.pattern==='volley'&&world.time<observeUntil){goal=1400;move=Math.abs(goal-p.x)>12?Math.sign(goal-p.x):0;}
  if(b.pattern==='vent'&&b.attackState!=='recover'){
@@ -135,6 +135,7 @@ test('shell destruction releases a separate moving body after at least 2.4 prote
   }
   const s=world.getState();assert.ok(world.time-start>=2.4);assert.ok(s.boss.musicTime>startMusic,'soundtrack continues rather than restarting');
   assert.equal(s.boss.stage,'heart');assert.equal(s.boss.phase,2);assert.equal(s.boss.hp,8);assert.equal(s.boss.maxHp,8);
+  assert.equal(s.boss.pattern,'dive');assert.match(s.boss.hint,/초침/);assert.doesNotMatch(s.boss.hint,/배관/);
   assert.equal(s.boss.name,'초침');assert.equal(s.boss.w,112);assert.equal(s.boss.h,220);
   assert.notEqual(world.boss.coreBody,oldBody);assert.equal(world.boss.coreBody.isStatic,false);
   assert.ok(s.combat.hp>=reached.state.combat.hp);
@@ -155,6 +156,29 @@ test('the moving heart remains a material cable target instead of leaving its an
   assert.ok(Math.hypot(world.boss.heartBody.position.x-initial.x,world.boss.heartBody.position.y-initial.y)>.5);
   if(world.rope){const rope=world.getState().rope;assert.ok(Math.hypot(rope.b.x-world.boss.heartBody.position.x,rope.b.y-world.boss.heartBody.position.y)<12);}
  }finally{world.destroy();}
+});
+
+test('the ground-level orbit hits a stationary player, while a timed dodge crosses the actual body safely',()=>{
+ for(const evade of [false,true]){
+  const world=new PhysicsWorld(Matter,arena());try{
+   let {state:s}=runUntil(world,s=>s.boss.stage==='heart'&&s.boss.pattern==='orbit'&&s.boss.attackState==='warning');
+   assert.equal(s.dead,false);assert.equal(s.boss.attackState,'warning');
+   const warning=s.boss.telegraphs.find(item=>item.kind==='orbit');
+   close(warning.y,world.boss.arena.floorY-120);
+   const initialHp=s.combat.hp;let crossed=false,dodged=false;const hits=[];
+   for(let frame=0;frame<350&&s.boss.pattern==='orbit'&&!s.dead;frame++){
+    let move=s.boss.attackState==='warning'&&Math.abs(900-s.player.x)>10?Math.sign(900-s.player.x):0,dashPressed=false;
+    if(s.boss.attackState==='active'){
+     if(Math.abs(s.boss.x-s.player.x)<100)crossed=true;
+     if(evade&&!dodged&&Math.abs(s.boss.x-s.player.x)<130&&s.combat.dash.ready){move=Math.sign(s.boss.x-s.player.x);dashPressed=true;dodged=true;}
+    }
+    s=world.update(1/120,{move,dashPressed,musicTime:world.time+1/120});hits.push(...s.events.filter(event=>event.type==='playerHit'));
+   }
+   assert.ok(crossed,'the body must actually cross the player lane');
+   if(evade){assert.ok(dodged);assert.equal(s.combat.hp,initialHp);assert.equal(hits.length,0);}
+   else{assert.equal(s.combat.hp,initialHp-1);assert.equal(hits.length,1);assert.equal(hits[0].source,world.boss.core.id);}
+  }finally{world.destroy();}
+ }
 });
 
 test('holding attack, or attack and dodge together, does not automatically beat either form',()=>{
