@@ -80,6 +80,23 @@ test('a cable constrains extension while preserving useful swing and release mom
   world.destroy();
 });
 
+for (const direction of [-1, 1]) test(`free-air counter-steering ${direction < 0 ? 'right' : 'left'} can stop a fast swing within a short landing`, () => {
+  const world = new PhysicsWorld(Matter, stage({ spawn: { x: 1500, y: 150 }, height: 2000, solids: [] }));
+  try {
+    // Isolate a plausible post-release speed without ground friction, enemies,
+    // or a rope helping the stop. No speed clamp should replace player input.
+    Matter.Body.setVelocity(world.player, { x: direction * 650 / 60, y: 0 });
+    const startX = world.player.position.x;
+    advance(world, .4, { move: -direction });
+    const player = world.getState().player;
+    const travel = (player.x - startX) * direction;
+    assert.equal(player.grounded, false);
+    assert.ok(Math.abs(player.vx) < 30, `a deliberate correction stops the drift, vx=${player.vx}`);
+    assert.ok(travel > 95 && travel < 130, `preserve useful momentum but stop within the landing, travel=${travel}`);
+    assert.equal(world.dead, false);
+  } finally { world.destroy(); }
+});
+
 test('a slack cable never pushes bodies apart and winding changes its physical length', () => {
   const world = new PhysicsWorld(Matter, stage({ spawn: { x: 300, y: 350 }, solids: [], anchors: [{ id: 'ceiling', x: 300, y: 100 }] }));
   world.engine.gravity.y = 0;
