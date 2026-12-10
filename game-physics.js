@@ -1,10 +1,11 @@
 // BRASSBOUND physics. Matter handles contact, mass, friction and hinges;
 // the controller supplies a limited walking force and a unilateral cable.
-import { BossEncounter } from './game-boss.js?v=4.4.0';
-import { CombatSystem } from './game-combat.js?v=4.4.0';
-import { EnemyDirector } from './game-enemies.js?v=4.4.0';
-import { normaliseRunState } from './game-run.js?v=4.4.0';
-import { getGrappleGrip } from './game-player-motion.js?v=4.4.0';
+import { BossEncounter } from './game-boss.js?v=5.0.0';
+import { CombatSystem } from './game-combat.js?v=5.0.0';
+import { EnemyDirector } from './game-enemies.js?v=5.0.0';
+import { normaliseRunState } from './game-run.js?v=5.0.0';
+import { getGrappleGrip } from './game-player-motion.js?v=5.0.0';
+import { getDifficulty, WORKSHOP_ITEMS } from './game-difficulty.js?v=5.0.0';
 
 const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, Number.isFinite(v) ? v : a));
 const finite = (v, fallback = 0) => Number.isFinite(v) ? v : fallback;
@@ -35,6 +36,7 @@ const copyProgress = snapshot => ({
   runState: normaliseRunState(snapshot.runState),
   levers: (snapshot.levers || []).map(([id, active]) => [id, active]),
   sequences: (snapshot.sequences || []).map(([id, state]) => [id, { ...state }]),
+  pressureCircuits: (snapshot.pressureCircuits || []).map(([id, state]) => [id, { ...state }]),
   enemies: snapshot.enemies ? { ...snapshot.enemies, defeated: [...(snapshot.enemies.defeated || [])], introduced: [...(snapshot.enemies.introduced || [])] } : null,
   collected: [...(snapshot.collected || [])],
 });
@@ -47,15 +49,18 @@ export const PHYSICS = Object.freeze({
 });
 
 export class PhysicsWorld {
-  constructor(Matter, level = {}, { runState } = {}) {
+  constructor(Matter, level = {}, { runState, difficulty } = {}) {
     if (!Matter?.Engine || !Matter?.Bodies) throw new Error('Matter.js must be loaded before PhysicsWorld.');
     this.M = Matter;
     this.level = level;
-    this.entryRunState = normaliseRunState(runState, level.playerMaxHp || 5);
+    this.difficulty = getDifficulty(difficulty ?? runState?.difficulty);
+    this.entryRunState = normaliseRunState({ ...runState, difficulty: this.difficulty.id }, level.playerMaxHp || 5);
+    if (this.entryRunState.hp <= 0) this.entryRunState.hp = this.entryRunState.maxHp / 2;
     this.eventSequence = 0;
     this.checkpoint = null;
     this.checkpointLevers = null;
     this.checkpointSequences = null;
+    this.checkpointPressure = null;
     this.checkpointEnemies = null;
     this.checkpointRunState = null;
     this.checkpointCollected = [];
@@ -103,6 +108,13 @@ export class PhysicsWorld {
       const levers = [...(lock.levers || [])];
       return { ...lock, id: lock.id || `sequence-${i}`, levers, total: levers.length, progress: lock.initial ? levers.length : 0, complete: !!lock.initial && levers.length > 0, failedUntil: 0 };
     });
+    this.pressureCircuits = (this.level.pressureCircuits || []).map((circuit, i) => ({
+      ...circuit, id: circuit.id || `pressure-${i}`, pressure: clamp(finite(circuit.initialPressure), 0, 100),
+      safeMin: clamp(finite(circuit.safeMin, 40), 0, 99), safeMax: clamp(finite(circuit.safeMax, 70), 1, 100),
+      inletRate: Math.max(0, finite(circuit.inletRate, 18)), exhaustRate: Math.max(0, finite(circuit.exhaustRate, 24)),
+      powerDraw: Math.max(0, finite(circuit.powerDraw, 6)), holdTime: Math.max(.2, finite(circuit.holdTime, 1.1)),
+      charge: 0, complete: false, delivering: false, inletOpen: false, exhaustOpen: false, powerOpen: false, flow: 0,
+    }));
     this.fragiles = [];
     this.steamJets = [];
     this.boss = null;
@@ -115,10 +127,15 @@ export class PhysicsWorld {
     this.portals = (this.level.portals || []).map(portal => ({ w: 100, h: 110, radius: 72, ...portal }));
     this.rewardPickups = (this.level.rewardPickups || []).map(reward => ({ r: 22, ...reward }));
     this.claimedRewards = new Set(this.entryRunState.claimedRewards);
+    this.claimedParts = new Set(this.entryRunState.claimedParts);
+    this.bossProgress = { ...this.entryRunState.bossProgress };
+    this.purchases = this.entryRunState.purchases;
+    this.resourceRevision = this.entryRunState.resourceRevision;
     this.lastImpact = new Map();
     this.spawn = { x: finite(this.level.spawn?.x, 100), y: finite(this.level.spawn?.y, 500), ...spawnOverride };
     this.anchors = (this.level.anchors || []).map((a, i) => ({ ...a, id: a.id || `anchor-${i}`, r: a.r || 12 }));
     this.collectibles = (this.level.collectibles || []).map((c, i) => ({ ...c, id: c.id || `core-${i}`, r: c.r || 14 }));
+    for (const core of this.collectibles) if (this.claimedParts.has(core.id)) this.collected.add(core.id);
 
     (this.level.solids || []).forEach((s, i) => {
       const body = M.Bodies.rectangle(s.x, s.y, s.w, s.h, { isStatic: true, angle: finite(s.angle), friction: .48, restitution: .02 });
@@ -200,8 +217,16 @@ export class PhysicsWorld {
     M.Events.on(this.engine, 'beforeSolve', this._beforeSolve);
     this.combat = new CombatSystem(this);
     this.enemies = new EnemyDirector(this, this.level.enemies || []);
-    if (this.level.boss) this.boss = new BossEncounter(this, this.level.boss);
+    if (this.level.boss) {
+      this.boss = new BossEncounter(this, this.level.boss);
+      const phase = this.bossProgress[this.level.id || this.boss.id] || 1;
+      if (phase > 1) {
+        this.pendingEvents = this.pendingEvents.filter(event => event.type !== 'bossIntro');
+        this.boss.resumePhase(phase);
+      }
+    }
     this._syncLiftLevers();
+    this._updatePressureCircuits(0);
   }
 
   _add(body, meta) {
@@ -482,6 +507,36 @@ export class PhysicsWorld {
     }
   }
 
+  _updatePressureCircuits(dt) {
+    for (const circuit of this.pressureCircuits) {
+      const open = id => this.levers.some(lever => lever.id === id && lever.active);
+      circuit.inletOpen = open(circuit.inletId);
+      circuit.exhaustOpen = open(circuit.exhaustId);
+      circuit.powerOpen = open(circuit.powerId);
+      const safe = pressure => pressure >= circuit.safeMin && pressure <= circuit.safeMax;
+      // The open exhaust bypasses the motor. A safety regulator refuses both
+      // under-pressure and over-pressure; toggling a valve never records a code.
+      const supplied = !circuit.complete && circuit.powerOpen && !circuit.exhaustOpen && safe(circuit.pressure);
+      circuit.flow = (circuit.inletOpen ? circuit.inletRate : 0)
+        - (circuit.exhaustOpen ? circuit.exhaustRate : 0) - (supplied ? circuit.powerDraw : 0);
+      circuit.pressure = clamp(circuit.pressure + circuit.flow * dt, 0, 100);
+      circuit.safe = safe(circuit.pressure);
+      circuit.delivering = !circuit.complete && circuit.powerOpen && !circuit.exhaustOpen && circuit.safe;
+      if (!circuit.complete) {
+        circuit.charge = circuit.delivering ? Math.min(circuit.holdTime, circuit.charge + dt) : 0;
+        if (circuit.charge >= circuit.holdTime - 1e-8) {
+          circuit.complete = true;
+          circuit.delivering = false;
+          this._emit('pressureComplete', { id: circuit.id, x: circuit.x, y: circuit.y, pressure: circuit.pressure });
+        }
+      }
+      circuit.progress = circuit.complete ? 1 : clamp(circuit.charge / circuit.holdTime);
+      circuit.status = circuit.complete ? 'complete' : circuit.exhaustOpen ? 'venting'
+        : circuit.pressure > circuit.safeMax ? 'high' : circuit.pressure < circuit.safeMin ? 'low'
+          : circuit.delivering ? 'powering' : 'ready';
+    }
+  }
+
   interactNear() {
     if (!this.engine || this.dead || this.won) return false;
     this.interactBuffer = PHYSICS.interactBufferSeconds;
@@ -509,6 +564,11 @@ export class PhysicsWorld {
   }
 
   _emit(type, detail = {}) {
+    if (['collect', 'reward', 'heal', 'repair', 'shieldBreak', 'playerHit', 'death', 'purchase'].includes(type)) this.resourceRevision = Math.min(1_000_000_000, (this.resourceRevision || 0) + 1);
+    if (type === 'bossPhase' && this.bossProgress) {
+      const id = this.level.id || detail.id;
+      this.bossProgress[id] = Math.max(this.bossProgress[id] || 1, clamp(detail.phase, 1, 3));
+    }
     const event = { type, seq: ++this.eventSequence, time: this.time, ...detail };
     (this.updating ? this.events : this.pendingEvents).push(event);
   }
@@ -603,6 +663,7 @@ export class PhysicsWorld {
     if (this.rope) {
       if (reelInput) this.reel(reelInput * PHYSICS.reelSpeed * dt);
     }
+    this._updatePressureCircuits(dt);
     this._updatePlatesAndDoors(dt);
     this._updateSteam();
     for (const prop of this.props) {
@@ -684,6 +745,7 @@ export class PhysicsWorld {
       if (door.leverId) signals.push(this.levers.some(lever => lever.id === door.leverId && lever.active));
       if (linked.length || door.plateId || door.plateIds?.length) signals.push(linked.length > 0 && (door.requireAll ? linked.every(p => p.active) : linked.some(p => p.active)));
       if (sequences.length || door.sequenceLockId) signals.push(sequences.length > 0 && sequences.every(lock => lock.complete));
+      if (door.pressureCircuitId) signals.push(this.pressureCircuits.some(circuit => circuit.id === door.pressureCircuitId && circuit.complete));
       if (door.enemyGroupId) signals.push(!!this.enemies?.isGroupDefeated(door.enemyGroupId));
       door.targetOpen = !!door.initiallyOpen || (signals.length > 0 && (door.conditionMode === 'all' ? signals.every(Boolean) : signals.some(Boolean)));
       const oldProgress = door.progress;
@@ -709,13 +771,22 @@ export class PhysicsWorld {
     const contact = boxBounds({ x: p.x, y: p.y, w: PHYSICS.playerWidth * .7, h: PHYSICS.playerHeight * .8 });
     const fatalHazard = (this.level.hazards || []).find(h => overlaps(contact, boxBounds(h)));
     if (p.y > (this.level.height || 900) + 80 || p.x < -160 || p.x > (this.level.width || 2400) + 160 || fatalHazard) {
+      if (this.boss && ['hatching', 'ascending'].includes(this.boss.stage)) {
+        const top = this.boss.centralDeck?.body.bounds.min.y ?? this.boss.baseFloorY;
+        this.M.Body.setPosition(this.player, { x: this.boss.shellX, y: top - PHYSICS.playerHeight / 2 - 4 });
+        this.M.Body.setVelocity(this.player, { x: 0, y: 0 });
+        return;
+      }
       this.killPlayer(fatalHazard ? 'pit' : 'fall');
       return;
     }
     for (const core of this.collectibles) {
       if (!this.collected.has(core.id) && distance(p, core) < core.r + 25) {
         this.collected.add(core.id);
-        this._emit('collect', { id: core.id, x: core.x, y: core.y, count: this.collected.size });
+        const earned = !this.claimedParts.has(core.id);
+        this.claimedParts.add(core.id);
+        if (earned) this.combat.inventory.parts = Math.min(999, this.combat.inventory.parts + 1);
+        this._emit('collect', { id: core.id, x: core.x, y: core.y, count: this.collected.size, parts: this.combat.inventory.parts, earned });
       }
     }
     for (const reward of this.rewardPickups) {
@@ -731,6 +802,7 @@ export class PhysicsWorld {
       this.checkpoint = { id: check.id || 'checkpoint', x: check.spawn?.x ?? check.x, y: check.spawn?.y ?? check.y };
       this.checkpointLevers = new Map(this.levers.filter(lever => lever.kind !== 'bossValve').map(lever => [lever.id, lever.active]));
       this.checkpointSequences = new Map(this.sequenceLocks.map(lock => [lock.id, { progress: lock.progress, complete: lock.complete }]));
+      this.checkpointPressure = new Map(this.pressureCircuits.map(circuit => [circuit.id, { pressure: circuit.pressure, charge: circuit.charge, complete: circuit.complete }]));
       this.checkpointEnemies = this.enemies.exportState();
       this.checkpointRunState = this.exportRunState();
       this.checkpointCollected = [...this.collected];
@@ -873,18 +945,60 @@ export class PhysicsWorld {
   }
 
   exportRunState() {
-    return normaliseRunState({ hp: this.combat.hp, maxHp: this.combat.maxHp, ...this.combat.inventory, claimedRewards: [...this.claimedRewards] });
+    return normaliseRunState({ hp: this.combat.hp, maxHp: this.combat.maxHp, ...this.combat.inventory, difficulty: this.difficulty.id, purchases: this.purchases, resourceRevision: this.resourceRevision, claimedParts: [...this.claimedParts], bossProgress: this.bossProgress, claimedRewards: [...this.claimedRewards] });
   }
   applyRunState(value) {
     const run = normaliseRunState(value, this.combat.maxHp);
     this.combat.restoreResources(run);
+    this.difficulty = getDifficulty(run.difficulty);
+    this.claimedParts = new Set(run.claimedParts);
+    this.bossProgress = { ...run.bossProgress };
+    this.purchases = run.purchases;
+    this.resourceRevision = run.resourceRevision;
     this.claimedRewards = new Set(run.claimedRewards);
+  }
+  getShopState() {
+    const parts = this.combat.inventory.parts;
+    return { parts, items: WORKSHOP_ITEMS.map(item => {
+      const reason = this.dead || this.won ? '다음 구역에서 정비할 수 있습니다.' : this.inputLocked ? '지금은 정비할 수 없습니다.' : item.id === 'heart' && this.combat.maxHp >= 8 ? '동력통을 모두 장착했습니다.' : item.id === 'repair' && this.combat.inventory.repairKits >= 99 || item.id === 'capacitor' && this.combat.inventory.capacitors >= 99 ? '더는 보관할 수 없습니다.' : parts < item.cost ? `부품 ${item.cost - parts}개가 더 필요합니다.` : '';
+      return { ...item, canBuy: !reason, reason };
+    }) };
+  }
+  purchaseUpgrade(id) {
+    const item = this.getShopState().items.find(candidate => candidate.id === id);
+    if (!item?.canBuy) return { ok: false, id, reason: item?.reason || '없는 정비 항목입니다.' };
+    this.combat.inventory.parts -= item.cost;
+    this.purchases++;
+    if (id === 'repair') this.combat.inventory.repairKits++;
+    else if (id === 'capacitor') this.combat.inventory.capacitors++;
+    else { this.combat.maxHp++; this.combat.heal(1, 'upgrade'); }
+    // A paid upgrade must survive R as well as death. Commit its resources to
+    // every existing resource snapshot without changing any respawn position.
+    const run = this.exportRunState();
+    this.entryRunState = normaliseRunState(run);
+    if (this.checkpointRunState) this.checkpointRunState = normaliseRunState(run);
+    if (this.entrySnapshot) this.entrySnapshot.runState = normaliseRunState(run);
+    this._emit('purchase', { id, cost: item.cost, parts: run.parts });
+    return { ok: true, id, cost: item.cost };
+  }
+  _mergePersistentRun(saved) {
+    const base = normaliseRunState(saved), current = this.exportRunState();
+    // R rewinds the room's mechanisms, never a consumed kit, broken shield or
+    // damage. Old saves have revision zero and still restore their checkpoint.
+    const resources = current.resourceRevision > base.resourceRevision || current.purchases > base.purchases ? current : base;
+    const economy = current.claimedParts.length >= base.claimedParts.length && current.purchases >= base.purchases ? current : base;
+    const bossProgress = { ...base.bossProgress };
+    for (const [id, phase] of Object.entries(current.bossProgress)) bossProgress[id] = Math.max(phase, bossProgress[id] || 1);
+    return normaliseRunState({ ...resources,
+      parts: economy.parts, purchases: economy.purchases, claimedParts: [...new Set([...base.claimedParts, ...current.claimedParts])],
+      difficulty: this.difficulty.id, bossProgress });
   }
   commitReturnProgress() {
     const progress = {
       runState: this.exportRunState(),
       levers: this.levers.filter(lever => lever.kind !== 'bossValve').map(lever => [lever.id, lever.active]),
       sequences: this.sequenceLocks.map(lock => [lock.id, { progress: lock.progress, complete: lock.complete }]),
+      pressureCircuits: this.pressureCircuits.map(circuit => [circuit.id, { pressure: circuit.pressure, charge: circuit.charge, complete: circuit.complete }]),
       enemies: this.enemies.exportState(), collected: [...this.collected],
     };
     // An earned maintenance reward becomes durable on return. Keep the last
@@ -894,6 +1008,7 @@ export class PhysicsWorld {
     if (this.checkpoint) {
       this.checkpointLevers = new Map(progress.levers);
       this.checkpointSequences = new Map(progress.sequences);
+      this.checkpointPressure = new Map(progress.pressureCircuits);
       this.checkpointEnemies = progress.enemies;
       this.checkpointRunState = progress.runState;
       this.checkpointCollected = progress.collected;
@@ -905,25 +1020,28 @@ export class PhysicsWorld {
     if (!this.checkpoint) return this.entrySnapshot ? { anchor: 'entry', checkpoint: null, ...copyProgress(this.entrySnapshot) } : null;
     return { checkpoint: { ...this.checkpoint }, ...copyProgress({ runState: this.checkpointRunState,
       levers: [...(this.checkpointLevers || [])], sequences: [...(this.checkpointSequences || [])],
+      pressureCircuits: [...(this.checkpointPressure || [])],
       enemies: this.checkpointEnemies, collected: this.checkpointCollected }) };
   }
   restoreCheckpoint(snapshot) {
     if (snapshot?.anchor === 'entry') {
       this.checkpoint = null;
-      this.checkpointLevers = null; this.checkpointSequences = null; this.checkpointEnemies = null;
+      this.checkpointLevers = null; this.checkpointSequences = null; this.checkpointPressure = null; this.checkpointEnemies = null;
       this.checkpointRunState = null; this.checkpointCollected = [];
-      this.entrySnapshot = copyProgress(snapshot);
+      this.entrySnapshot = copyProgress({ ...snapshot, runState: this._mergePersistentRun(snapshot.runState) });
       return this.reset({ checkpoint: true });
     }
     if (!snapshot?.checkpoint || !Number.isFinite(snapshot.checkpoint.x) || !Number.isFinite(snapshot.checkpoint.y)) return this.getState();
     const allowed = this.level.checkpoints || [];
     if (!allowed.some(item => item.id === snapshot.checkpoint.id)) return this.getState();
-    this.checkpoint = { ...snapshot.checkpoint };
+    const authored = allowed.find(item => item.id === snapshot.checkpoint.id);
+    this.checkpoint = { id: authored.id, x: authored.spawn?.x ?? authored.x, y: authored.spawn?.y ?? authored.y };
     this.checkpointLevers = new Map(snapshot.levers || []);
     this.checkpointSequences = new Map(snapshot.sequences || []);
+    this.checkpointPressure = new Map(snapshot.pressureCircuits || []);
     this.checkpointEnemies = snapshot.enemies;
     this.checkpointCollected = [...(snapshot.collected || [])];
-    this.checkpointRunState = normaliseRunState(snapshot.runState);
+    this.checkpointRunState = this._mergePersistentRun(snapshot.runState);
     this.entrySnapshot = null;
     return this.reset({ checkpoint: true });
   }
@@ -944,10 +1062,12 @@ export class PhysicsWorld {
       lifts: this.lifts.map(({ body, ...lift }) => ({ ...lift, velocity: { ...lift.velocity } })),
       levers: this.levers.map(lever => ({ ...lever, inRange: !!p && distance(p.position, lever) <= lever.radius })),
       sequenceLocks: this.sequenceLocks.map(({ failedUntil, ...lock }) => ({ ...lock, levers: [...lock.levers], failed: this.time < failedUntil })),
+      pressureCircuits: this.pressureCircuits.map(circuit => ({ ...circuit })),
       fragiles: this.fragiles.map(({ body, ...fragile }) => ({ ...fragile, x: body.position.x, y: body.position.y, angle: body.angle })),
       steamJets: this.steamJets.map(jet => ({ ...jet })),
       boss: this.boss?.getState() || null,
       combat: this.combat?.getState() || null,
+      difficulty: this.difficulty.id, shop: this.getShopState(),
       enemies: this.enemies?.getState() || [],
       inputLocked: this.inputLocked, sideRoom: !!this.level.sideRoom,
       portals: this.portals.map(portal => ({ ...portal, inRange: this._portalInRange(portal), completed: (portal.rewardIds || []).some(id => this.claimedRewards.has(id)) })),
@@ -959,31 +1079,58 @@ export class PhysicsWorld {
   }
 
   reset({ checkpoint = false } = {}) {
+    if (this.dead) return this.retryAfterDeath();
     const snapshot = checkpoint ? this.exportCheckpoint() : null;
     const oldCheckpoint = snapshot?.checkpoint || null;
     const spawn = oldCheckpoint ? { x: oldCheckpoint.x, y: oldCheckpoint.y } : undefined;
     const savedLevers = snapshot ? new Map(snapshot.levers) : null;
     const savedSequences = snapshot ? new Map(snapshot.sequences) : null;
+    const savedPressure = snapshot ? new Map(snapshot.pressureCircuits || []) : null;
     const savedEnemies = snapshot?.enemies || null;
     const savedCollected = snapshot ? [...snapshot.collected] : [];
-    const savedRun = normaliseRunState(snapshot?.runState || this.entryRunState);
+    const savedRun = this._mergePersistentRun(snapshot?.runState || this.entryRunState);
+    if (!checkpoint && this.level.boss) delete savedRun.bossProgress[this.level.id || this.boss.id];
     this.destroy();
     this.checkpoint = oldCheckpoint;
     this.checkpointLevers = oldCheckpoint ? savedLevers : null;
     this.checkpointSequences = oldCheckpoint ? savedSequences : null;
+    this.checkpointPressure = oldCheckpoint ? savedPressure : null;
     this.checkpointEnemies = oldCheckpoint ? savedEnemies : null;
     this.checkpointRunState = oldCheckpoint ? normaliseRunState(savedRun) : null;
     this.checkpointCollected = oldCheckpoint ? [...savedCollected] : [];
     this.entrySnapshot = snapshot?.anchor === 'entry' ? copyProgress(snapshot) : null;
+    const originalEntry = this.entryRunState;
+    this.entryRunState = savedRun;
     this._create(spawn);
+    this.entryRunState = originalEntry;
     this.applyRunState(savedRun);
-    this.collected = new Set(savedCollected);
+    this.collected = new Set([...savedCollected, ...this.collectibles.filter(core => this.claimedParts.has(core.id)).map(core => core.id)]);
     if (savedLevers) for (const lever of this.levers) if (savedLevers.has(lever.id)) lever.active = savedLevers.get(lever.id);
     if (savedSequences) for (const lock of this.sequenceLocks) if (savedSequences.has(lock.id)) Object.assign(lock, savedSequences.get(lock.id));
+    if (savedPressure) for (const circuit of this.pressureCircuits) {
+      const saved = savedPressure.get(circuit.id);
+      if (saved) Object.assign(circuit, { pressure: clamp(saved.pressure, 0, 100), charge: clamp(saved.charge, 0, circuit.holdTime), complete: !!saved.complete });
+    }
+    this._updatePressureCircuits(0);
     if (savedEnemies) this.enemies.restoreState(savedEnemies);
     for (const lift of this.lifts) lift.active = (!lift.leverId || this.levers.some(lever => lever.id === lift.leverId && lever.active)) && (!lift.combatGroupId || this.enemies.isGroupDefeated(lift.combatGroupId));
     this._updateConveyors(0);
     this.combat.grantInvulnerability(.7);
+    return this.getState();
+  }
+
+  retryAfterDeath() {
+    if (!this.dead) return this.getState();
+    const run = this.exportRunState();
+    run.hp = run.maxHp / 2;
+    run.resourceRevision++;
+    this.destroy();
+    this.entryRunState = normaliseRunState(run);
+    this.checkpoint = null; this.checkpointLevers = null; this.checkpointSequences = null; this.checkpointPressure = null;
+    this.checkpointEnemies = null; this.checkpointRunState = null; this.checkpointCollected = []; this.entrySnapshot = null;
+    this._create();
+    this.combat.grantInvulnerability(1.4);
+    this._emit('retry', { hp: this.combat.hp, maxHp: this.combat.maxHp, phase: this.boss?.phase || null });
     return this.getState();
   }
 
