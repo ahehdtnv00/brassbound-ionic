@@ -6,7 +6,9 @@ import {PhysicsWorld} from '../game-physics.js';
 import {LEVELS} from '../levels.js';
 
 const track=JSON.parse(readFileSync(new URL('../music/boss-beats.json',import.meta.url),'utf8'));
-const arena=(extra={})=>{const level=LEVELS.find(level=>level.id==='engine');return {...level,...extra,boss:{...level.boss,...track,musicDuration:track.duration,crownMaxHp:6,...extra.boss}};};
+// Isolated mechanism fixtures keep a timed intro; the full journey below also
+// enables every authored dialogue and dismisses it through the public API.
+const arena=(extra={})=>{const level=LEVELS.find(level=>level.id==='engine');return {...level,cinematics:undefined,...extra,boss:{...level.boss,...track,musicDuration:track.duration,crownMaxHp:6,...extra.boss}};};
 const close=(a,b,tolerance=.001)=>assert.ok(Math.abs(a-b)<tolerance,`${a} versus ${b}`);
 function advance(world,seconds,input={},hz=120){const events=[];for(let n=0;n<Math.round(seconds*hz)&&!world.dead&&!world.won;n++)events.push(...world.update(1/hz,typeof input==='function'?input(world.getState(),n/hz):input).events);return events;}
 
@@ -28,7 +30,7 @@ function controls(w,s,memory={}){
  }
  if(b.stage==='heart'){
   const weight=b.mechanisms.find(m=>m.kind==='counterweight'),relay=b.mechanisms.find(m=>m.kind==='relay');
-  goal=weight?.latched?835:900;
+  goal=weight?.latched?835:1000;
   if(p.y>560&&p.x>740&&p.x<1060){goal=625;memory.climbing=true;}
   if(memory.climbing){
    const lift=b.arena.lifts[0];goal=lift.x;
@@ -67,9 +69,12 @@ function controls(w,s,memory={}){
 }
 
 function play(world,stop,{seconds=120,input=controls,memory={}}={}){
- let state=world.getState();const events=[];const frames=[];
+ let state=world.getState(),wasCinematic=false;const events=[];const frames=[];
  for(let n=0;n<seconds*60&&!state.dead&&!state.won&&!stop(state);n++){
-  state=world.update(1/60,{...input(world,state,memory),musicTime:world.time+1/60});
+  const cinematic=!!state.cinematic;
+  if(cinematic)world.skipCinematic();
+  state=world.update(1/60,{...(cinematic||wasCinematic?{}:input(world,state,memory)),musicTime:world.time+1/60});
+  wasCinematic=cinematic;
   events.push(...state.events);
   if(state.events.some(e=>['bossPhase','bossHatch','bossArena','bossMechanism','bossFinish','bossDefeated'].includes(e.type)))frames.push(state);
  }
@@ -106,7 +111,7 @@ test('the authored score still interpolates real onsets and the 286-beat audio l
  }finally{world.destroy();}
 });
 
-test('the introduction protects and locks inputs, offers a real skip, and leaves two warning beats',()=>{
+test('a fixture without authored dialogue retains its timed introduction and two warning beats',()=>{
  const world=new PhysicsWorld(Matter,arena());try{
   const start=world.player.position.x;
   advance(world,1,{move:1,jump:true,attack:true,dashPressed:true});
@@ -191,14 +196,90 @@ test('shell destruction is protected for at least 2.4s, does not heal, and repla
  }finally{world.destroy();}
 });
 
-test('the new central deck carries a real passenger upward instead of teleporting the player',()=>{
+test('the central deck carries its passenger smoothly during the visible hatching sequence',()=>{
  const world=new PhysicsWorld(Matter,arena());try{
-  reach(world,'heart');const start=world.player.position.y,hp=world.combat.hp;
-  advance(world,2.05,{move:0,musicTime:undefined});
+  reach(world,'hatching');const hp=world.combat.hp;
+  let start=null,previous=world.player.position.y,maxStep=0;
+  while(world.boss.stage==='hatching'){
+   const frame=world.update(1/120,{move:0,musicTime:world.time+1/120});
+   // A killing blow can be airborne. First let the surviving player land on
+   // the still-intact floor, then measure the actual passenger transport.
+   if(start===null&&frame.player.grounded&&frame.boss.transitionProgress<.38)start=frame.player.y;
+   else if(start!==null)maxStep=Math.max(maxStep,Math.abs(world.player.position.y-previous));
+   previous=world.player.position.y;
+  }
   const state=world.getState(),deck=world.boss.centralDeck;
+  assert.notEqual(start,null,'the pilot lands before the floor begins moving');
   close(deck.body.bounds.min.y,520,.1);assert.ok(start-state.player.y>90&&start-state.player.y<112);
+  assert.ok(maxStep<3,`passenger movement must stay continuous, largest step ${maxStep}`);
   assert.equal(state.player.grounded,true);assert.equal(world.combat.hp,hp);
   assert.equal(world.boss.arenaBlocks.find(b=>b.role==='lower-floor').body.bounds.min.y,720);
+ }finally{world.destroy();}
+});
+
+test('the conductor stays suspended through the actual hatch and dialogue without a resume teleport',()=>{
+ const world=new PhysicsWorld(Matter,arena({cinematics:LEVELS.find(level=>level.id==='engine').cinematics}));try{
+  reach(world,'hatching');let previous=null,maxStep=0,minY=Infinity,maxY=-Infinity;
+  for(let frame=0;frame<8*120&&!world.cinematic;frame++){
+   world.update(1/120,{musicTime:world.time+1/120});
+   const weight=world.boss.counterweight;
+   if(!weight)continue;
+   const y=weight.body.position.y;
+   minY=Math.min(minY,y);maxY=Math.max(maxY,y);
+   if(previous!==null)maxStep=Math.max(maxStep,Math.abs(y-previous));
+   previous=y;
+   assert.equal(weight.latched,false,'the transformation itself cannot complete the player mechanism');
+  }
+  assert.equal(world.getState().cinematic?.id,'engine-phase-2');
+  assert.ok(minY>=315&&maxY<=325,`the visible conductor remains at its suspension: ${minY}..${maxY}`);
+  assert.ok(maxStep<1,`no freefall or clamp jump during the hatch: ${maxStep}`);
+  const heldY=world.boss.counterweight.body.position.y;
+  advance(world,5);
+  close(world.boss.counterweight.body.position.y,heldY,.001);
+  assert.equal(world.skipCinematic(),true);
+  advance(world,.6);
+  assert.equal(world.getState().cinematic,null);
+  close(world.boss.counterweight.body.position.y,heldY,1);
+  assert.equal(world.boss.counterweight.latched,false);
+ }finally{world.destroy();}
+});
+
+for(const difficulty of ['easy','normal'])test(`${difficulty}: a half-health phase-two retry can pull sideways and latch without extra HP`,()=>{
+ // This is the legitimate persisted retry state. No body, HP, timer or
+ // mechanism is edited after creation; all travel and pulling use real inputs.
+ const world=new PhysicsWorld(Matter,arena({cinematics:LEVELS.find(level=>level.id==='engine').cinematics}),{
+  runState:{hp:2.5,maxHp:5,difficulty,bossProgress:{engine:2},seenCinematics:['engine-intro','engine-phase-2']},
+ });try{
+  let state=world.getState(),memory={},centerAt=null;const hp=state.combat.hp;
+  for(let frame=0;frame<10*60&&!state.dead;frame++){
+   const input=controls(world,state,memory);
+   if(state.player.y<550&&!memory.climbing){
+    input.move=Math.abs(state.player.x-900)>8?Math.sign(900-state.player.x):0;
+    input.dashPressed=false;input.attack=false;input.attackPressed=false;input.reel=1;
+   }
+   state=world.update(1/60,{...input,musicTime:world.time+1/60});
+   if(state.player.grounded&&Math.abs(state.player.x-900)<15&&state.rope?.length<=90.01){
+    centerAt??=world.time;
+    if(world.time-centerAt>=.8)break;
+   }
+  }
+  assert.notEqual(centerAt,null,'ordinary movement reaches the deck from the real phase-two retry spawn');
+  assert.equal(world.boss.counterweight.latched,false,'the short vertical rope cannot complete this sideways pull');
+  assert.ok(world.boss.counterweight.progress<.6);
+  assert.equal(state.combat.hp,hp,'the reading position is reachable before taking a hit');
+  assert.match(state.boss.objective,/옆으로/);
+  for(let frame=0;frame<2*60&&!state.dead&&!world.boss.counterweight.latched;frame++){
+   const weight=state.boss.mechanisms.find(item=>item.kind==='counterweight');
+   if(!state.rope)world.setGrapple(weight.x,weight.y);
+   state=world.update(1/60,{move:Math.abs(state.player.x-1000)>7?Math.sign(1000-state.player.x):0,reel:1,musicTime:world.time+1/60});
+  }
+  assert.equal(state.dead,false);
+  assert.equal(world.boss.counterweight.latched,true,'following the lateral instruction makes real tension reach the latch');
+  close(world.boss.counterweight.body.position.y,400,.1);
+  assert.equal(world.boss.hp,8,'the pull operates the circuit, not boss HP');
+  assert.equal(world.boss.relay.charged,false);
+  assert.equal(state.combat.hp,hp);
+  assert.equal(state.cinematic,null,'a seen phase introduction does not repeat on the retry');
  }finally{world.destroy();}
 });
 
@@ -231,7 +312,7 @@ test('the relay rejects wrench blows and only a physically reflected cog complet
 });
 
 test('ascending carries the survivor onto a physically higher arena without phase healing',()=>{
- const world=new PhysicsWorld(Matter,arena());try{
+ const world=new PhysicsWorld(Matter,arena({cinematics:LEVELS.find(level=>level.id==='engine').cinematics}));try{
   const before=reach(world,'ascending'),hp=before.state.combat.hp,y=before.state.player.y;
   assert.equal(world.boss.arenaMode,'rooftop');assert.equal(world.inputLocked,true);
   const after=play(world,s=>s.boss.stage==='crown');
@@ -242,7 +323,7 @@ test('ascending carries the survivor onto a physically higher arena without phas
 });
 
 test('upper conductors need actual standing contact and alternate, rather than a repeated F input',()=>{
- const world=new PhysicsWorld(Matter,arena());try{
+ const world=new PhysicsWorld(Matter,arena({cinematics:LEVELS.find(level=>level.id==='engine').cinematics}));try{
   reach(world,'crown');assert.equal(world.boss.core.open,false);assert.equal(world.interactNear(),false);
   const result=play(world,s=>s.boss.mechanisms.some(m=>m.kind==='conductor'&&m.charged));
   const left=world.boss.conductors[0];assert.equal(left.charged,true);assert.equal(world.boss.conductors[1].charged,false);
@@ -252,7 +333,7 @@ test('upper conductors need actual standing contact and alternate, rather than a
 });
 
 test('HP zero still requires the reachable breaker, its full destruction sequence, and an exit',()=>{
- const world=new PhysicsWorld(Matter,arena());try{
+ const world=new PhysicsWorld(Matter,arena({cinematics:LEVELS.find(level=>level.id==='engine').cinematics}));try{
   const result=reach(world,'finisher'),hp=result.state.combat.hp;
   assert.equal(world.boss.hp,0);assert.equal(world.boss.defeated,false);assert.equal(world.won,false);assert.equal(world.boss.inputLocked,false);
   if(!result.state.boss.interaction.inRange)assert.equal(world.interactNear(),false);
@@ -264,11 +345,12 @@ test('HP zero still requires the reachable breaker, its full destruction sequenc
  }finally{world.destroy();}
 });
 
-test('normal inputs finish all three arenas from the unhealed main-route HP4 without supplies',t=>{
- const world=new PhysicsWorld(Matter,arena(),{runState:{hp:4,inventory:{repairKits:0,capacitors:0}}});try{
+test('normal inputs and public scene skips finish all three arenas from main-route HP4 without supplies',t=>{
+ const world=new PhysicsWorld(Matter,arena({cinematics:LEVELS.find(level=>level.id==='engine').cinematics}),{runState:{hp:4,inventory:{repairKits:0,capacitors:0}}});try{
   const result=play(world,s=>s.won),events=result.events;
   assert.equal(result.state.won,true);assert.equal(result.state.dead,false);assert.ok(result.state.combat.hp>0);
   assert.deepEqual([...new Set(events.filter(e=>e.type==='bossPhase').map(e=>e.phase))],[1,2,3]);
+  assert.deepEqual(events.filter(e=>e.type==='cinematicEnd').map(e=>e.id),['engine-intro','engine-phase-2','engine-phase-3']);
   const locks=events.filter(e=>e.type==='bossMechanism'&&e.kind==='feedLock');assert.equal(locks.length,2);
   assert.ok(events.some(e=>e.type==='bossMechanism'&&e.kind==='counterweight'));
   assert.ok(events.some(e=>e.type==='bossMechanism'&&e.kind==='relay'));
