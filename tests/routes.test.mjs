@@ -689,6 +689,54 @@ test('walking against the freight belt cannot bypass its direction and cargo int
   } finally { bot.world.destroy(); }
 });
 
+test('delivered freight resists prolonged pushing at a visible stop and the repairer can jump past it', t => {
+  const level = LEVELS.find(item => item.id === 'freight'), bot = pilot(level, undefined, { difficulty: 'normal' });
+  const cargo = () => bot.world.bodyById.get('fr-cargo-a');
+  try {
+    bot.fight('fr-entry-walker');
+    bot.gate('fr-direction-lever');
+    for (let frame = 0; frame < 1200 && !bot.state.plates[0].active; frame++) bot.step();
+    bot.wait(40);
+    assert.equal(bot.state.plates[0].active, true);
+    assert.equal(bot.state.doors[0].open, true);
+    const hp = bot.state.combat.hp;
+    let lostDelivery = false;
+    for (let frame = 0; frame < 480 && !bot.state.dead; frame++) {
+      bot.step({ move: 1 });
+      lostDelivery ||= !bot.state.plates[0].active || !bot.state.doors[0].open;
+    }
+    assert.equal(lostDelivery, false, 'holding right must not shove a completed delivery under the closing gate');
+    assert.equal(bot.state.dead, false);
+    const stop = level.solids.find(solid => solid.id === 'fr-delivery-stop');
+    assert.ok(stop && stop.kind === 'metal', 'the end stop must use the visible bolted metal platform renderer');
+    const body = bot.world.bodyById.get(stop.id);
+    assert.equal(body.isSensor, false);
+    assert.ok(cargo().bounds.max.x <= body.bounds.min.x + 1, 'the real cargo body stops before the real bumper');
+    assert.ok(cargo().bounds.min.x >= level.plates[0].x - level.plates[0].w / 2);
+
+    // Keep the direction condition meaningful even with a successfully parked load.
+    bot.moveTo(400, { autoJump: false }); bot.wait(18);
+    assert.equal(bot.world.interactNear(), true); bot.wait(40);
+    assert.equal(bot.state.levers.find(item => item.id === 'fr-direction-lever').active, false);
+    assert.equal(bot.state.plates[0].active, true);
+    assert.equal(bot.state.doors[0].open, false, 'the wrong direction must still close the gate');
+    assert.equal(bot.world.interactNear(), true); bot.wait(40);
+    assert.equal(bot.state.doors[0].open, true);
+
+    bot.moveTo(1135, { autoJump: false }); bot.wait(12);
+    for (let jump = 0; jump < 3 && bot.state.player.x < 1354; jump++) bot.jumpTo(1378, { precise: true });
+    bot.moveTo(1378, { autoJump: false });
+    bot.wait(12);
+    assert.ok(bot.state.player.x > 1372 && bot.state.player.x < 1395, `ordinary walking and jumping must pass the cargo, bumper and gate onto the launch floor: ${bot.state.player.x.toFixed(1)},${bot.state.player.y.toFixed(1)}`);
+    assert.equal(bot.state.player.grounded, true);
+    assert.equal(bot.state.plates[0].active, true); assert.equal(bot.state.doors[0].open, true);
+    assert.equal(bot.state.doors[0].jammed, false);
+    assert.equal(bot.state.combat.hp, hp); assert.equal(bot.state.dead, false);
+    assert.equal(bot.world.rope, null, 'crossing must not require a recovery pull');
+    t.diagnostic(`Cargo ${cargo().position.x.toFixed(1)}, weight ${bot.state.plates[0].weight.toFixed(1)}, repairer ${bot.state.player.x.toFixed(1)},${bot.state.player.y.toFixed(1)}; ordinary inputs, no reset.`);
+  } finally { bot.world.destroy(); }
+});
+
 test('the final integrated puzzle checkpoint restores a playable forward route after its crates reset', () => {
   const bot = pilot(LEVELS.find(level => level.id === 'heart'));
   try {
