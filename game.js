@@ -1215,4 +1215,3 @@ try {
   $('loading-detail').textContent = '연결을 확인한 뒤 다시 불러와 주세요.';
   $('reload-button').hidden = false;
 }
-  
