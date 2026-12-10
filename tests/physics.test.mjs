@@ -196,27 +196,42 @@ test('hinged planks and suspended weights retain their anchor distance with real
   world.destroy();
 });
 
-test('checkpoint retry restores its spawn and collected cores; full restart clears both', () => {
-  const world = new PhysicsWorld(Matter, stage({
+test('living R restores the lantern, death restores the map entry at half HP, and only a new run clears earned parts', () => {
+  const definition = stage({
     collectibles: [{ id: 'core', x: 330, y: 560 }],
     checkpoints: [{ id: 'check', x: 330, y: 560, w: 80, h: 100 }],
-  }));
+  });
+  const world = new PhysicsWorld(Matter, definition);
   Matter.Body.setPosition(world.player, { x: 330, y: 560 });
   world.update(1 / 60);
   assert.equal(world.collected.size, 1);
   assert.equal(world.checkpoint.id, 'check');
+  Matter.Body.setPosition(world.player, { x: 600, y: 560 });
+  world.reset({ checkpoint: true });
+  close(world.player.position.x, 330, .001);
+  assert.equal(world.checkpoint.id, 'check', 'living R still restores the authored lantern');
+  assert.equal(world.combat.hp, 5, 'living R neither damages nor heals the player');
+  assert.equal(world.combat.inventory.parts, 1);
   Matter.Body.setPosition(world.player, { x: 330, y: 1050 });
   world.update(1 / 60);
   assert.equal(world.dead, true);
   world.reset({ checkpoint: true });
   assert.equal(world.dead, false);
-  close(world.player.position.x, 330);
+  close(world.player.position.x, 100);
+  assert.equal(world.combat.hp, 2.5);
+  assert.equal(world.checkpoint, null);
   assert.equal(world.collected.size, 1);
+  assert.equal(world.combat.inventory.parts, 1, 'death preserves the earned part without spawning another copy');
   world.reset();
   close(world.player.position.x, 100);
-  assert.equal(world.collected.size, 0);
+  assert.equal(world.collected.size, 1, 'another local retry cannot refund or duplicate the same pickup');
   assert.equal(world.checkpoint, null);
   world.destroy();
+  const fresh = new PhysicsWorld(Matter, definition);
+  assert.equal(fresh.collected.size, 0);
+  assert.equal(fresh.combat.inventory.parts, 0);
+  assert.equal(fresh.checkpoint, null);
+  fresh.destroy();
 });
 
 test('exit completion does not require optional cores and cleans the grapple constraint', () => {
