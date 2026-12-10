@@ -103,3 +103,110 @@ test('resting cargo does not repeatedly damage a machine without a material impa
     assert.equal(result.events.some(event => event.type === 'cargoStrike'), false);
   } finally { world.destroy(); }
 });
+
+test('touching an idle hostile body deals damage with shared immunity between contacts', () => {
+  const world = makeWorld([{ id: 'idle-machine', kind: 'walker', x: 300, y: 599, floorY: 620, activationX: 1400 }]);
+  try {
+    const result = simulate(world, 110, () => ({ move: 1 }));
+    const hits = result.events.filter(event => event.type === 'playerHit');
+    assert.equal(result.state.enemies[0].state, 'idle', 'the machine need not begin an attack to be physically dangerous');
+    assert.equal(result.state.enemies[0].active, false);
+    assert.equal(result.state.enemies[0].contactDanger, true);
+    assert.equal(result.state.combat.hp, 3);
+    assert.equal(hits.length, 2, 'sustained contact cannot subtract health every physics frame');
+    assert.ok(hits.every(event => event.source === 'idle-machine'));
+    assert.equal(result.events.some(event => event.type === 'enemyAttack'), false);
+  } finally { world.destroy(); }
+});
+
+test('the ground sensor alone does not turn a nearby machine into a damaging collision', () => {
+  // A narrow test fixture lies below the material soles but inside the 7px
+  // grounding probe. Its real body never touches the repairer capsule.
+  const world = makeWorld([{ id: 'below-soles', kind: 'turret', x: 200, y: 622, w: 16, h: 2, activationX: 1400 }]);
+  try {
+    const result = simulate(world, 60);
+    const body = world.bodyById.get('below-soles');
+    const material = world.player.parts.find(part => part !== world.player && !part.isSensor);
+    assert.ok(Matter.Query.collides(world.foot, [body]).length);
+    assert.equal(Matter.Query.collides(material, [body]).length, 0);
+    assert.equal(result.state.combat.hp, 5);
+    assert.equal(result.events.some(event => event.type === 'playerHit'), false);
+  } finally { world.destroy(); }
+});
+
+test('a guardian introduces its own mechanism briefly while all hostile attacks and player inputs are held', () => {
+  const world = makeWorld([
+    { id: 'warden', kind: 'warden', x: 550, y: 578, floorY: 620 },
+    { id: 'nearby-turret', kind: 'turret', x: 850, y: 591, floorY: 620 },
+  ], { spawn: { x: 390, y: 564 } });
+  try {
+    let result = simulate(world, 65, () => ({ move: 1, jump: true, attack: true, dash: true }));
+    const guardian = result.state.enemies[0];
+    assert.equal(guardian.intro.active, true);
+    assert.equal(world.inputLocked, true);
+    assert.ok(guardian.intro.progress > .5 && guardian.intro.progress < 1);
+    assert.ok(guardian.intro.mechanic.includes('화물'));
+    assert.ok(Math.abs(result.state.player.x - 390) < 2);
+    assert.equal(result.state.combat.hp, 5);
+    assert.equal(result.state.combat.projectiles.length, 0);
+    assert.equal(result.events.filter(event => event.type === 'guardianIntro').length, 1);
+    assert.equal(result.events.some(event => ['enemyAttack', 'playerAttack', 'playerDash', 'playerHit'].includes(event.type)), false);
+    result = simulate(world, 30);
+    assert.equal(result.state.enemies[0].intro.active, false);
+    assert.equal(world.inputLocked, false);
+    assert.deepEqual(world.enemies.exportState().introduced, ['warden']);
+    assert.equal(result.events.some(event => event.type === 'guardianIntro'), false);
+  } finally { world.destroy(); }
+});
+
+test('an unblocked supervisor charge stamps a low wave, while cargo interruption prevents that follow-up', () => {
+  const world = makeWorld([{ id: 'warden', kind: 'warden', x: 550, y: 578, floorY: 620, left: 330, right: 720 }], { spawn: { x: 390, y: 564 } });
+  try {
+    const result = simulate(world, 600, state => ({ move: state.enemies[0].warning && state.player.x > 200 ? -1 : 0 }), state => state.combat.projectiles.some(shot => shot.kind === 'shockwave'));
+    const wave = result.state.combat.projectiles.find(shot => shot.kind === 'shockwave');
+    assert.ok(wave, 'the supervisor has a distinct ground attack after its physical charge');
+    assert.equal(wave.reflectable, false);
+    assert.ok(wave.y > 595 && wave.y < 620, 'jumping clears the low travelling wave');
+    assert.ok(result.events.some(event => event.type === 'guardianSlam'));
+    assert.equal(result.state.enemies[0].shielded, true, 'ordinary recovery does not silently remove its frontal armour');
+    assert.equal(result.state.combat.hp, 5, 'moving out of the captured charge lane is a fair response');
+  } finally { world.destroy(); }
+
+  const braced = makeWorld([{ id: 'warden', kind: 'warden', x: 550, y: 578, floorY: 620, left: 350, right: 700 }], {
+    spawn: { x: 390, y: 564 }, props: [{ id: 'cargo', kind: 'crate', x: 450, y: 586, w: 64, h: 68, mass: 6 }],
+  });
+  try {
+    const result = simulate(braced, 360, () => ({}), state => state.enemies[0].state === 'stunned');
+    assert.equal(result.state.enemies[0].vulnerable, true);
+    assert.equal(result.state.enemies[0].contactDanger, false, 'the visibly jammed guardian is safe to counterattack at close range');
+    assert.equal(result.events.some(event => event.type === 'guardianSlam'), false);
+    assert.equal(result.state.combat.projectiles.some(shot => shot.kind === 'shockwave'), false);
+  } finally { braced.destroy(); }
+});
+
+test('returning the observatory fan breaks two real shield charges before its core is fully exposed', () => {
+  const world = makeWorld([{ id: 'observer', kind: 'observer', x: 650, y: 495, floorY: 620, left: 360, right: 740 }], { spawn: { x: 300, y: 564 } });
+  try {
+    let sawFan = false, sawOneShield = false, sawExposed = false;
+    const result = simulate(world, 1800, state => {
+      const enemy = state.enemies[0], dx = enemy.x - state.player.x;
+      const shots = state.combat.projectiles.filter(shot => shot.team === 'enemy');
+      if (shots.length >= 3) sawFan = true;
+      if (enemy.shieldCharges === 1 && enemy.shielded) sawOneShield = true;
+      if (!enemy.shieldCharges && enemy.vulnerable) sawExposed = true;
+      const shot = shots.sort((a, b) => Math.abs(a.x - state.player.x) - Math.abs(b.x - state.player.x))[0];
+      let move = Math.abs(dx) > 220 ? Math.sign(dx) : 0;
+      if (shot && Math.abs(shot.x - state.player.x) < 120) move = Math.sign(shot.x - state.player.x) * .01;
+      const jump = enemy.warning?.kind === 'dive' && enemy.warning.progress > .55 && state.player.grounded;
+      return { move, jump, attack: !!shot && Math.abs(shot.x - state.player.x) < 105 && Math.abs(shot.y - state.player.y) < 70 };
+    }, state => state.enemies[0].defeated);
+    assert.equal(sawFan, true);
+    assert.equal(sawOneShield, true);
+    assert.equal(sawExposed, true);
+    assert.ok(result.events.some(event => event.type === 'guardianShield' && event.remaining === 1));
+    assert.ok(result.events.some(event => event.type === 'guardianShield' && event.remaining === 0));
+    assert.equal(result.events.some(event => event.type === 'enemyHit' && event.kind === 'melee'), false, 'its own returned cogs are a complete alternative to close combat');
+    assert.equal(result.state.enemies[0].defeated, true);
+    assert.equal(result.state.dead, false);
+  } finally { world.destroy(); }
+});

@@ -7,10 +7,10 @@ import { LEVELS } from '../levels.js';
 // Every route starts at the real spawn. It uses only walking, jumping,
 // grappling/reeling, wrench attacks and the same nearby-lever action as F. No teleports, body
 // forces, altered map data or pre-completed puzzle state are used.
-function pilot(level) {
-  const world = new PhysicsWorld(Matter, level);
+function pilot(level, runState) {
+  const world = new PhysicsWorld(Matter, level, { runState });
   let state = world.getState(), blockedFrames = 0;
-  const visited = { checkpoints: new Set(), levers: new Set(), conveyors: new Set(), fragiles: new Set(), lifts: new Set(), steam: new Set(), enemies: new Set(), parries: new Set(), cargoStrikes: new Set() };
+  const visited = { checkpoints: new Set(), levers: new Set(), conveyors: new Set(), fragiles: new Set(), lifts: new Set(), steam: new Set(), enemies: new Set(), parries: new Set(), cargoStrikes: new Set(), portals: new Set(), hits: [] };
   const step = (input = {}) => {
     const p = state.player;
     const nearby = state.enemies?.some(enemy => !enemy.defeated && Math.abs(enemy.x - p.x) < 125 && Math.abs(enemy.y - p.y) < 75);
@@ -23,10 +23,12 @@ function pilot(level) {
       if (event.type === 'enemyDefeated') visited.enemies.add(event.id);
       if (event.type === 'parry') visited.parries.add(event.id);
       if (event.type === 'cargoStrike') visited.cargoStrikes.add(event.id);
+      if (event.type === 'playerHit') visited.hits.push({ source: event.source, time: state.time, x: state.player.x, y: state.player.y });
     }
     for (const item of state.conveyors) if (Math.abs(state.player.y + 25 - (item.y - item.h / 2)) < 12 && Math.abs(state.player.x - item.x) < item.w / 2) visited.conveyors.add(item.id);
     for (const item of state.lifts) if (item.active && Math.abs(state.player.y + 25 - (item.y - item.h / 2)) < 14 && Math.abs(state.player.x - item.x) < item.w / 2) visited.lifts.add(item.id);
     for (const item of state.steamJets) if (item.active && Math.abs(state.player.x - item.x) < item.w / 2 + 14 && Math.abs(state.player.y - item.y) < item.h / 2 + 22) visited.steam.add(item.id);
+    for (const item of state.portals || []) if (item.inRange) visited.portals.add(item.id);
     return state;
   };
   return {
@@ -161,8 +163,8 @@ function pilot(level) {
       this.walkTo(definition.x - 140);
       this.walkTo(definition.x - 15, { autoJump: false });
       this.wait(22);
-      assert.ok(state.player.grounded, `${id}: board before operating the lever`);
-      this.toggle(definition.leverId);
+      assert.ok(state.player.grounded, `${id}: physically board before starting the ride`);
+      if (definition.leverId) this.toggle(definition.leverId);
       let reached = false;
       for (let n = 0; n < 900 && !state.dead; n++) {
         const platform = state.lifts.find(item => item.id === id);
@@ -175,10 +177,18 @@ function pilot(level) {
     },
     finish() {
       this.walkTo(level.exit.x + 10);
-      assert.equal(state.won, true, `${level.id}: exit must complete the room`);
+      for (let n = 0; n < 180 && !state.won && !state.dead; n++) {
+        const dx = level.exit.x - state.player.x, stopping = state.player.vx ** 2 / 1260 + 14;
+        let move = Math.abs(dx) < 12 && Math.abs(state.player.vx) < 35 ? 0 : Math.sign(dx);
+        if (Math.sign(state.player.vx) === Math.sign(dx) && Math.abs(dx) < stopping) move = -Math.sign(state.player.vx);
+        step({ move });
+      }
+      assert.equal(state.won, true, `${level.id}: exit must complete the room at ${state.player.x.toFixed(1)},${state.player.y.toFixed(1)}`);
       assert.equal(state.dead, false);
       assert.ok(state.time < level.parTime, `${level.id}: route takes ${state.time.toFixed(1)} seconds`);
       assert.equal(visited.checkpoints.size, level.checkpoints.length, `${level.id}: the route must reach every deliberately spaced checkpoint`);
+      for (const portal of level.portals || []) assert.ok(visited.portals.has(portal.id), `${portal.id}: the optional pipe is within interaction reach from the main route`);
+      assert.equal(state.sideRoom, false, 'the main route can finish without entering a bonus room');
     },
   };
 }
@@ -214,6 +224,9 @@ function heartPuzzle(bot) {
   assert.equal(bot.state.plates[1].active, true, 'the second weight reaches its separate plate');
   assert.equal(bot.state.doors[0].open, true, 'both weights and lift power open the gate together');
   bot.jumpTo(3130);
+  bot.walkTo(3420);
+  bot.step({ move: 1, dashPressed: true });
+  for (let n = 0; n < 18; n++) bot.step({ move: 1 });
   bot.walkTo(4170);
 }
 
@@ -231,6 +244,7 @@ const routes = {
   counterweight(bot) {
     counterweightStart(bot);
     bot.crossGap('g2-pit-a', 'g2-anchor-a');
+    bot.fight('g2-return-turret');
     bot.rideLift('g2-workshop-lift', 2900);
     bot.walkTo(3980);
     bot.crossGap('g2-pit-b', 'g2-anchor-b');
@@ -268,7 +282,13 @@ const routes = {
     assert.equal(bot.state.lifts[0].active, false, 'the supervisor still interrupts the lift circuit');
     bot.fight('fr-warden');
     assert.ok(bot.world.enemies.isGroupDefeated('fr-control-network'));
+    bot.wait(60);
+    assert.equal(bot.state.lifts[0].active, true, 'defeating the supervisor directly restores the marked motor circuit');
+    assert.equal(bot.state.lifts[0].awaitingPassenger, true, 'the powered lift stays at the dock until the repairer boards');
+    assert.equal(bot.state.lifts[0].progress, 0);
+    assert.equal(bot.level.levers.some(lever => lever.id === 'fr-lift-lever'), false, 'no misleading second power switch remains');
     bot.rideLift('fr-cargo-lift', 2570);
+    assert.equal(bot.state.lifts[0].awaitingPassenger, false, 'actual passenger contact starts the automatic ride');
     bot.gate('fr-gate-lever');
     bot.walkTo(3450);
     bot.fight('fr-belt-turret');
@@ -354,6 +374,8 @@ const routes = {
     bot.wait(40);
     assert.equal(bot.state.plates[1].active, true);
     assert.equal(bot.state.doors[1].open, true, 'the delivered cargo opens the second distinct gate');
+    bot.walkTo(3800);
+    bot.fight('ob-return-walker');
     bot.walkTo(3980);
     bot.crossGap('ob-pit-a', 'ob-anchor-a');
     bot.crossGap('ob-pit-b', 'ob-anchor-b');
@@ -398,10 +420,29 @@ test('eight exploration rooms retain 48 optional cores and twenty deliberately s
 for (const level of LEVELS.filter(level => !level.boss)) {
   test(`${level.id}: input-only route uses the authored machinery and reaches the exit`, () => {
     const bot = pilot(level);
-    try { bot.wait(30); routes[level.id](bot); bot.finish(); }
+    try { bot.wait(30); routes[level.id](bot); bot.finish(); if (process.env.ROUTE_HP_REPORT) console.log(`${level.id}: remaining HP ${bot.state.combat.hp}, duration ${bot.state.time.toFixed(2)}s, hits ${JSON.stringify(bot.visited.hits)}`); }
     finally { bot.world.destroy(); }
   });
 }
+
+test('all eight exploration chapters form a continuous campaign without mandatory bonus rewards or free checkpoint healing', () => {
+  let runState;
+  const health = [];
+  for (const level of LEVELS.filter(level => !level.boss)) {
+    const bot = pilot(level, runState);
+    try {
+      const initialHp = bot.state.combat.hp;
+      bot.wait(30); routes[level.id](bot); bot.finish();
+      runState = bot.world.exportRunState();
+      health.push({ id: level.id, before: initialHp, after: runState.hp });
+      assert.equal(runState.repairKits, 0);
+      assert.equal(runState.capacitors, 0);
+      assert.deepEqual(runState.claimedRewards, []);
+    } finally { bot.world.destroy(); }
+  }
+  assert.ok(runState.hp > 0, `the full optional-room-free campaign must survive: ${JSON.stringify(health)}`);
+  if (process.env.ROUTE_HP_REPORT) console.log('Campaign health:', JSON.stringify(health));
+});
 
 test('the observatory balance stays unsolved with its centered cargo during thirty seconds of idle play', () => {
   const bot = pilot(LEVELS.find(level => level.id === 'observatory'));

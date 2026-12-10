@@ -126,3 +126,17 @@ test('non-audio and oversized files are rejected before playback or storage', as
   assert.equal(music.info('title').name, 'Menu');
   music.destroy();
 });
+
+test('a mechanical impact briefly makes room in the mix without restarting or seeking the beat clock', async () => {
+  const music = await makeMusic();
+  const track = music.install('boss', 'boss.mp3', { name: 'Boss', local: false });
+  music.setScene('boss'); music.unlock(); await settle(); advance(music);
+  track.audio.currentTime = 43.25;
+  const normal = track.audio.volume;
+  music.duck(.4);
+  for (let i = 0; i < 12; i++) music.update(1 / 60);
+  assert.ok(track.audio.volume < normal * .75);
+  assert.equal(track.audio.currentTime, 43.25); assert.equal(track.audio.paused, false);
+  advance(music); assert.ok(Math.abs(track.audio.volume - normal) < .001);
+  music.destroy();
+});
