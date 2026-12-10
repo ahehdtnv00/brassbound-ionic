@@ -87,14 +87,9 @@ export function getPlayerPose(player, options = {}) {
   const constrained = !!attack || !!rope;
   const land = constrained ? 0 : clamp(options.land || 0), recoil = constrained ? 0 : clamp(options.recoil || 0);
   const a = attack ? getAttackMotion(attack) : null;
-  const bob = airborne || a ? 0 : Math.cos(phase * 2) * 1.1 * speed;
+  const bob = airborne || a || rope ? 0 : Math.cos(phase * 2) * .65 * speed;
   const death = ease(options.deathProgress || 0);
-  const lean = mix((a?.lean ?? clamp((player.vx || 0) * f / 2500, -.12, .12)) - recoil * .18, 1.28, death);
-  const hip = point((a?.hipTravel || 0) - recoil * 3 + death * 7, -3 + bob + land * 3 + death * 18);
-  const chest = add(hip, rotate(point(1, -14), lean));
-  const neck = add(chest, rotate(point(0, -5), lean));
-  const shoulder = add(chest, point(4, 1)), rearShoulder = add(chest, point(-4, 1));
-  const head = add(neck, rotate(point(2, -8), lean * death));
+  const lean = mix((a?.lean ?? (dash?.active ? .24 : clamp((player.vx || 0) * f / 3500, -.08, .08))) - recoil * .18, 1.28, death);
   const planted = (side, phaseOffset) => {
     const cycle = ((phase + phaseOffset) / (Math.PI * 2) % 1 + 1) % 1;
     const swing = cycle >= .5, t = swing ? (cycle - .5) * 2 : cycle * 2;
@@ -109,14 +104,37 @@ export function getPlayerPose(player, options = {}) {
   let backHand = point(-6 + Math.cos(phase) * 9 * speed, 0);
   if (airborne) {
     const rising = clamp(-(player.vy || 0) / 500);
-    frontFoot = point(10 + rising * 4, STANCE_Y - 4 - rising * 10);
-    backFoot = point(-9, STANCE_Y - 4 - (1 - rising) * 4);
-    frontHand = point(18, -9 - rising * 8); backHand = point(-13, -5 - rising * 10);
+    // The impulse starts immediately, while the free limbs fold over a short
+    // takeoff interval. Weapon and cable contacts keep their exact pose.
+    const takeoff = attack || rope ? 1 : ease(options.airborneBlend ?? 1);
+    frontFoot = blend(frontFoot, point(10 + rising * 4, STANCE_Y - 4 - rising * 10), takeoff);
+    backFoot = blend(backFoot, point(-9, STANCE_Y - 4 - (1 - rising) * 4), takeoff);
+    frontHand = blend(frontHand, point(18, -9 - rising * 8), takeoff);
+    backHand = blend(backHand, point(-13, -5 - rising * 10), takeoff);
   }
   if (dash?.active) {
     frontFoot = point(18, STANCE_Y - 7); backFoot = point(-18, STANCE_Y - 4);
     frontHand = point(20, -10); backHand = point(-16, -8);
   }
+  // A 31px leg used to carry the pelvis only 21px above the ankle. The
+  // resulting permanent knee bend read as crouching. Stand almost at full
+  // extension, then yield only enough at the stride extremes to keep both
+  // physical soles planted. A strike lowers into its authored brace smoothly.
+  const attackBrace = a ? ease(a.progress / .18) * ease((1 - a.progress) / .18) : 0;
+  const rise = 7.5 * (1 - attackBrace) * (1 - death);
+  const hipX = (a?.hipTravel || 0) - recoil * 3 + death * 7;
+  let hipY = -3 - rise + bob + land * 2.4 + death * 18;
+  if (!a && !airborne && !rope && !dash?.active && death === 0) {
+    for (const [foot, side] of [[backFoot, -1], [frontFoot, 1]]) {
+      const dx = foot.x - (hipX + side * 4);
+      hipY = Math.max(hipY, foot.y - Math.sqrt(Math.max(0, 30.85 ** 2 - dx ** 2)));
+    }
+  }
+  const hip = point(hipX, hipY);
+  const chest = add(hip, rotate(point(1, -14), lean));
+  const neck = add(chest, rotate(point(0, -5), lean));
+  const shoulder = add(chest, point(4, 1)), rearShoulder = add(chest, point(-4, 1));
+  const head = add(neck, rotate(point(2, -8), lean * death));
   if (a) {
     // A kick's free fist stays ahead of its shoulder. The old world-space
     // guard crossed that joint during recovery and flipped the elbow in 1ms.
