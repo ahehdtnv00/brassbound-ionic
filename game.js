@@ -1076,12 +1076,13 @@ document.querySelectorAll('[data-touch]').forEach(button => {
   button.addEventListener('contextmenu', event => event.preventDefault());
 });
 
-$('start-button').addEventListener('click', () => {
+function openNewGame() {
   refreshDifficulty();
   $('new-game-warning').hidden = !save.journey;
   $('difficulty-dialog').showModal();
   document.querySelector(`[data-difficulty="${save.difficulty}"]`).focus();
-});
+}
+$('start-button').addEventListener('click', openNewGame);
 $('begin-button').addEventListener('click', () => { renderer?.resetPresentation?.(); startChapter(0); });
 document.querySelectorAll('[data-difficulty]').forEach(button => button.addEventListener('click', () => {
   save.difficulty = normaliseDifficulty(button.dataset.difficulty); refreshDifficulty(); persist();
@@ -1113,7 +1114,7 @@ $('restart-button').addEventListener('click', checkpointReset);
 $('interact-button').addEventListener('click', () => { if (mode === 'playing') { interactQueued = true; canvas.focus({ preventScroll: true }); } });
 $('repair-button').addEventListener('click', () => { if (mode === 'playing') { repairQueued = true; canvas.focus({ preventScroll: true }); } });
 $('home-button').addEventListener('click', title);
-$('ending-replay').addEventListener('click', () => { renderer?.resetPresentation?.(); startChapter(0); });
+$('ending-replay').addEventListener('click', openNewGame);
 $('ending-chapters').addEventListener('click', openChapters);
 $('reload-button').addEventListener('click', () => location.reload());
 function toggleSound() {
