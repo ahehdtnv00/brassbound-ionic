@@ -1,0 +1,139 @@
+{
+  "image": "boss-atlas.png",
+  "width": 1774,
+  "height": 887,
+  "columns": 4,
+  "rows": 2,
+  "cellFrames": [
+    {
+      "index": 0,
+      "name": "engine-chassis",
+      "sourceRect": [
+        0,
+        0,
+        444,
+        444
+      ],
+      "opaqueBounds": [
+        10,
+        8,
+        424,
+        421
+      ]
+    },
+    {
+      "index": 1,
+      "name": "closed-core",
+      "sourceRect": [
+        444,
+        0,
+        443,
+        444
+      ],
+      "opaqueBounds": [
+        43,
+        37,
+        356,
+        360
+      ]
+    },
+    {
+      "index": 2,
+      "name": "open-core",
+      "sourceRect": [
+        887,
+        0,
+        443,
+        444
+      ],
+      "opaqueBounds": [
+        43,
+        37,
+        356,
+        360
+      ]
+    },
+    {
+      "index": 3,
+      "name": "piston-head",
+      "sourceRect": [
+        1330,
+        0,
+        444,
+        444
+      ],
+      "opaqueBounds": [
+        13,
+        121,
+        419,
+        249
+      ]
+    },
+    {
+      "index": 4,
+      "name": "piston-shaft",
+      "sourceRect": [
+        0,
+        444,
+        444,
+        443
+      ],
+      "opaqueBounds": [
+        165,
+        14,
+        115,
+        413
+      ]
+    },
+    {
+      "index": 5,
+      "name": "left-shutter",
+      "sourceRect": [
+        444,
+        444,
+        443,
+        443
+      ],
+      "opaqueBounds": [
+        56,
+        20,
+        249,
+        403
+      ]
+    },
+    {
+      "index": 6,
+      "name": "ring-gear",
+      "sourceRect": [
+        887,
+        444,
+        443,
+        443
+      ],
+      "opaqueBounds": [
+        15,
+        8,
+        413,
+        422
+      ]
+    },
+    {
+      "index": 7,
+      "name": "armour-fragment",
+      "sourceRect": [
+        1330,
+        444,
+        444,
+        443
+      ],
+      "opaqueBounds": [
+        44,
+        49,
+        358,
+        348
+      ]
+    }
+  ],
+  "transparentBackground": true,
+  "notes": "Untouched generated original; alpha>=128 content bounds for runtime Canvas crops. The piston head coupling above the striking body is excluded by renderer when matching its physical rectangle."
+}
