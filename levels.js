@@ -621,6 +621,164 @@ room('gatehouse').tutorials = [
 ];
 room('gatehouse').objective = '오른쪽의 푸른 출구로 이동하세요';
 room('freight').enemies.find(enemy => enemy.kind === 'warden').visualScale = 1;
-room('observatory').enemies.find(enemy => enemy.kind === 'observer').visualScale = 1.25;
+Object.assign(room('observatory').enemies.find(enemy => enemy.kind === 'observer'), {
+  w: 156, h: 100, stompWidth: 82, visualScale: 1, label: '관측실 수호자',
+  windup: 1.1, recovery: 1.9,
+});
 room('engine').boss.crownMaxHp = 6;
+
+// Each chapter now ends after its own mechanical payoff. The old expedition
+// appended the same belt / fragile bridge / hook exit to almost every room;
+// cutting those tails preserves the physical puzzles and optional workshops
+// while letting a cargo delivery, a ferry or a guardian be the actual climax.
+const finishChapter = (id, width, exitX, floorY = 620) => {
+  const level = room(id);
+  level.width = width;
+  level.solids = [...bounds(width), ...level.solids.filter(solid => !['wall-left', 'wall-right'].includes(solid.id)).flatMap(solid => {
+    const left = Math.max(0, solid.x - solid.w / 2), right = Math.min(width, solid.x + solid.w / 2);
+    return right > left ? [{ ...solid, x: (left + right) / 2, w: right - left }] : [];
+  })];
+  for (const key of ['props', 'anchors', 'conveyors', 'lifts', 'levers', 'doors', 'plates', 'fragiles', 'steamJets', 'hazards', 'enemies', 'checkpoints', 'tutorials', 'scenery', 'puzzleClues']) {
+    level[key] = (level[key] || []).filter(item => item.x < width && item.x - (item.w || 0) / 2 < width);
+  }
+  level.exit = { ...level.exit, x: exitX, y: floorY - 75, w: 94, h: 150 };
+};
+
+finishChapter('counterweight', 3500, 3385, 500);
+room('counterweight').enemies = room('counterweight').enemies.filter(item => item.id !== 'g2-stair-walker');
+Object.assign(room('counterweight'), {
+  parTime: 170, objective: '두 추로 저울을 채우고 상층으로 이동하세요',
+  sections: [
+    section('되찾은 무게', 0, 1450, '경비기를 해제하면 두 번째 추가 떨어집니다. 목표 10을 채우세요.'),
+    section('위층으로', 1450, 2800, '역방향 벨트를 건너 승강기에 타세요. F로 움직입니다.'),
+    section('작업실의 출구', 2800, 3500, '위쪽 토관은 선택 정비실입니다. 본선은 오른쪽 계단으로 이어집니다.'),
+  ],
+  checkpoints: [checkpoint('g2-check-a', 1270), checkpoint('g2-check-d', 2910, 420), checkpoint('g2-check-f', 3360, 500)],
+});
+Object.assign(room('counterweight').collectibles[4], { x: 3210, y: 405 });
+Object.assign(room('counterweight').collectibles[5], { x: 3390, y: 410 });
+
+finishChapter('pendulums', 3500, 3435);
+room('pendulums').levers = room('pendulums').levers.filter(item => item.id !== 'g3-gate-lever');
+Object.assign(room('pendulums'), {
+  parTime: 175, objective: '흔들리는 발판 너머 운반차를 타세요',
+  description: '몸무게가 발판의 각도를 바꿉니다. 흔들림을 넘으면 운반차가 출구까지 데려다줍니다.',
+  sections: [
+    section('흔들리는 바닥', 0, 1530, '발판에 착지해 각도를 읽으세요. 오른쪽 끝에서 다음 발판으로 뜁니다.'),
+    section('마지막 진자', 1530, 2680, '세 번째 발판을 건넌 뒤 운반차에 올라타세요.'),
+    section('회랑을 가로질러', 2680, 3500, 'F로 운반차를 출발시키세요. 도착하면 출구는 오른쪽입니다.'),
+  ],
+});
+Object.assign(room('pendulums').collectibles[4], { x: 3200, y: 560 });
+Object.assign(room('pendulums').collectibles[5], { x: 3410, y: 425 });
+
+finishChapter('freight', 3300, 3210, 550);
+Object.assign(room('freight'), {
+  parTime: 190, objective: '감독관을 멈추고 승강기 동력을 되찾으세요',
+  hint: '벨트로 화물을 보내세요. 감독관의 돌진은 상자로 막고, 장갑이 열렸을 때 타격하세요.',
+  sections: [
+    section('화물 배송', 0, 1730, 'F로 벨트를 오른쪽으로 돌리세요. 상자가 저울에 도착하면 문이 열립니다.'),
+    section('운송감독관', 1730, 2470, '화물 뒤에서 돌진을 기다리세요. 열린 장갑을 타격하면 승강기가 복구됩니다.'),
+    section('동력이 돌아온 길', 2470, 3300, '상층의 F 레버로 관문을 여세요. 더 싸우지 않고 오른쪽 출구로 갈 수 있습니다.'),
+  ],
+  checkpoints: [checkpoint('fr-check-b', 1810), checkpoint('fr-check-e', 3130, 470)],
+});
+Object.assign(room('freight').collectibles[4], { x: 3000, y: 385 });
+Object.assign(room('freight').collectibles[5], { x: 3210, y: 470 });
+room('freight').puzzleClues.find(item => item.id === 'fr-ram-clue').text = '상자 뒤에서 돌진을 막으세요.';
+
+finishChapter('foundry', 3750, 3650);
+Object.assign(room('foundry'), {
+  parTime: 220, objective: '주물을 상층 저울로 운반하고 주조로를 건너세요',
+  sections: [
+    section('주물을 싣기', 0, 1800, '화물을 승강기 오른쪽에 싣고 함께 올라가세요. 위층 저울에 남깁니다.'),
+    section('뜨거운 통로', 1800, 2800, '증기가 멎는 순간 다리로 들어가세요. 한 번에 끝까지 건넙니다.'),
+    section('주조소 밖으로', 2800, 3750, '황동 고리로 마지막 틈을 넘으세요. 착지하면 출구입니다.'),
+  ],
+});
+Object.assign(room('foundry').collectibles[4], { x: 3510, y: 500 });
+Object.assign(room('foundry').collectibles[5], { x: 3690, y: 515 });
+
+finishChapter('boiler', 4680, 4570);
+room('boiler').hazards = room('boiler').hazards.filter(item => item.id !== 'bo-pit-b');
+Object.assign(room('boiler').solids.find(item => item.id === 'bo-final-launch'), floor('bo-final-launch', 4500, 4680));
+Object.assign(room('boiler'), {
+  parTime: 220, objective: '압력을 조절해 관문에 동력을 보내세요',
+  hint: '유입은 압력을 채우고 배기는 뺍니다. 계기의 안전 구간에서 배기를 닫고 동력을 연결하세요.',
+  sections: [
+    section('증기의 박자', 0, 1960, '증기는 몸을 밀어냅니다. 고요해질 때 건너거나 위로 뜨는 힘을 쓰세요.'),
+    section('압력을 다루는 손', 1960, 3520, '계기를 보며 압력을 40~70으로 맞추세요. 배기를 닫고 동력 밸브를 열면 관문이 움직입니다.'),
+    section('돌아온 온기', 3520, 4680, '승강기를 타고 올라가 역풍을 건너세요. 계단 아래가 출구입니다.'),
+  ],
+  checkpoints: [checkpoint('bo-check-b', 1700), checkpoint('bo-check-e', 3520), checkpoint('bo-check-g', 4400, 560)],
+});
+Object.assign(room('boiler').collectibles[5], { x: 4550, y: 530 });
+for (const [id, label, role, x] of [['bo-valve-i', '유입', 'inlet', 2420], ['bo-valve-ii', '배기', 'exhaust', 2540], ['bo-valve-iii', '동력', 'power', 2660]]) {
+  Object.assign(room('boiler').levers.find(item => item.id === id), { x, label, glyph: label, pressureRole: role, initial: false });
+}
+room('boiler').sequenceLocks = [];
+room('boiler').pressureCircuits = [{
+  id: 'bo-pressure', x: 2540, y: 400, inletId: 'bo-valve-i', exhaustId: 'bo-valve-ii', powerId: 'bo-valve-iii',
+  initialPressure: 78, safeMin: 40, safeMax: 70, inletRate: 18, exhaustRate: 24, powerDraw: 6, holdTime: 1.1,
+}];
+const boilerGate = room('boiler').doors.find(item => item.id === 'bo-gate');
+delete boilerGate.sequenceLockId;
+boilerGate.pressureCircuitId = 'bo-pressure';
+Object.assign(room('boiler').puzzleClues.find(item => item.id === 'bo-valve-clue'), {
+  kind: 'pressure', x: 2540, y: 400, pressureId: 'bo-pressure',
+  prompt: '유입은 채우고, 배기는 뺍니다. 안전 구간에서 배기를 닫고 동력을 보내세요.',
+});
+delete room('boiler').puzzleClues.find(item => item.id === 'bo-valve-clue').sequenceId;
+
+finishChapter('observatory', 3520, 3430);
+Object.assign(room('observatory'), {
+  parTime: 240, objective: '화물을 보내고 관측실 수호자를 해제하세요',
+  hint: '추를 왼쪽에 남겨 접점을 누르세요. 화물을 운반한 뒤 수호자의 급강하를 피하고 반격합니다.',
+  sections: [
+    section('기울어진 별자리', 0, 1730, '시소의 추를 왼쪽에 남기세요. 눌린 접점이 문을 엽니다.'),
+    section('건너편으로', 1730, 2730, '화물을 운반차에 싣고 함께 건너세요. 도착하면 벨트로 끌어내립니다.'),
+    section('관측실 수호자', 2730, 3520, '급강하를 피하면 핵이 열립니다. 화물이 저울에 있고 수호자가 멈추면 출구가 열립니다.'),
+  ],
+});
+Object.assign(room('observatory').collectibles[4], { x: 3330, y: 470 });
+Object.assign(room('observatory').collectibles[5], { x: 3450, y: 470 });
+room('observatory').puzzleClues.find(item => item.id === 'ob-observer-clue').text = '급강하 회피 → 내려온 핵 타격';
+
+// The final allocation asks the player to divide three finite weights between
+// two circuits. One crate per scale is insufficient; 6 + 6 / 4 and 6 + 4 / 6
+// are both valid physical solutions instead of one scripted answer.
+Object.assign(room('heart'), {
+  parTime: 260, objective: '세 추를 두 회로에 나누어 놓으세요',
+  description: '첫 회로는 10, 다음 회로는 4가 필요합니다. 가진 추는 6, 6, 4. 필요한 무게를 남겨 두고 마지막 관문을 여세요.',
+  hint: '두 저울의 목표를 함께 보세요. 어느 추를 남겨야 두 회로가 동시에 이어질까요?',
+  props: [
+    { id: 'g4-weight-a', kind: 'crate', x: 2740, y: 356, w: 64, h: 68, mass: 6, magnetic: true, label: '6' },
+    { id: 'g4-weight-b', kind: 'crate', x: 2825, y: 356, w: 64, h: 68, mass: 6, magnetic: true, label: '6' },
+    { id: 'g4-weight-c', kind: 'crate', x: 2980, y: 356, w: 54, h: 58, mass: 4, magnetic: true, label: '4' },
+  ],
+});
+Object.assign(room('heart').plates[0], { x: 2850, w: 190, minMass: 10, requiredCount: 2, label: '동력 회로 · 목표 10' });
+Object.assign(room('heart').plates[1], { x: 3030, w: 130, minMass: 4, requiredCount: 1, label: '제어 회로 · 목표 4' });
+room('heart').props[2].y = 390 - room('heart').props[2].h / 2;
+Object.assign(room('heart').puzzleClues.find(item => item.id === 'g4-balance-clue'), {
+  x: 2925, y: 205, text: '필요한 무게를 두 회로에 남기세요.', requirements: ['10', '4'], requiredCount: 3,
+});
+room('heart').sections[1] = section('남겨 둘 무게', 1970, 3740, '가진 추는 6·6·4, 목표는 10과 4입니다. 두 회로가 함께 이어지도록 배분하세요.');
+room('heart').tutorials.find(item => item.kind === 'lift').text = '세 추 · 두 회로 · 목표 10과 4';
+
+// Explicit role data is also used by the stage selector and review tests.
+const chapterRoles = {
+  gatehouse: ['기본 조작', '짧은 도약과 반사', '안전한 연습'],
+  counterweight: ['하중 합치기', '추 회수와 승강기', '신호 논리'],
+  pendulums: ['균형과 관성', '진자와 운반차', '역방향 배송'],
+  freight: ['환경 전투', '화물로 감독관 차단', '상층 화물'],
+  foundry: ['입체 운송', '주물과 승강기', '두 회로 배분'],
+  boiler: ['압력 조절', '유입·배기·동력 전달', '경첩의 균형'],
+  observatory: ['관찰과 반격', '화물 운송과 급강하', '높은 부품'],
+  heart: ['배운 기술의 조합', '세 추의 자원 배분', '연속 고리 부품'],
+};
+for (const [id, [focus, signature, optional]] of Object.entries(chapterRoles)) {
+  room(id).pacing = { focus, signature, optional };
+  room(id).collectiblePurpose = '부품은 작업대에서 수리 키트·보호막·체력 확장으로 교환합니다.';
+}
 export default LEVELS;
