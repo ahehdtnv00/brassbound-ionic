@@ -289,6 +289,9 @@ const freight = {
   sections: [section('화물의 목적지', 0, 1730, '방향 레버로 화살표를 오른쪽으로 돌리세요. 화물이 저울 위에 남아야 관문이 열립니다.'), section('상층 하역장', 1730, 3350, '승강기 위에서 F. 위층 레버를 켠 뒤 하역장 아래로 내려갑니다.'), section('역방향 운송로', 3350, 5000, '역방향 벨트와 바닥 없는 다리를 이어서 통과하세요. 마지막 고리는 탈출용입니다.')],
   solids: [
     ...bounds(5000), floor('fr-start', 0, 500), floor('fr-belt-under-a', 500, 1060, 660), floor('fr-launch', 1060, 1410), lockedHead('fr-delivery-gate-head', 1330), floor('fr-lift-approach', 1730, 2290),
+    // A visible loading stop parks the delivered crate on the scale. Its
+    // 72px height remains reachable by the repairer's ordinary jump.
+    step('fr-delivery-stop', 1270, 40, 548),
     floor('fr-lift-bottom', 2290, 2470, 720), floor('fr-upper-floor', 2470, 2990, 390), lintel('fr-upper-lintel', 2910, 390), floor('fr-stair-a', 2990, 3170, 470),
     floor('fr-stair-b', 3170, 3330, 550), floor('fr-belt-approach', 3330, 3450), floor('fr-belt-under-b', 3450, 4010, 660), floor('fr-bridge-approach', 4010, 4160),
     floor('fr-last-launch', 4460, 4620), floor('fr-last-floor', 4870, 5000),
