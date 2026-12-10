@@ -1,6 +1,6 @@
 // Shared combat: real Matter bodies, one health/invulnerability clock, and
 // identical wrench/parry rules for ordinary machines and the final encounter.
-import { getPlayerStrike } from './game-player-motion.js?v=5.0.0';
+import { getPlayerStrike } from './game-player-motion.js?v=5.1.0';
 const clamp = (v, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, Number.isFinite(v) ? v : lo));
 const finite = (v, fallback = 0) => Number.isFinite(v) ? v : fallback;
 
