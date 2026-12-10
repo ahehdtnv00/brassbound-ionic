@@ -10,6 +10,6 @@ export const getDifficulty = value => DIFFICULTIES[normaliseDifficulty(value)];
 
 export const WORKSHOP_ITEMS = Object.freeze([
   Object.freeze({ id: 'repair', label: '수리 키트', description: 'H로 체력 2칸 회복', cost: 3 }),
-  Object.freeze({ id: 'capacitor', label: '보호 축전기', description: '다음 피격 한 번 방어', cost: 4 }),
-  Object.freeze({ id: 'heart', label: '예비 동력통', description: '최대 체력 1칸 증가 · 최대 8칸', cost: 6 }),
+  Object.freeze({ id: 'capacitor', label: '방호판', description: '다음 공격 1회 방어 · 낙사 제외', cost: 4 }),
+  Object.freeze({ id: 'heart', label: '장갑 보강', description: '최대 체력 1칸 증가 · 최대 8칸', cost: 6 }),
 ]);
