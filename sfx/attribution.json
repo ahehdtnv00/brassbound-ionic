@@ -1,0 +1,136 @@
+{
+  "collection": "Impact Sounds 1.0",
+  "creator": "Kenney",
+  "source": "https://kenney.nl/assets/impact-sounds",
+  "license": "CC0 1.0",
+  "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "processing": "Selected original OGG recordings decoded to mono 22050 Hz 16-bit PCM WAV. No trimming, synthesis, or pitch changes in these files. Runtime pitch varies slightly for footsteps.",
+  "files": [
+    {
+      "file": "stone-step-1.wav",
+      "source": "Audio/footstep_concrete_000.ogg",
+      "duration": 0.103,
+      "rms": 0.0907,
+      "peak": 0.8988
+    },
+    {
+      "file": "stone-step-2.wav",
+      "source": "Audio/footstep_concrete_001.ogg",
+      "duration": 0.105,
+      "rms": 0.0762,
+      "peak": 0.8606
+    },
+    {
+      "file": "stone-step-3.wav",
+      "source": "Audio/footstep_concrete_002.ogg",
+      "duration": 0.11,
+      "rms": 0.0736,
+      "peak": 0.8887
+    },
+    {
+      "file": "wood-step-1.wav",
+      "source": "Audio/footstep_wood_000.ogg",
+      "duration": 0.271,
+      "rms": 0.0875,
+      "peak": 0.8988
+    },
+    {
+      "file": "wood-step-2.wav",
+      "source": "Audio/footstep_wood_001.ogg",
+      "duration": 0.249,
+      "rms": 0.0997,
+      "peak": 0.8914
+    },
+    {
+      "file": "wood-step-3.wav",
+      "source": "Audio/footstep_wood_002.ogg",
+      "duration": 0.248,
+      "rms": 0.1069,
+      "peak": 0.9011
+    },
+    {
+      "file": "metal-step-1.wav",
+      "source": "Audio/impactMetal_light_001.ogg",
+      "duration": 0.249,
+      "rms": 0.1001,
+      "peak": 0.8896
+    },
+    {
+      "file": "metal-step-2.wav",
+      "source": "Audio/impactMetal_light_004.ogg",
+      "duration": 0.211,
+      "rms": 0.0932,
+      "peak": 0.8678
+    },
+    {
+      "file": "metal-hit-1.wav",
+      "source": "Audio/impactMetal_medium_000.ogg",
+      "duration": 0.269,
+      "rms": 0.0837,
+      "peak": 0.8712
+    },
+    {
+      "file": "metal-hit-2.wav",
+      "source": "Audio/impactMetal_medium_003.ogg",
+      "duration": 0.251,
+      "rms": 0.0819,
+      "peak": 0.8298
+    },
+    {
+      "file": "metal-heavy-1.wav",
+      "source": "Audio/impactMetal_heavy_000.ogg",
+      "duration": 0.165,
+      "rms": 0.0952,
+      "peak": 0.8973
+    },
+    {
+      "file": "metal-heavy-2.wav",
+      "source": "Audio/impactMetal_heavy_001.ogg",
+      "duration": 0.356,
+      "rms": 0.0662,
+      "peak": 0.8764
+    },
+    {
+      "file": "plate-hit.wav",
+      "source": "Audio/impactPlate_light_000.ogg",
+      "duration": 0.542,
+      "rms": 0.0532,
+      "peak": 0.8335
+    },
+    {
+      "file": "plate-heavy.wav",
+      "source": "Audio/impactPlate_heavy_000.ogg",
+      "duration": 0.489,
+      "rms": 0.0737,
+      "peak": 0.8572
+    },
+    {
+      "file": "tin-latch.wav",
+      "source": "Audio/impactTin_medium_000.ogg",
+      "duration": 0.156,
+      "rms": 0.0906,
+      "peak": 0.8903
+    },
+    {
+      "file": "wood-hit.wav",
+      "source": "Audio/impactWood_heavy_000.ogg",
+      "duration": 0.31,
+      "rms": 0.1047,
+      "peak": 0.8969
+    },
+    {
+      "file": "glass-ping.wav",
+      "source": "Audio/impactGlass_light_000.ogg",
+      "duration": 0.231,
+      "rms": 0.0815,
+      "peak": 0.8131
+    },
+    {
+      "file": "bell.wav",
+      "source": "Audio/impactBell_heavy_002.ogg",
+      "duration": 0.697,
+      "rms": 0.0644,
+      "peak": 0.9071
+    }
+  ]
+}
