@@ -32,7 +32,7 @@ let renderer, world, state;
 let mode = 'loading', chapterIndex = 0, elapsed = 0, lastEvent = 0;
 let previousFrame = 0, lastHud = '', nextAutoAim = 0, nextMissToast = 0;
 let introUntil = 0, toastUntil = 0, respawnAt = 0;
-let pointer = null, primaryPointer = null, grappleSource = null;
+let pointer = null, pointerClient = null, primaryPointer = null, grappleSource = null, jumpQueued = false;
 const keys = new Set();
 const touchPointers = new Map();
 const touchDown = name => [...touchPointers.values()].some(value => value === name);
@@ -50,6 +50,7 @@ function setMode(next) {
 
 function clearInputs() {
   keys.clear();
+  jumpQueued = false;
   touchPointers.clear();
   document.querySelectorAll('[data-touch]').forEach(button => button.classList.remove('held'));
   if (primaryPointer !== null && canvas.hasPointerCapture(primaryPointer)) canvas.releasePointerCapture(primaryPointer);
@@ -94,6 +95,7 @@ function startChapter(index) {
   lastHud = '';
   elapsed = 0;
   pointer = null;
+  pointerClient = null;
   renderer.setLevel(level);
   save.current = index;
   persist();
@@ -119,6 +121,7 @@ function pause() {
   if (mode !== 'playing') return;
   // Keep an attached cable while paused, but never leave a held input running.
   keys.clear();
+  jumpQueued = false;
   touchPointers.clear();
   document.querySelectorAll('[data-touch]').forEach(button => button.classList.remove('held'));
   const heldPointer = primaryPointer;
@@ -298,14 +301,17 @@ function frame(now) {
     const input = {
       move: Number(keys.has('KeyD') || keys.has('ArrowRight') || touchDown('right')) - Number(keys.has('KeyA') || keys.has('ArrowLeft') || touchDown('left')),
       jump: keys.has('Space') || touchDown('jump'),
+      jumpPressed: jumpQueued,
       reel: Number(keys.has('KeyW') || keys.has('ArrowUp') || touchDown('reel')) - Number(keys.has('KeyS') || keys.has('ArrowDown')),
     };
     state = world.update(dt, input);
+    jumpQueued = false;
     elapsed += dt;
     processEvents(now);
     audio.update({ rope: !!state.rope, tension: state.rope?.tension || 0, reel: input.reel });
   } else if (mode === 'dying' && now >= respawnAt) checkpointReset();
   if (world && state && ['playing', 'paused', 'dying', 'complete'].includes(mode)) {
+    if (pointerClient) pointer = renderer.toWorld(pointerClient.x, pointerClient.y);
     renderer.draw(state, mode === 'paused' ? 0 : dt, { pointer, mode, reducedMotion });
     updateHud();
   }
@@ -325,6 +331,7 @@ addEventListener('keydown', event => {
   if (mode !== 'playing' || !gameKeys.has(event.code)) return;
   event.preventDefault();
   keys.add(event.code);
+  if (event.code === 'Space' && !event.repeat) jumpQueued = true;
   if (event.code === 'KeyR' && !event.repeat) checkpointReset();
   if (event.code === 'KeyE' && !event.repeat) tryAutoGrapple();
 });
@@ -336,15 +343,17 @@ addEventListener('keyup', event => {
 });
 
 canvas.addEventListener('pointermove', event => {
+  pointerClient = { x: event.clientX, y: event.clientY };
   pointer = renderer?.toWorld(event.clientX, event.clientY) || null;
 });
-canvas.addEventListener('pointerleave', () => { if (primaryPointer === null) pointer = null; });
+canvas.addEventListener('pointerleave', () => { if (primaryPointer === null) { pointer = null; pointerClient = null; } });
 canvas.addEventListener('pointerdown', event => {
   if (mode !== 'playing' || event.button !== 0 || primaryPointer !== null) return;
   event.preventDefault();
   canvas.focus({ preventScroll: true });
   primaryPointer = event.pointerId;
   canvas.setPointerCapture(event.pointerId);
+  pointerClient = { x: event.clientX, y: event.clientY };
   pointer = renderer.toWorld(event.clientX, event.clientY);
   world.setGrapple(pointer.x, pointer.y);
   grappleSource = 'pointer';
@@ -372,6 +381,7 @@ document.querySelectorAll('[data-touch]').forEach(button => {
     button.setPointerCapture(event.pointerId);
     touchPointers.set(event.pointerId, button.dataset.touch);
     button.classList.add('held');
+    if (button.dataset.touch === 'jump') jumpQueued = true;
     if (button.dataset.touch === 'grapple') tryAutoGrapple();
   });
   const release = event => {

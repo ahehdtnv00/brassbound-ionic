@@ -22,7 +22,7 @@ BRASSBOUND는 자석 갈고리와 몸의 움직임으로 길을 여는 픽셀 �
 
 ## 작품 링크
 
-<!-- TODO(ROOT): 배포가 확인된 게임의 최종 공개 플레이 URL을 여기에 넣습니다. -->
+https://ahehdtnv00.github.io/brassbound-ionic/
 
 ## 카드용 짧은 소개
 
