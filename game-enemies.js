@@ -3,12 +3,21 @@
 const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
 const finite = (v, fallback) => Number.isFinite(v) ? v : fallback;
 const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+const materialBounds = body => {
+  const shapes = body.parts.length > 1 ? body.parts.slice(1).filter(part => !part.isSensor) : [body];
+  const bounds = { min: { x: Infinity, y: Infinity }, max: { x: -Infinity, y: -Infinity } };
+  for (const shape of shapes) for (const point of shape.vertices) {
+    bounds.min.x = Math.min(bounds.min.x, point.x); bounds.min.y = Math.min(bounds.min.y, point.y);
+    bounds.max.x = Math.max(bounds.max.x, point.x); bounds.max.y = Math.max(bounds.max.y, point.y);
+  }
+  return bounds;
+};
 const DEFAULTS = {
-  walker: { w: 48, h: 42, hp: 2, mass: 2.6, range: 260, windup: .62, speed: 245, recovery: .9, label: '태엽보행자' },
-  drone: { w: 58, h: 38, hp: 2, mass: 1.8, range: 360, windup: .75, speed: 310, recovery: 1.05, label: '경비드론' },
-  turret: { w: 52, h: 58, hp: 2, mass: 7, range: 560, windup: .9, speed: 255, recovery: 1.15, label: '통제 포탑' },
-  warden: { w: 104, h: 84, hp: 6, mass: 9, range: 390, windup: .95, speed: 335, recovery: 1.55, label: '운송감독관' },
-  observer: { w: 124, h: 76, hp: 6, mass: 4, range: 480, windup: .95, speed: 345, recovery: 1.65, label: '관측관' },
+  walker: { w: 48, h: 42, hp: 2, mass: 2.6, range: 260, windup: .62, speed: 245, recovery: .9, label: '태엽보행자', topArmor: 'soft', stompBehavior: 'kill' },
+  drone: { w: 58, h: 38, hp: 2, mass: 1.8, range: 360, windup: .75, speed: 310, recovery: 1.05, label: '경비드론', topArmor: 'blade', stompBehavior: 'armored' },
+  turret: { w: 52, h: 58, hp: 2, mass: 7, range: 560, windup: .9, speed: 255, recovery: 1.15, label: '통제 포탑', topArmor: 'spikes', stompBehavior: 'armored' },
+  warden: { w: 104, h: 84, hp: 6, mass: 9, range: 390, windup: .95, speed: 335, recovery: 1.55, label: '운송감독관', topArmor: 'shell', stompBehavior: 'stun' },
+  observer: { w: 124, h: 76, hp: 6, mass: 4, range: 480, windup: .95, speed: 345, recovery: 1.65, label: '관측관', topArmor: 'blade', stompBehavior: 'armored' },
 };
 
 export class EnemyDirector {
@@ -17,6 +26,7 @@ export class EnemyDirector {
     this.M = world.M;
     this.units = [];
     this.clearedGroups = new Set();
+    this.lastAirborneFall = -Infinity;
     for (const [index, definition] of definitions.entries()) this._create(definition, index);
   }
 
@@ -34,7 +44,9 @@ export class EnemyDirector {
       action: 0, target: { x: definition.x, y: definition.y }, warning: null,
       cargoHits: new Map(), beforeVelocity: { x: 0, y: 0 }, dropCreated: false,
       introduced: false, introDuration: 1.45, jammedUntil: 0, shieldCharges: type === 'observer' ? 2 : 0,
+      hitStunUntil: 0, impulseUntil: 0, impactKind: null, impactFacing: 1,
     };
+    unit.stompable = definition.stompable ?? !['spikes', 'blade'].includes(unit.topArmor);
     unit.miniboss = type === 'warden' || type === 'observer';
     unit.flying = type === 'drone' || type === 'observer';
     unit.body = this.M.Bodies.rectangle(unit.home.x, unit.home.y, unit.w, unit.h, {
@@ -67,6 +79,43 @@ export class EnemyDirector {
     if (!unit.miniboss) return true;
     if (unit.kind === 'observer') return unit.shieldCharges === 0;
     return unit.state === 'stunned' || this.world.time < unit.jammedUntil;
+  }
+
+  _canStomp(unit) {
+    // The observer folds its cutters only after its existing shield/dive
+    // mechanism exposes the core. Jumping cannot bypass its shield circuit.
+    if (unit.kind === 'observer') return unit.shieldCharges === 0 && ['recover', 'stunned'].includes(unit.state);
+    return unit.stompable && !['spikes', 'blade'].includes(unit.topArmor);
+  }
+
+  _topLanding(unit, playerShape) {
+    const previous = this.playerBefore, before = unit.beforeBounds;
+    if (!previous || !before || previous.vy < 55 || previous.vy - unit.beforeVelocity.y < 60 || this.world.time - this.lastAirborneFall > .08) return false;
+    const player = materialBounds(playerShape), enemy = materialBounds(unit.body);
+    const overlap = Math.min(player.max.x, enemy.max.x) - Math.max(player.min.x, enemy.min.x);
+    // A side collision can also leave a positive AABB overlap after Matter
+    // resolves it. Require a genuine approach from above and a substantial sole
+    // contact, using material vertices rather than velocity-expanded bounds.
+    return previous.bounds.max.y <= before.min.y + 7 && player.max.y <= enemy.min.y + 12 && overlap >= 12;
+  }
+
+  _stomp(unit) {
+    const top = materialBounds(unit.body).min.y, player = this.world.player;
+    const behavior = unit.kind === 'observer' ? 'stun' : unit.stompBehavior;
+    const alreadyJammed = unit.kind === 'warden' && this.world.time < unit.jammedUntil;
+    // The supervisor's pressure cap opens its armour; bouncing repeatedly
+    // cannot remove HP without following up with the shared combat tools.
+    const damage = behavior === 'kill' ? unit.hp : unit.kind === 'warden' ? 0 : unit.kind === 'observer' ? 2 : 1;
+    const accepted = !alreadyJammed && this._hit(unit, damage, { kind: 'stomp', x: player.position.x, y: top, direction: Math.sign(unit.body.position.x - player.position.x) || unit.facing, power: 1.35 });
+    const feet = materialBounds(player).max.y;
+    if (feet > top - 1) this.M.Body.translate(player, { x: 0, y: top - 1 - feet });
+    const bounceSpeed = this.world.jumpHeld ? 11.4 : 9.2;
+    this.M.Body.setVelocity(player, { x: player.velocity.x, y: -bounceSpeed });
+    this.world.releaseGrapple();
+    this.world.grounded = false; this.world.coyote = 0; this.world.jumpBuffer = 0;
+    this.world.ignoreGroundUntil = this.world.time + .12;
+    this.lastAirborneFall = -Infinity;
+    this.world._emit('enemyStomp', { id: unit.id, targetId: unit.id, x: player.position.x, y: top, kind: accepted ? behavior : 'bounce', strength: 1.35, direction: unit.impactFacing, bounceSpeed: bounceSpeed * 60, topArmor: unit.topArmor });
   }
 
   _finishRush(unit) {
@@ -171,6 +220,10 @@ export class EnemyDirector {
   _drive(unit, dt) {
     if (unit.body.isStatic) return;
     const body = unit.body, p = body.position, velocity = { x: body.velocity.x * 60, y: body.velocity.y * 60 };
+    if (this.world.time < unit.impulseUntil) {
+      if (unit.flying) this.M.Body.applyForce(body, p, { x: 0, y: -body.mass * this.world.engine.gravity.y * this.world.engine.gravity.scale });
+      return;
+    }
     let desiredX = 0, desiredY = null;
     if (unit.state === 'charge' || unit.state === 'dive') {
       desiredX = unit.attackVelocity.x;
@@ -200,10 +253,13 @@ export class EnemyDirector {
 
   beforeStep(dt) {
     this.cargoVelocity = new Map(this.world.props.map(body => [body.id, { x: body.velocity.x * 60, y: body.velocity.y * 60 }]));
+    this.playerBefore = { bounds: materialBounds(this.world.player), vy: this.world.player.velocity.y * 60 };
+    if (!this.world.grounded && this.playerBefore.vy >= 55) this.lastAirborneFall = this.world.time;
     for (const unit of this.units) {
       if (unit.defeated) { unit.stateTime += dt; continue; }
       unit.beforeVelocity = { x: unit.body.velocity.x * 60, y: unit.body.velocity.y * 60 };
-      if (!this.inputLocked || unit.state === 'intro') this._advance(unit, dt);
+      unit.beforeBounds = materialBounds(unit.body);
+      if ((!this.inputLocked || unit.state === 'intro') && this.world.time >= unit.hitStunUntil) this._advance(unit, dt);
       this._drive(unit, dt);
     }
   }
@@ -211,11 +267,24 @@ export class EnemyDirector {
   afterStep() {
     if (this.inputLocked) return;
     const playerShape = this.world.player.parts.find(part => part !== this.world.player && !part.isSensor) || this.world.player;
+    const physicalContacts = new Set();
+    for (const pair of this.world.engine.pairs.list) {
+      if (!pair.isActive || pair.isSensor || pair.bodyA.isSensor || pair.bodyB.isSensor) continue;
+      const a = pair.bodyA.parent, b = pair.bodyB.parent;
+      if (a === this.world.player) physicalContacts.add(b);
+      else if (b === this.world.player) physicalContacts.add(a);
+    }
     for (const unit of this.units) {
       if (unit.defeated) continue;
       const p = unit.body.position;
       if (p.y > (this.world.level.height || 900) + 60) { this._defeat(unit, 'fall'); continue; }
-      if (!['stunned', 'intro'].includes(unit.state) && this.M.Query.collides(unit.body, [playerShape]).length) {
+      // The solver can leave a tiny gap after a head/underside impact. Its
+      // actual non-sensor contact pair must still count for this frame.
+      const solvedContact = physicalContacts.has(unit.body) && this.world._grapplePathClear(this.world.player.position, unit.body.position, unit.body);
+      const contact = solvedContact || this.M.Query.collides(unit.body, [playerShape]).length > 0;
+      const topLanding = contact && this._topLanding(unit, playerShape);
+      if (topLanding && this._canStomp(unit)) { this._stomp(unit); continue; }
+      if (contact && (!['stunned', 'intro'].includes(unit.state) || topLanding && !this._canStomp(unit))) {
         const hit = this.world.combat.damagePlayer({ damage: 1, x: p.x, y: p.y, source: unit.id, knockback: { x: (Math.sign(this.world.player.position.x - p.x) || unit.facing) * 5.5, y: -4.5 } });
         if (hit && ['charge', 'dive'].includes(unit.state)) {
           if (unit.kind === 'observer') unit.shieldCharges = 0;
@@ -240,6 +309,7 @@ export class EnemyDirector {
     if (unit.defeated || this.inputLocked || this.world.time < unit.immuneUntil) return false;
     if (hit.attackId && unit.lastAttackId === hit.attackId) return false;
     const exposed = this._exposed(unit);
+    if (hit.kind === 'stomp' && !this._canStomp(unit)) return false;
     const behind = (this.world.player.position.x - unit.body.position.x) * unit.facing < -unit.w * .22;
     if (unit.miniboss && hit.kind === 'melee' && !exposed && (unit.kind === 'observer' || !behind)) {
       this.world._emit('enemyBlocked', { id: unit.id, x: unit.body.position.x, y: unit.body.position.y });
@@ -257,9 +327,23 @@ export class EnemyDirector {
     unit.hp = Math.max(0, unit.hp - dealt);
     unit.hitUntil = this.world.time + .17;
     unit.immuneUntil = this.world.time + .12;
-    this.world._emit('enemyHit', { id: unit.id, damage: dealt, kind: hit.kind, hp: unit.hp, x: unit.body.position.x, y: unit.body.position.y });
+    const direction = Math.sign(finite(hit.direction, 0)) || Math.sign(unit.body.position.x - finite(hit.x, this.world.player.position.x)) || this.world.facing;
+    const strength = clamp(finite(hit.power, hit.kind === 'cargo' ? 1.6 : hit.kind === 'reflected' ? 1.45 : 1), .5, 1.8);
+    const mobility = unit.miniboss ? .38 : 1;
+    const knockback = { x: direction * (2.2 + strength * 1.2) * mobility, y: hit.kind === 'stomp' ? 0 : -(1.1 + strength * .5) * mobility };
+    unit.impactKind = hit.kind || 'melee'; unit.impactFacing = direction;
+    if (!unit.body.isStatic) {
+      this.M.Body.setVelocity(unit.body, knockback);
+      unit.impulseUntil = this.world.time + (unit.miniboss ? .075 : .105);
+    }
+    unit.hitStunUntil = this.world.time + (unit.miniboss ? .07 : .11);
+    this.world._emit('enemyHit', { id: unit.id, damage: dealt, kind: hit.kind, hitKind: hit.kind, hp: unit.hp, maxHp: unit.maxHp, defeated: unit.hp === 0, x: unit.body.position.x, y: unit.body.position.y, direction, strength, combo: hit.combo || 0, knockback: { x: knockback.x * 60, y: knockback.y * 60 } });
     if (!unit.hp) { this._defeat(unit, hit.kind || 'melee'); return true; }
-    if (hit.kind === 'reflected' || hit.kind === 'cargo') {
+    if (hit.kind === 'stomp') {
+      const duration = unit.kind === 'warden' ? 1.1 : .65;
+      unit.jammedUntil = this.world.time + duration;
+      this._transition(unit, 'stunned', duration);
+    } else if (hit.kind === 'reflected' || hit.kind === 'cargo') {
       if (unit.kind !== 'observer' || unit.shieldCharges === 0 || hit.kind === 'cargo') {
         const duration = unit.miniboss ? 1.65 : .6;
         unit.jammedUntil = this.world.time + duration;
@@ -315,7 +399,9 @@ export class EnemyDirector {
       state: unit.state, stateProgress: clamp(unit.stateTime / unit.stateDuration, 0, 1), offlineTime: unit.defeated ? unit.stateTime : 0,
       vulnerable: this._exposed(unit), shielded: unit.miniboss && !this._exposed(unit), shieldCharges: unit.kind === 'observer' ? unit.shieldCharges : unit.miniboss && !this._exposed(unit) ? 1 : 0,
       contactDanger: !unit.defeated && !['stunned', 'intro'].includes(unit.state) && !this.inputLocked,
-      visualScale: unit.visualScale || 1, hitFlash: this.world.time < unit.hitUntil,
+      topArmor: unit.topArmor, stompable: !unit.defeated && this._canStomp(unit), topDanger: !unit.defeated && !this._canStomp(unit), stompBehavior: unit.stompBehavior,
+      stompHint: unit.kind === 'warden' ? '윗판을 밟으면 잠시 장갑이 열립니다' : unit.kind === 'observer' ? this._canStomp(unit) ? '날개가 접힌 동안 밟기 가능' : '회전날 위험 · 반사 또는 급강하 뒤 반격' : this._canStomp(unit) ? '위에서 밟으면 파괴' : unit.topArmor === 'spikes' ? '가시 위에 닿으면 피해' : '회전날 위에 닿으면 피해',
+      visualScale: unit.visualScale || 1, hitFlash: this.world.time < unit.hitUntil, impactKind: unit.impactKind, impactFacing: unit.impactFacing,
       intro: unit.miniboss ? { active: unit.state === 'intro', progress: unit.state === 'intro' ? clamp(unit.stateTime / unit.stateDuration, 0, 1) : 1, duration: unit.introDuration, headline: unit.label, mechanic: unit.mechanic || '', emblem: unit.emblem || (unit.kind === 'warden' ? 'freight' : 'observatory') } : null,
       target: { ...unit.target }, warning: unit.warning ? { ...unit.warning } : null,
     }));

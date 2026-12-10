@@ -188,13 +188,17 @@ Object.assign(LEVELS[0], {
   sections: [section('첫 도약', 0, 1250, 'Space로 뛰고, 황동 고리를 잡았다 놓으세요.'), section('잠든 기계', 1250, 2250, '레버 가까이에서 F. 벨트의 흐름을 따라가세요.'), section('오래된 다리', 2250, 3600, '금이 간 발판에서는 오래 머물지 마세요.')],
   solids: [
     ...bounds(3600), floor('g1-floor-a', 0, 620), step('g1-first-step', 380, 100, 540), floor('g1-floor-b', 860, 1770), lintel('g1-gate-lintel', 1610),
+    floor('g1-training-catch', 620, 860, 720), step('g1-training-return-left', 650, 60, 660, 720), step('g1-training-return-right', 830, 60, 660, 720),
     floor('g1-belt-under', 1770, 2190, 660), floor('g1-floor-c', 2190, 2350), floor('g1-safe-underbridge', 2350, 2650, 700),
     floor('g1-floor-d', 2650, 2900), floor('g1-floor-e', 3220, 3600), step('g1-last-step', 3370, 100, 550),
   ],
   anchors: [anchor('g1-anchor-a', 738, 310), anchor('g1-bridge-rescue', 2500, 325), anchor('g1-anchor-b', 3060, 285)],
   conveyors: [belt('g1-training-belt', 1770, 2190, 75)], lifts: [], levers: [lever('g1-gate-lever', 1440)],
   doors: [gate('g1-gate', 1610, 620, 'g1-gate-lever')], fragiles: bridge('g1-fragile', 2350, 2650, 620, 1.25), steamJets: [],
-  hazards: [pit('g1-pit-a', 620, 860), pit('g1-pit-b', 2900, 3220)],
+  // The first ring spans an inspection trench with a real catch floor. A missed
+  // swing teaches recovery; the later gap introduces the actual fall hazard.
+  practiceGaps: [{ id: 'g1-training-gap', x: 740, w: 240, catchFloorId: 'g1-training-catch' }],
+  hazards: [pit('g1-pit-b', 2900, 3220)],
   collectibles: [core('g1-core-a', 380, 475), core('g1-core-b', 738, 460), core('g1-core-c', 1280, 515), core('g1-core-d', 2020, 475), core('g1-core-e', 2500, 470), core('g1-core-f', 3060, 435)],
   checkpoints: [checkpoint('g1-check-a', 980), checkpoint('g1-check-b', 1700), checkpoint('g1-check-c', 2270), checkpoint('g1-check-d', 2780)],
   exit: { id: 'g1-exit', x: 3480, y: 545, w: 94, h: 150 },
@@ -215,7 +219,7 @@ Object.assign(LEVELS[1], {
   props: [{ id: 'g2-weight', kind: 'crate', x: 690, y: 586, w: 64, h: 68, mass: 6, magnetic: true, label: '6' }, { id: 'g2-weight-b', kind: 'crate', x: 780, y: 586, w: 64, h: 68, mass: 6, magnetic: true, label: '6' }],
   plates: [{ id: 'g2-plate', x: 910, y: 625, w: 240, h: 10, minMass: 10, requiredCount: 2, doorId: 'g2-door' }],
   anchors: [anchor('g2-anchor-a', 1605, 300), anchor('g2-anchor-b', 4210, 295)],
-  conveyors: [belt('g2-return-belt', 1990, 2410, -65)], lifts: [lift('g2-workshop-lift', 2720, 'g2-lift-lever', -200, 7)], levers: [lever('g2-lift-lever', 2650, 620, 125)],
+  conveyors: [belt('g2-return-belt', 1990, 2410, -65)], lifts: [lift('g2-workshop-lift', 2720, 'g2-lift-lever', -200, 7)], levers: [{ ...lever('g2-lift-lever', 2650, 620, 125), parentLiftId: 'g2-workshop-lift', localOffset: { x: -70, y: -52 } }],
   fragiles: bridge('g2-fragile', 3630, 3910, 620, .95), steamJets: [], hazards: [pit('g2-pit-a', 1490, 1720), pit('g2-bridge-pit', 3630, 3910), pit('g2-pit-b', 4070, 4350)],
   collectibles: [core('g2-core-a', 874, 535), core('g2-core-b', 1605, 446), core('g2-core-c', 2180, 470), core('g2-core-d', 3070, 280), core('g2-core-e', 3770, 470), core('g2-core-f', 4210, 440)],
   checkpoints: [checkpoint('g2-check-a', 1270), checkpoint('g2-check-d', 2910, 420), checkpoint('g2-check-f', 3990)],
@@ -235,7 +239,7 @@ Object.assign(LEVELS[2], {
   ],
   anchors: [anchor('g3-anchor-d', 4500, 290)],
   conveyors: [], lifts: [{ id: 'g3-ferry', x: 2770, y: 632, w: 180, h: 24, axis: 'x', travel: 310, period: 6.2, phase: 0, leverId: 'g3-ferry-lever' }],
-  levers: [lever('g3-ferry-lever', 2660, 620, 155), lever('g3-gate-lever', 3440)], doors: [gate('g3-gate', 3600, 620, 'g3-gate-lever')],
+  levers: [{ ...lever('g3-ferry-lever', 2700, 620, 155), parentLiftId: 'g3-ferry', localOffset: { x: -70, y: -52 } }, lever('g3-gate-lever', 3440)], doors: [gate('g3-gate', 3600, 620, 'g3-gate-lever')],
   fragiles: bridge('g3-fragile', 3870, 4170, 620, .8), steamJets: [],
   hazards: [pit('g3-pit-a', 520, 850), pit('g3-pit-b', 1080, 1530), pit('g3-pit-c', 1790, 2130), pit('g3-ferry-pit', 2680, 3170), pit('g3-bridge-pit', 3870, 4170), pit('g3-pit-d', 4370, 4630)],
   collectibles: [core('g3-core-a', 690, 477), core('g3-core-b', 1330, 470), core('g3-core-c', 1975, 443), core('g3-core-d', 2970, 470), core('g3-core-e', 3750, 480), core('g3-core-f', 4500, 430)],
@@ -259,7 +263,7 @@ Object.assign(LEVELS[3], {
   props: [{ id: 'g4-weight-a', kind: 'crate', x: 2730, y: 356, w: 64, h: 68, mass: 6, magnetic: true, label: '6' }, { id: 'g4-weight-b', kind: 'crate', x: 2930, y: 356, w: 64, h: 68, mass: 6, magnetic: true, label: '6' }],
   anchors: [anchor('g4-anchor-a', 750, 260), anchor('g4-anchor-b', 1790, 220), anchor('g4-anchor-c', 4530, 220), anchor('g4-anchor-d', 5110, 220)],
   conveyors: [belt('g4-heart-belt', 2090, 2490, 100)], lifts: [lift('g4-heart-lift', 2580, 'g4-lift-lever', -230, 7.2)],
-  levers: [{ ...lever('g4-lift-lever', 2510, 620, 125), label: '승강기 · 관문 동력' }],
+  levers: [{ ...lever('g4-lift-lever', 2510, 620, 125), label: '승강기 · 관문 동력', parentLiftId: 'g4-heart-lift', localOffset: { x: -70, y: -52 } }],
   plates: [{ id: 'g4-plate-a', x: 2820, y: 395, w: 140, h: 10, minMass: 4, requiredCount: 1 }, { id: 'g4-plate-b', x: 3020, y: 395, w: 140, h: 10, minMass: 4, requiredCount: 1 }],
   doors: [{ ...gate('g4-upper-gate', 3150, 390, 'g4-lift-lever'), plateIds: ['g4-plate-a', 'g4-plate-b'], requireAll: true, conditionMode: 'all' }],
   puzzleClues: [{ id: 'g4-balance-clue', kind: 'weight', x: 2810, y: 225, plateIds: ['g4-plate-a', 'g4-plate-b'], requiredCount: 2, text: '두 저울에 하나씩' }],
@@ -318,7 +322,7 @@ const boiler = {
   ],
   props: [], anchors: [anchor('bo-anchor-a', 1420, 280), anchor('bo-anchor-b', 4785, 280)],
   conveyors: [belt('bo-cooling-belt', 3010, 3420, -70)], lifts: [lift('bo-pressure-lift', 3730, 'bo-lift-lever', -220, 6.8)],
-  levers: [{ ...lever('bo-valve-i', 2380), kind: 'valve', glyph: 'I', label: '밸브 I' }, { ...lever('bo-valve-ii', 2540), kind: 'valve', glyph: 'II', label: '밸브 II' }, { ...lever('bo-valve-iii', 2700), kind: 'valve', glyph: 'III', label: '밸브 III' }, lever('bo-lift-lever', 3660, 620, 125)],
+  levers: [{ ...lever('bo-valve-i', 2380), kind: 'valve', glyph: 'I', label: '밸브 I' }, { ...lever('bo-valve-ii', 2540), kind: 'valve', glyph: 'II', label: '밸브 II' }, { ...lever('bo-valve-iii', 2700), kind: 'valve', glyph: 'III', label: '밸브 III' }, { ...lever('bo-lift-lever', 3660, 620, 125), parentLiftId: 'bo-pressure-lift', localOffset: { x: -70, y: -52 } }],
   sequenceLocks: [{ id: 'bo-valve-lock', levers: ['bo-valve-ii', 'bo-valve-i', 'bo-valve-iii'], doorId: 'bo-gate' }],
   doors: [{ id: 'bo-gate', x: 2870, y: 518, w: 48, h: 204, sequenceLockId: 'bo-valve-lock' }], plates: [],
   puzzleClues: [{ id: 'bo-valve-clue', kind: 'sequence', x: 2510, y: 400, sequenceId: 'bo-valve-lock' }],
@@ -386,7 +390,7 @@ const foundry = {
   props: [{ id: 'fo-casting', kind: 'crate', x: 650, y: 586, w: 64, h: 68, mass: 6, magnetic: true, label: '6' }],
   conveyors: [belt('fo-loading-belt', 500, 900, 85), belt('fo-cooling-belt', 4080, 4460, -85, 420)],
   lifts: [{ ...lift('fo-cargo-lift', 990, 'fo-cargo-lever', -230, 8.5), endpointPause: 1.5 }, { ...lift('fo-cooling-lift', 3990, 'fo-cooling-lever', -200, 7), endpointPause: .8 }],
-  levers: [{ ...lever('fo-cargo-lever', 1025, 620, 120), label: '주물 승강기' }, { ...lever('fo-cooling-lever', 3920, 620, 125), label: '냉각로 승강기' }],
+  levers: [{ ...lever('fo-cargo-lever', 1025, 620, 120), label: '주물 승강기', parentLiftId: 'fo-cargo-lift', localOffset: { x: 35, y: -52 } }, { ...lever('fo-cooling-lever', 3920, 620, 125), label: '냉각로 승강기', parentLiftId: 'fo-cooling-lift', localOffset: { x: -70, y: -52 } }],
   plates: [{ id: 'fo-cargo-plate', x: 1370, y: 395, w: 220, h: 10, minMass: 4, requiredCount: 1, doorId: 'fo-cargo-gate' }],
   doors: [{ id: 'fo-cargo-gate', x: 1560, y: 288, w: 48, h: 204, plateId: 'fo-cargo-plate' }],
   anchors: [anchor('fo-cross-anchor', 3290, 300)],
@@ -414,7 +418,7 @@ const observatory = {
   doors: [{ id: 'ob-balance-gate', x: 1520, y: 518, w: 48, h: 204, plateId: 'ob-balance-pad' }, { id: 'ob-cargo-gate', x: 3190, y: 518, w: 48, h: 204, plateId: 'ob-cargo-plate' }],
   conveyors: [belt('ob-unloading-belt', 2522, 2860, 130)],
   lifts: [{ id: 'ob-cargo-ferry', x: 2010, y: 632, w: 220, h: 24, axis: 'x', travel: 400, period: 6.4, phase: 0, leverId: 'ob-ferry-lever', endpointPause: 2, magnetic: false }],
-  levers: [{ ...lever('ob-ferry-lever', 1940, 620, 180), label: '화물 운반차' }],
+  levers: [{ ...lever('ob-ferry-lever', 1940, 620, 180), label: '화물 운반차', parentLiftId: 'ob-cargo-ferry', localOffset: { x: -70, y: -52 } }],
   anchors: [anchor('ob-anchor-a', 4330, 300), anchor('ob-anchor-b', 4925, 290)],
   fragiles: bridge('ob-final-bridge', 3520, 3860, 620, .6),
   steamJets: [{ id: 'ob-high-wind', x: 4010, y: 550, w: 170, h: 140, period: 4.4, onFor: 1.2, phase: .4, direction: 'left', strength: 1350 }],
@@ -442,7 +446,14 @@ for (const level of LEVELS) {
 // agree even on the upper workshop floors.
 const defender = (id, kind, x, floorY = 620, extra = {}) => {
   const h = { walker: 42, drone: 38, turret: 58, warden: 84, observer: 76 }[kind];
-  return { id, kind, x, y: floorY - (kind === 'drone' || kind === 'observer' ? 125 : h / 2), floorY, ...extra };
+  const top = {
+    walker: { topArmor: 'soft', stompable: true, stompBehavior: 'kill' },
+    drone: { topArmor: 'blade', stompable: false, stompBehavior: 'armored' },
+    turret: { topArmor: 'spikes', stompable: false, stompBehavior: 'armored' },
+    warden: { topArmor: 'shell', stompable: true, stompBehavior: 'stun' },
+    observer: { topArmor: 'blade', stompable: false, stompBehavior: 'armored' },
+  }[kind];
+  return { id, kind, x, y: floorY - (kind === 'drone' || kind === 'observer' ? 125 : h / 2), floorY, ...top, ...extra };
 };
 const room = id => LEVELS.find(level => level.id === id);
 const plaque = (id, x, y, text, kind = 'combat') => ({ id, kind, x, y, text });
@@ -452,14 +463,14 @@ Object.assign(room('gatehouse'), {
   description: '대정지 이후, 시계탑의 보호명령은 도시의 모든 움직임을 금지했습니다. 수리공은 그 명령을 거슬러 첫 문을 엽니다.',
   hint: 'A·D 이동, Space 점프, J·Z 렌치. 반사는 탄이 닿기 직전에 버튼을 다시 누르세요.',
   enemies: [
-    defender('g1-watchman', 'walker', 250, 620, { hp: 1, left: 220, right: 310, range: 180, activationX: 165 }),
+    defender('g1-watchman', 'walker', 500, 620, { hp: 1, left: 465, right: 550, range: 150, activationX: 430 }),
     defender('g1-training-turret', 'turret', 1280, 620, { activationX: 1080, projectileSpeed: 225 }),
   ],
 });
-room('gatehouse').sections[0].hint = 'J·Z로 가까운 방어기계를 해제하세요. 예고 뒤 돌진은 점프로 넘을 수 있습니다.';
-room('gatehouse').sections[1].hint = '주황 탄이 가까워질 때 J·Z로 되받아치세요. 레버는 가까이에서 F입니다.';
+room('gatehouse').sections[0].hint = '왼쪽 클릭으로 가까운 방어기계를 해제하세요. 예고 뒤 돌진은 점프로 넘을 수 있습니다.';
+room('gatehouse').sections[1].hint = '주황 탄이 가까워질 때 클릭으로 되받아치세요. 레버는 가까이에서 F입니다.';
 room('gatehouse').tutorials.unshift({ x: 240, y: 448, text: 'J · Z 렌치     SHIFT · K 회피', kind: 'combat' });
-room('gatehouse').puzzleClues = [plaque('g1-protection-order', 180, 365, '보호명령: 모든 움직임을 금지한다.', 'story'), plaque('g1-reflect-clue', 1110, 430, '주황 탄이 닿기 직전, J · Z')];
+room('gatehouse').puzzleClues = [plaque('g1-protection-order', 180, 365, '보호명령: 모든 움직임을 금지한다.', 'story'), plaque('g1-reflect-clue', 1110, 430, '탄이 닿기 직전, 클릭')];
 
 Object.assign(room('counterweight'), {
   parTime: 225,
@@ -569,25 +580,36 @@ Object.assign(room('engine'), {
   enemies: [],
 });
 
-// Blue maintenance pipes are optional side doors, never automatic triggers.
-// Their short interaction radius keeps the main-route lever actions distinct.
+// Maintenance access belongs to a raised service deck beside a real machine.
+// The main path remains below it; entering is a deliberate optional detour.
 const pipeEntrances = [
-  ['gatehouse', 'service-weight', 1720, 620],
-  ['counterweight', 'service-sequence', 2950, 420],
-  ['pendulums', 'service-belt', 3260, 620],
-  ['freight', 'service-hoist', 2580, 390],
-  ['foundry', 'service-dual-load', 1810, 470],
-  ['boiler', 'service-balance', 3450, 620],
+  { levelId: 'gatehouse', roomId: 'service-weight', x: 1770, floorY: 530, fromX: 1690, toX: 1850, supportId: 'g1-service-deck', approachX: 1645, approachFloorY: 620, fixture: 'storage', label: '추 작업실', connectedMachineId: 'g1-gate', pipePath: [{ x: 1770, y: 475 }, { x: 1850, y: 475 }, { x: 1850, y: 430 }, { x: 1660, y: 430 }, { x: 1660, y: 518 }] },
+  { levelId: 'counterweight', roomId: 'service-sequence', x: 3070, floorY: 335, fromX: 3020, toX: 3120, supportId: 'g2-upper-bonus', approachX: 2950, approachFloorY: 420, fixture: 'switchboard', label: '신호 정비실', connectedMachineId: 'g2-workshop-lift', pipePath: [{ x: 3070, y: 280 }, { x: 3140, y: 280 }, { x: 3140, y: 385 }, { x: 2780, y: 385 }, { x: 2780, y: 580 }] },
+  { levelId: 'pendulums', roomId: 'service-belt', x: 3340, floorY: 530, fromX: 3250, toX: 3430, supportId: 'g3-service-deck', approachX: 3190, approachFloorY: 620, fixture: 'storage', label: '배송 정비실', connectedMachineId: 'g3-ferry', pipePath: [{ x: 3340, y: 475 }, { x: 3430, y: 475 }, { x: 3430, y: 520 }, { x: 3185, y: 520 }, { x: 3185, y: 632 }] },
+  { levelId: 'freight', roomId: 'service-hoist', x: 2580, floorY: 300, fromX: 2500, toX: 2660, supportId: 'fr-service-deck', approachX: 2720, approachFloorY: 390, fixture: 'hoist', label: '화물 보관소', connectedMachineId: 'fr-cargo-lift', pipePath: [{ x: 2580, y: 245 }, { x: 2500, y: 245 }, { x: 2430, y: 245 }, { x: 2430, y: 580 }] },
+  { levelId: 'foundry', roomId: 'service-dual-load', x: 1880, floorY: 380, fromX: 1810, toX: 1970, supportId: 'fo-service-deck', approachX: 1745, approachFloorY: 470, fixture: 'storage', label: '두 회로 작업실', connectedMachineId: 'fo-cargo-gate', pipePath: [{ x: 1880, y: 325 }, { x: 1970, y: 325 }, { x: 1970, y: 270 }, { x: 1635, y: 270 }, { x: 1635, y: 350 }] },
+  { levelId: 'boiler', roomId: 'service-balance', x: 3510, floorY: 530, fromX: 3430, toX: 3590, supportId: 'bo-service-deck', approachX: 3360, approachFloorY: 620, fixture: 'balance', label: '균형 작업실', connectedMachineId: 'bo-pressure-lift', pipePath: [{ x: 3510, y: 475 }, { x: 3590, y: 475 }, { x: 3590, y: 430 }, { x: 3695, y: 430 }, { x: 3695, y: 580 }] },
 ];
-for (const [id, roomId, x, top] of pipeEntrances) {
-  room(id).portals = [{ id: `${id}-service-pipe`, x, y: top - 55, w: 100, h: 110, radius: 65, roomId, label: '정비 배관' }];
+for (const entrance of pipeEntrances) {
+  const { levelId, roomId, x, floorY, fromX, toX, supportId, approachX, approachFloorY, fixture, label, connectedMachineId, pipePath } = entrance;
+  const level = room(levelId);
+  if (!level.solids.some(solid => solid.id === supportId)) level.solids.push({ id: supportId, x: (fromX + toX) / 2, y: floorY + 9, w: toX - fromX, h: 18, kind: 'metal' });
+  level.portals = [{ id: `${levelId}-service-pipe`, kind: 'maintenance', x, y: floorY - 55, w: 100, h: 110, radius: 60, roomId, label, supportId, connectedMachineId, pipePath,
+    branch: { side: 'rear', fromX, toX, floorY, headerY: floorY - 175, approachX, approachFloorY, fixture } }];
 }
+room('gatehouse').teaching = {
+  moveEndX: 275,
+  jump: { obstacleId: 'g1-first-step', approachX: 275, landX: 440 },
+  combat: { enemyId: 'g1-watchman', fromX: 430, toX: 570 },
+  grapple: { anchorId: 'g1-anchor-a', fromX: 550, toX: 900, landingX: 980, catchFloorId: 'g1-training-catch' },
+  leverId: 'g1-gate-lever', portalId: 'gatehouse-service-pipe',
+};
 room('gatehouse').tutorials = [
   { x: 155, y: 485, text: 'A · D 이동', kind: 'move' },
-  { x: 255, y: 420, text: 'J · Z 타격', kind: 'combat' },
+  { x: 500, y: 430, text: '클릭 · J 타격', kind: 'combat' },
   { x: 465, y: 475, text: 'SPACE 점프', kind: 'jump' },
   { x: 600, y: 405, text: 'E 고리 · W 감기', kind: 'grapple' },
-  { x: 1110, y: 430, text: '탄이 닿기 직전, J', kind: 'parry' },
+  { x: 1110, y: 430, text: '탄이 닿기 직전, 클릭', kind: 'parry' },
   { x: 1420, y: 465, text: 'F 장치', kind: 'lever' },
   { x: 1680, y: 420, text: '선택 정비실 · F', kind: 'portal' },
   { x: 1940, y: 430, text: 'SHIFT · K 회피', kind: 'dash' },

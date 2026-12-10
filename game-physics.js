@@ -1,9 +1,9 @@
 // BRASSBOUND physics. Matter handles contact, mass, friction and hinges;
 // the controller supplies a limited walking force and a unilateral cable.
-import { BossEncounter } from './game-boss.js?v=4.0.0';
-import { CombatSystem } from './game-combat.js?v=4.0.0';
-import { EnemyDirector } from './game-enemies.js?v=4.0.0';
-import { normaliseRunState } from './game-run.js?v=4.0.0';
+import { BossEncounter } from './game-boss.js?v=4.1.0';
+import { CombatSystem } from './game-combat.js?v=4.1.0';
+import { EnemyDirector } from './game-enemies.js?v=4.1.0';
+import { normaliseRunState } from './game-run.js?v=4.1.0';
 
 const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, Number.isFinite(v) ? v : a));
 const finite = (v, fallback = 0) => Number.isFinite(v) ? v : fallback;
@@ -30,6 +30,13 @@ const worldPoint = (body, point) => body ? {
   x: body.position.x + point.x * Math.cos(body.angle) - point.y * Math.sin(body.angle),
   y: body.position.y + point.x * Math.sin(body.angle) + point.y * Math.cos(body.angle),
 } : { ...point };
+const copyProgress = snapshot => ({
+  runState: normaliseRunState(snapshot.runState),
+  levers: (snapshot.levers || []).map(([id, active]) => [id, active]),
+  sequences: (snapshot.sequences || []).map(([id, state]) => [id, { ...state }]),
+  enemies: snapshot.enemies ? { ...snapshot.enemies, defeated: [...(snapshot.enemies.defeated || [])], introduced: [...(snapshot.enemies.introduced || [])] } : null,
+  collected: [...(snapshot.collected || [])],
+});
 
 export const PHYSICS = Object.freeze({
   step: 1 / 120, playerWidth: 36, playerHeight: 50,
@@ -51,6 +58,7 @@ export class PhysicsWorld {
     this.checkpointEnemies = null;
     this.checkpointRunState = null;
     this.checkpointCollected = [];
+    this.entrySnapshot = null;
     this._create();
   }
 
@@ -183,6 +191,7 @@ export class PhysicsWorld {
     this.combat = new CombatSystem(this);
     this.enemies = new EnemyDirector(this, this.level.enemies || []);
     if (this.level.boss) this.boss = new BossEncounter(this, this.level.boss);
+    this._syncLiftLevers();
   }
 
   _add(body, meta) {
@@ -298,9 +307,20 @@ export class PhysicsWorld {
       lift.progress = clamp((lift.body.position[lift.axis] - (lift.axis === 'x' ? lift.baseX : lift.baseY)) / lift.travel);
       lift.velocity = { x: delta.x / dt, y: delta.y / dt };
     }
+    this._syncLiftLevers();
     if (previousRide && !this.ridingLift) {
       // Stepping off carries the motor's world velocity into free flight.
       M.Body.setVelocity(this.player, { x: this.player.velocity.x + previousRide.velocity.x / 60, y: this.player.velocity.y + previousRide.velocity.y / 60 });
+    }
+  }
+
+  _syncLiftLevers() {
+    for (const lever of this.levers) {
+      if (!lever.parentLiftId || !lever.localOffset) continue;
+      const lift = this.lifts.find(item => item.id === lever.parentLiftId);
+      if (!lift) continue;
+      lever.x = lift.body.position.x + finite(lever.localOffset.x);
+      lever.y = lift.body.position.y + finite(lever.localOffset.y);
     }
   }
 
@@ -412,6 +432,12 @@ export class PhysicsWorld {
     return this._tryInteract();
   }
 
+  clearInputState() {
+    this.jumpBuffer = 0; this.jumpHeld = false;
+    this.interactBuffer = 0; this.interactHeld = false;
+    this.combat?.clearInputState();
+  }
+
   _emit(type, detail = {}) {
     const event = { type, seq: ++this.eventSequence, time: this.time, ...detail };
     (this.updating ? this.events : this.pendingEvents).push(event);
@@ -471,6 +497,9 @@ export class PhysicsWorld {
     if (this.interactBuffer > 0) {
       if (!this._tryInteract()) this.interactBuffer = Math.max(0, this.interactBuffer - dt);
     }
+    // Entering a pipe freezes the source scene before contacts or checkpoints
+    // can advance. Returning resumes this same position and event sequence.
+    if (this.portalPending) return;
     this._updateLifts(dt);
     this._updateConveyors(dt);
     this._updateFragiles();
@@ -759,13 +788,41 @@ export class PhysicsWorld {
     this.combat.restoreResources(run);
     this.claimedRewards = new Set(run.claimedRewards);
   }
+  commitReturnProgress() {
+    const progress = {
+      runState: this.exportRunState(),
+      levers: this.levers.filter(lever => lever.kind !== 'bossValve').map(lever => [lever.id, lever.active]),
+      sequences: this.sequenceLocks.map(lock => [lock.id, { progress: lock.progress, complete: lock.complete }]),
+      enemies: this.enemies.exportState(), collected: [...this.collected],
+    };
+    // An earned maintenance reward becomes durable on return. Keep the last
+    // lantern's respawn location while committing resources and claims together
+    // with the main scene's progress. Before the first lantern, use the authored
+    // entry instead of inventing a checkpoint at the pipe or trusting save XY.
+    if (this.checkpoint) {
+      this.checkpointLevers = new Map(progress.levers);
+      this.checkpointSequences = new Map(progress.sequences);
+      this.checkpointEnemies = progress.enemies;
+      this.checkpointRunState = progress.runState;
+      this.checkpointCollected = progress.collected;
+      this.entrySnapshot = null;
+    } else this.entrySnapshot = copyProgress(progress);
+    return this.exportCheckpoint();
+  }
   exportCheckpoint() {
-    if (!this.checkpoint) return null;
-    return { checkpoint: { ...this.checkpoint }, runState: normaliseRunState(this.checkpointRunState),
+    if (!this.checkpoint) return this.entrySnapshot ? { anchor: 'entry', checkpoint: null, ...copyProgress(this.entrySnapshot) } : null;
+    return { checkpoint: { ...this.checkpoint }, ...copyProgress({ runState: this.checkpointRunState,
       levers: [...(this.checkpointLevers || [])], sequences: [...(this.checkpointSequences || [])],
-      enemies: this.checkpointEnemies, collected: [...this.checkpointCollected] };
+      enemies: this.checkpointEnemies, collected: this.checkpointCollected }) };
   }
   restoreCheckpoint(snapshot) {
+    if (snapshot?.anchor === 'entry') {
+      this.checkpoint = null;
+      this.checkpointLevers = null; this.checkpointSequences = null; this.checkpointEnemies = null;
+      this.checkpointRunState = null; this.checkpointCollected = [];
+      this.entrySnapshot = copyProgress(snapshot);
+      return this.reset({ checkpoint: true });
+    }
     if (!snapshot?.checkpoint || !Number.isFinite(snapshot.checkpoint.x) || !Number.isFinite(snapshot.checkpoint.y)) return this.getState();
     const allowed = this.level.checkpoints || [];
     if (!allowed.some(item => item.id === snapshot.checkpoint.id)) return this.getState();
@@ -775,6 +832,7 @@ export class PhysicsWorld {
     this.checkpointEnemies = snapshot.enemies;
     this.checkpointCollected = [...(snapshot.collected || [])];
     this.checkpointRunState = normaliseRunState(snapshot.runState);
+    this.entrySnapshot = null;
     return this.reset({ checkpoint: true });
   }
 
@@ -809,18 +867,22 @@ export class PhysicsWorld {
   }
 
   reset({ checkpoint = false } = {}) {
-    const spawn = checkpoint && this.checkpoint ? { x: this.checkpoint.x, y: this.checkpoint.y } : undefined;
-    const oldCheckpoint = checkpoint ? this.checkpoint : null;
-    const savedLevers = checkpoint && this.checkpointLevers ? new Map(this.checkpointLevers) : null;
-    const savedSequences = checkpoint && this.checkpointSequences ? new Map(this.checkpointSequences) : null;
-    const savedEnemies = checkpoint ? this.checkpointEnemies : null;
-    const savedCollected = checkpoint ? [...this.checkpointCollected] : [];
-    const savedRun = checkpoint && this.checkpointRunState ? normaliseRunState(this.checkpointRunState) : normaliseRunState(this.entryRunState);
+    const snapshot = checkpoint ? this.exportCheckpoint() : null;
+    const oldCheckpoint = snapshot?.checkpoint || null;
+    const spawn = oldCheckpoint ? { x: oldCheckpoint.x, y: oldCheckpoint.y } : undefined;
+    const savedLevers = snapshot ? new Map(snapshot.levers) : null;
+    const savedSequences = snapshot ? new Map(snapshot.sequences) : null;
+    const savedEnemies = snapshot?.enemies || null;
+    const savedCollected = snapshot ? [...snapshot.collected] : [];
+    const savedRun = normaliseRunState(snapshot?.runState || this.entryRunState);
     this.destroy();
     this.checkpoint = oldCheckpoint;
-    this.checkpointLevers = savedLevers;
-    this.checkpointSequences = savedSequences;
-    this.checkpointEnemies = savedEnemies;
+    this.checkpointLevers = oldCheckpoint ? savedLevers : null;
+    this.checkpointSequences = oldCheckpoint ? savedSequences : null;
+    this.checkpointEnemies = oldCheckpoint ? savedEnemies : null;
+    this.checkpointRunState = oldCheckpoint ? normaliseRunState(savedRun) : null;
+    this.checkpointCollected = oldCheckpoint ? [...savedCollected] : [];
+    this.entrySnapshot = snapshot?.anchor === 'entry' ? copyProgress(snapshot) : null;
     this._create(spawn);
     this.applyRunState(savedRun);
     this.collected = new Set(savedCollected);

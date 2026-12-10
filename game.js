@@ -1,10 +1,10 @@
-import { PhysicsWorld, PHYSICS } from './game-physics.js?v=4.0.0';
-import { GameRenderer } from './game-renderer.js?v=4.0.0';
-import { GameAudio } from './game-audio.js?v=4.0.0';
-import { GameMusic, MUSIC_SCENES } from './game-music.js?v=4.0.0';
-import { LEVELS } from './levels.js?v=4.0.0';
-import { BONUS_ROOMS } from './bonus-rooms.js?v=4.0.0';
-import { normaliseRunState } from './game-run.js?v=4.0.0';
+import { PhysicsWorld, PHYSICS } from './game-physics.js?v=4.1.0';
+import { GameRenderer } from './game-renderer.js?v=4.1.0';
+import { GameAudio } from './game-audio.js?v=4.1.0';
+import { GameMusic, MUSIC_SCENES } from './game-music.js?v=4.1.0';
+import { LEVELS } from './levels.js?v=4.1.0';
+import { BONUS_ROOMS } from './bonus-rooms.js?v=4.1.0';
+import { normaliseRunState } from './game-run.js?v=4.1.0';
 
 const $ = id => document.getElementById(id);
 const canvas = $('game');
@@ -12,6 +12,7 @@ const storageKey = 'brassbound.records.v5';
 const LAST_CHAPTER = LEVELS.length - 1;
 const TOTAL_CORES = LEVELS.reduce((total, level) => total + level.collectibles.length, 0);
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const coarsePointer = matchMedia('(pointer: coarse)');
 const bound = (value, low, high) => Math.max(low, Math.min(high, value));
 const formatTime = seconds => `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
 
@@ -57,6 +58,8 @@ let previousFrame = 0, lastHud = '', nextAutoAim = 0;
 let respawnAt = 0, travelAt = 0;
 let pointer = null, pointerClient = null, primaryPointer = null, grappleSource = null, jumpQueued = false, interactQueued = false;
 let attackQueued = false, dashQueued = false;
+let queuedAttackFacing = null;
+let attackPointer = null;
 let sectionIndex = -1, musicPreview = null;
 let musicMenuPosition = null, hurtUntil = 0;
 let repairQueued = false, practiceMode = false, roomParent = null, pendingRoom = null;
@@ -74,7 +77,7 @@ function setMode(next) {
     (screen === 'pause' && next === 'paused') || screen === next
   );
   if (playVisible) requestAnimationFrame(() => renderer?.resize());
-  if (next === 'travel' || next === 'passage' || next === 'ending') audio.setPaused(true);
+  audio.setAmbiencePaused(['dying', 'travel', 'passage', 'ending'].includes(next));
   syncMusic();
 }
 
@@ -85,16 +88,19 @@ function syncMusic() {
 }
 
 function clearInputs() {
+  world?.clearInputState?.();
   keys.clear();
   jumpQueued = false;
   interactQueued = false;
   attackQueued = false;
+  queuedAttackFacing = null;
   dashQueued = false;
   repairQueued = false;
   touchPointers.clear();
   document.querySelectorAll('[data-touch]').forEach(button => button.classList.remove('held'));
-  if (primaryPointer !== null && canvas.hasPointerCapture(primaryPointer)) canvas.releasePointerCapture(primaryPointer);
+  for (const id of new Set([primaryPointer, attackPointer])) if (id !== null && canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id);
   primaryPointer = null;
+  attackPointer = null;
   grappleSource = null;
   world?.releaseGrapple(false);
 }
@@ -149,6 +155,7 @@ function startChapter(index, { runState, practice = false, resumeSave = false } 
   sectionIndex = -1;
   pointer = null;
   pointerClient = null;
+  renderer.resetGuidance?.(level.id);
   renderer.setLevel(level);
   renderer.snapTo?.(state.player);
   if (!practiceMode) {
@@ -207,6 +214,11 @@ function leaveBonus() {
   roomParent = null; world = parent.world;
   world.portalPending = false;
   world.applyRunState(runState); world.combat.grantInvulnerability(.65);
+  const returnedProgress = world.commitReturnProgress();
+  if (!practiceMode) {
+    save.journey = { levelId: world.level.id, runState: normaliseRunState(world.entryRunState), checkpoint: returnedProgress, elapsed };
+    persist();
+  }
   state = world.getState(); lastEvent = world.eventSequence; lastHud = ''; sectionIndex = -1;
   renderer.setLevel(parent.level); renderer.snapTo(state.player);
   $('chapter-name').textContent = parent.level.name;
@@ -217,19 +229,22 @@ function leaveBonus() {
 
 function pause() {
   if (mode !== 'playing') return;
+  world?.clearInputState?.();
   // Keep an attached cable while paused, but never leave a held input running.
   keys.clear();
   jumpQueued = false;
   interactQueued = false;
   attackQueued = false;
+  queuedAttackFacing = null;
   dashQueued = false;
   repairQueued = false;
   touchPointers.clear();
   document.querySelectorAll('[data-touch]').forEach(button => button.classList.remove('held'));
-  const heldPointer = primaryPointer;
+  const heldPointers = new Set([primaryPointer, attackPointer]);
   primaryPointer = null;
+  attackPointer = null;
   grappleSource = null;
-  if (heldPointer !== null && canvas.hasPointerCapture(heldPointer)) canvas.releasePointerCapture(heldPointer);
+  for (const id of heldPointers) if (id !== null && canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id);
   audio.setPaused(true);
   setMode('paused');
   $('resume-button').focus({ preventScroll: true });
@@ -347,6 +362,21 @@ function nearbyDevice() {
     .sort((a, b) => Math.hypot(a.x - state.player.x, a.y - state.player.y) - Math.hypot(b.x - state.player.x, b.y - state.player.y))[0] || null;
 }
 
+// The HUD follows the simulation without rewriting unchanged DOM every frame.
+// This also keeps screen readers and browser observers from receiving repeats.
+function hudText(id, value) {
+  const node = $(id), text = String(value);
+  if (node.textContent !== text) node.textContent = text;
+}
+function hudAttribute(id, name, value) {
+  const node = $(id), text = String(value);
+  if (node.getAttribute(name) !== text) node.setAttribute(name, text);
+}
+function hudHidden(id, value) { const node = $(id); if (node.hidden !== value) node.hidden = value; }
+function hudTransform(id, value) { const node = $(id); if (node.style.transform !== value) node.style.transform = value; }
+function hudClass(node, name, value) { if (node.classList.contains(name) !== value) node.classList.toggle(name, value); }
+function hudData(node, key, value) { const text = String(value); if (node.dataset[key] !== text) node.dataset[key] = text; }
+
 function updateHud() {
   if (!state) return;
   const level = world.level;
@@ -367,57 +397,60 @@ function updateHud() {
     $('chapter-objective').textContent = sections[nextSection].hint || level.objective;
   }
   const progress = bound((state.player.x - level.spawn.x) / Math.max(1, (level.exit?.x || level.width) - level.spawn.x), 0, 1);
-  $('journey-progress').style.transform = `scaleX(${progress.toFixed(3)})`;
+  hudTransform('journey-progress', `scaleX(${Number(progress.toFixed(3))})`);
   const nearby = nearbyDevice();
-  $('interact-button').hidden = !nearby || mode !== 'playing';
+  hudHidden('interact-button', !nearby || mode !== 'playing');
   if (nearby) {
     const isValve = (state.sequenceLocks || []).some(lock => lock.levers.includes(nearby.id));
     const action = nearby.deviceKind === 'portal' ? (nearby.return ? '본선으로' : '배관 안으로') : nearby.deviceKind === 'boss' ? nearby.label : isValve ? `밸브 ${nearby.label || nearby.glyph || ''}` : nearby.label || '레버';
-    $('interact-button').textContent = `${matchMedia('(pointer: coarse)').matches ? '' : 'F · '}${action}`;
+    hudText('interact-button', `${coarsePointer.matches ? '' : 'F · '}${action}`);
   }
   const combat = state.combat;
   const playerHp = Math.max(0, combat?.hp ?? state.player.hp ?? state.boss?.playerHp ?? 5);
   const playerMaxHp = combat?.maxHp ?? state.player.maxHp ?? 5;
-  $('player-health').hidden = false;
-  $('player-health').textContent = '▰'.repeat(playerHp) + '▱'.repeat(Math.max(0, playerMaxHp - playerHp));
-  $('player-health').setAttribute('aria-label', `남은 체력 ${playerHp} / ${playerMaxHp}`);
+  hudHidden('player-health', false);
+  hudText('player-health', '▰'.repeat(playerHp) + '▱'.repeat(Math.max(0, playerMaxHp - playerHp)));
+  hudAttribute('player-health', 'aria-label', `남은 체력 ${playerHp} / ${playerMaxHp}`);
   const inventory = combat?.inventory || { repairKits: 0, capacitors: 0 };
-  $('repair-button').hidden = inventory.repairKits <= 0;
-  $('repair-button').disabled = playerHp >= playerMaxHp || !!state.inputLocked;
-  $('repair-count').textContent = inventory.repairKits;
-  $('repair-button').setAttribute('aria-label', `수리 키트 ${inventory.repairKits}개 · 체력 2 회복 · H`);
-  $('shield-counter').hidden = inventory.capacitors <= 0;
-  $('shield-count').textContent = inventory.capacitors;
-  $('shield-counter').setAttribute('aria-label', `축전기 ${inventory.capacitors}개 · 접촉과 공격 피해를 한 번씩 막습니다`);
+  hudData(document.body, 'supplies', inventory.repairKits > 0 || inventory.capacitors > 0);
+  hudHidden('supply-controls', inventory.repairKits <= 0 && inventory.capacitors <= 0);
+  hudHidden('repair-button', inventory.repairKits <= 0);
+  const repairDisabled = playerHp >= playerMaxHp || !!state.inputLocked;
+  if ($('repair-button').disabled !== repairDisabled) $('repair-button').disabled = repairDisabled;
+  hudText('repair-count', inventory.repairKits);
+  hudAttribute('repair-button', 'aria-label', `수리 키트 ${inventory.repairKits}개 · 체력 2 회복 · H`);
+  hudHidden('shield-counter', inventory.capacitors <= 0);
+  hudText('shield-count', inventory.capacitors);
+  hudAttribute('shield-counter', 'aria-label', `축전기 ${inventory.capacitors}개 · 접촉과 공격 피해를 한 번씩 막습니다`);
   const dash = combat?.dash;
   const dashReady = dash?.ready ?? true;
   const charge = dashReady ? 1 : bound(1 - (dash?.cooldown || 0) / .72, 0, 1);
-  $('dash-ready-fill').style.transform = `scaleX(${charge})`;
-  $('dash-indicator').classList.toggle('ready', dashReady);
-  $('dash-indicator').setAttribute('aria-label', dashReady ? '회피 준비됨' : '회피 충전 중');
-  document.querySelector('[data-touch="dash"]').classList.toggle('cooling', !dashReady);
+  hudTransform('dash-ready-fill', `scaleX(${Number(charge.toFixed(3))})`);
+  hudClass($('dash-indicator'), 'ready', dashReady);
+  hudAttribute('dash-indicator', 'aria-label', dashReady ? '회피 준비됨' : '회피 충전 중');
+  hudClass(document.querySelector('[data-touch="dash"]'), 'cooling', !dashReady);
   const guardian = (state.enemies || []).filter(enemy => enemy.miniboss && !enemy.defeated && Math.hypot(enemy.x - state.player.x, enemy.y - state.player.y) < 700)
     .sort((a, b) => Math.abs(a.x - state.player.x) - Math.abs(b.x - state.player.x))[0];
   const threat = state.boss || guardian;
-  $('boss-hud').hidden = !threat;
-  $('core-counter').hidden = !!state.boss || !!roomParent;
-  document.body.dataset.sideRoom = String(!!roomParent);
-  document.body.dataset.encounter = String(!!threat);
+  hudHidden('boss-hud', !threat);
+  hudHidden('core-counter', !!state.boss || !!roomParent);
+  hudData(document.body, 'sideRoom', !!roomParent);
+  hudData(document.body, 'encounter', !!threat);
   if (threat) {
     const hp = bound(threat.hp / Math.max(1, threat.maxHp), 0, 1);
-    $('boss-name').textContent = threat.name || threat.label || '봉인기관';
-    $('boss-health-fill').style.transform = `scaleX(${hp})`;
-    $('boss-health').setAttribute('aria-valuenow', String(threat.hp));
-    $('boss-health').setAttribute('aria-valuemax', String(threat.maxHp));
-    $('boss-health').setAttribute('aria-label', `${threat.name || threat.label || '기관'} 내구도`);
-    $('boss-phase').textContent = threat.defeated ? '정지' : state.boss ? (threat.phaseLabel || `${threat.phase} / 3`) : (threat.phase === 2 ? '과부하' : '');
-    $('boss-hint').textContent = threat.defeated ? '' : threat.objective || (threat.vulnerable || threat.vulnerability?.open ? '장갑 개방' : '');
-    $('boss-hud').classList.toggle('core-open', !!(threat.vulnerable || threat.vulnerability?.open || threat.core?.open));
-    $('boss-hud').dataset.form = threat.stage || 'guardian';
+    hudText('boss-name', threat.name || threat.label || '봉인기관');
+    hudTransform('boss-health-fill', `scaleX(${Number(hp.toFixed(3))})`);
+    hudAttribute('boss-health', 'aria-valuenow', threat.hp);
+    hudAttribute('boss-health', 'aria-valuemax', threat.maxHp);
+    hudAttribute('boss-health', 'aria-label', `${threat.name || threat.label || '기관'} 내구도`);
+    hudText('boss-phase', threat.defeated ? '정지' : state.boss ? (threat.phaseLabel || `${threat.phase} / 3`) : (threat.phase === 2 ? '과부하' : ''));
+    hudText('boss-hint', threat.defeated ? '' : threat.objective || (threat.vulnerable || threat.vulnerability?.open ? '장갑 개방' : ''));
+    hudClass($('boss-hud'), 'core-open', !!(threat.vulnerable || threat.vulnerability?.open || threat.core?.open));
+    hudData($('boss-hud'), 'form', threat.stage || 'guardian');
   }
   // Public readouts also let assistive/debugging tools inspect the live game
   // without exposing or mutating the simulation itself.
-  Object.assign(canvas.dataset, {
+  const readout = {
     level: level.id, campaignChapter: LEVELS[chapterIndex].id, sideRoom: !!roomParent, practice: practiceMode, phase: mode,
     playerX: Math.round(state.player.x), playerY: Math.round(state.player.y),
     grounded: state.player.grounded, rope: !!state.rope,
@@ -449,7 +482,12 @@ function updateHud() {
     bossArena: state.boss?.arena?.mode || '',
     bossMechanisms: (state.boss?.mechanisms || []).map(item => `${item.id}:${item.latched || item.charged || item.active ? 'active' : 'idle'}`).join(','),
     sfxLoaded: audio.sampleBuffers.size,
-  });
+    attackCombo: combat?.attack?.combo || '',
+    attackCount: world.combat?.attackSerial || 0,
+    enemyTops: (state.enemies || []).map(enemy => `${enemy.id}:${enemy.topArmor || ''}`).join(','),
+    attachedLevers: (state.levers || []).filter(lever => lever.parentLiftId).map(lever => `${lever.id}:${Math.round(lever.x)},${Math.round(lever.y)}`).join(','),
+  };
+  for (const [key, value] of Object.entries(readout)) hudData(canvas, key, value);
 }
 
 function processEvents(now) {
@@ -465,7 +503,10 @@ function processEvents(now) {
         renderer.burst(event.x, event.y, '#a29579', 4 + Math.floor(event.strength * 8), .5);
         if (!reducedMotion && event.strength > .62) renderer.shake(2.2);
         break;
-      case 'impact': if (event.strength > .55) renderer.burst(event.x, event.y, '#b99a66', 5, .6); break;
+      case 'impact':
+        if (close) audio.materialImpact(event);
+        if (event.strength > .55) renderer.burst(event.x, event.y, '#b99a66', 5, .6);
+        break;
       case 'grapple': audio.grapple(); renderer.burst(event.x, event.y, '#dfc486', 9, .75); break;
       case 'release': audio.release(); break;
       case 'ropeBlocked': audio.release(); grappleSource = null; break;
@@ -477,7 +518,7 @@ function processEvents(now) {
       case 'portal':
         pendingRoom = event; travelAt = now + 300;
         clearInputs(); setMode('passage');
-        return;
+        break;
       case 'reward': audio.reward(event.kind); renderer.burst(event.x, event.y, '#a8d5c8', 18, .8); break;
       case 'repair': audio.repair(); renderer.burst(event.x, event.y, '#a8d5c8', 15, .8); break;
       case 'shieldBreak': audio.shieldBreak(); renderer.burst(event.x, event.y, '#b7e4ed', 18, .8); break;
@@ -493,7 +534,7 @@ function processEvents(now) {
       case 'crack': audio.crack(); renderer.burst(event.x, event.y, '#b99a66', 5, .4); break;
       case 'break': audio.crack(true); renderer.burst(event.x, event.y, '#9e9276', 10, .65); break;
       case 'steam': if (event.active && close) audio.steam(); break;
-      case 'playerAttack': audio.attack(); break;
+      case 'playerAttack': audio.attack(event); break;
       case 'playerDash': audio.dash(); grappleSource = null; break;
       case 'parry':
         audio.parry(); renderer.burst(event.x, event.y, '#e7f7d4', 15, .7);
@@ -503,7 +544,20 @@ function processEvents(now) {
       case 'enemyAttack': if (close) audio.shot(); break;
       case 'projectile': if (close && event.kind === 'cog') audio.shot(); break;
       case 'armorHit': if (close) { audio.crack(); renderer.burst(event.x, event.y, '#9a927f', 4, .3); } break;
-      case 'enemyHit': if (close) { audio.metalHit(); renderer.burst(event.x, event.y, '#e5bc72', 8, .5); } break;
+      case 'enemyHit':
+        if (close) {
+          audio.metalHit(event);
+          renderer.burst(event.x, event.y, '#e5bc72', 7 + Math.round((event.strength || 1) * 5), .5 + (event.strength || 1) * .2);
+          if (!reducedMotion && event.hitKind === 'melee') renderer.shake(event.combo === 3 ? 3 : 1.25);
+        }
+        break;
+      case 'enemyStomp':
+        if (close) {
+          audio.enemyStomp(event);
+          renderer.burst(event.x, event.y, '#e4c793', event.kind === 'kill' ? 15 : 9, .7);
+          if (!reducedMotion) renderer.shake(event.kind === 'kill' ? 2.4 : 1.4);
+        }
+        break;
       case 'enemyDefeated':
         if (close) { audio.enemyBreak(!!event.miniboss); renderer.burst(event.x, event.y, '#c89b57', event.miniboss ? 20 : 10, .75); }
         break;
@@ -535,7 +589,7 @@ function processEvents(now) {
         break;
       case 'bossDefeated': audio.win(true); music.restart('title'); syncMusic(); announce('초침의 통제가 끊어졌습니다. 출구가 열립니다.'); break;
       case 'death':
-        audio.death(); clearInputs(); setMode('dying');
+        pendingRoom = null; audio.death(); clearInputs(); setMode('dying');
         if (!reducedMotion) renderer.shake(4);
         $('death-flash').classList.add('show'); respawnAt = now + 650; break;
       case 'win': if (!state.boss) audio.checkpoint(); finishChapter(); break;
@@ -544,7 +598,9 @@ function processEvents(now) {
 }
 
 function frame(now) {
-  const dt = Math.min(.1, Math.max(0, (now - previousFrame) / 1000 || 0));
+  // Matter subdivides up to 0.25 s into fixed 120 Hz steps. Keep ordinary
+  // slow frames intact instead of slowing movement below ten display fps.
+  const dt = Math.min(.25, Math.max(0, (now - previousFrame) / 1000 || 0));
   previousFrame = now;
   if (mode === 'playing' && world) {
     if ((keys.has('KeyE') || touchDown('grapple')) && !world.rope && !state.combat?.dash?.active && !dashQueued && now > nextAutoAim) {
@@ -555,8 +611,9 @@ function frame(now) {
       jump: keys.has('Space') || touchDown('jump'),
       jumpPressed: jumpQueued,
       interactPressed: interactQueued,
-      attack: keys.has('KeyJ') || keys.has('KeyZ') || touchDown('attack'),
+      attack: attackPointer !== null || keys.has('KeyJ') || keys.has('KeyZ') || touchDown('attack'),
       attackPressed: attackQueued,
+      attackFacing: attackPointer !== null && pointer ? Math.sign(pointer.x - state.player.x) || state.player.facing : queuedAttackFacing ?? undefined,
       dash: keys.has('ShiftLeft') || keys.has('ShiftRight') || keys.has('KeyK') || touchDown('dash'),
       dashPressed: dashQueued,
       repairPressed: repairQueued,
@@ -570,11 +627,12 @@ function frame(now) {
     jumpQueued = false;
     interactQueued = false;
     attackQueued = false;
+    queuedAttackFacing = null;
     dashQueued = false;
     repairQueued = false;
     elapsed += dt;
     processEvents(now);
-    audio.update(state, dt, { reel: input.reel, paused: mode !== 'playing', listenerX: state.player.x, listenerY: state.player.y, width: renderer.width || 1280 });
+    audio.update(state, dt, { reel: input.reel, paused: mode === 'paused' || document.hidden, listenerX: state.player.x, listenerY: state.player.y, width: renderer.width || 1280 });
   } else if (mode === 'dying' && now >= respawnAt) checkpointReset();
   else if (mode === 'travel' && now >= travelAt) {
     if (chapterIndex === LAST_CHAPTER) ending();
@@ -588,7 +646,7 @@ function frame(now) {
     if (pointerClient) pointer = renderer.toWorld(pointerClient.x, pointerClient.y);
     const candidate = pointer && world.findGrappleTarget(pointer.x, pointer.y);
     const aimTarget = candidate ? { id: candidate.id, kind: candidate.kind, point: { ...candidate.point }, reach: candidate.reach } : null;
-    renderer.draw(state, mode === 'paused' ? 0 : dt, { pointer, aimTarget, mode, reducedMotion });
+    renderer.draw(state, mode === 'paused' ? 0 : dt, { pointer, aimTarget, grappleSource, mode, reducedMotion });
     updateHud();
   }
   if (now >= hurtUntil) $('hit-flash').classList.remove('show');
@@ -613,7 +671,7 @@ addEventListener('keydown', event => {
   keys.add(event.code);
   if (event.code === 'Space' && !event.repeat) jumpQueued = true;
   if (event.code === 'KeyF' && !event.repeat) interactQueued = true;
-  if (['KeyJ', 'KeyZ'].includes(event.code) && !event.repeat) attackQueued = true;
+  if (['KeyJ', 'KeyZ'].includes(event.code) && !event.repeat) { attackQueued = true; queuedAttackFacing = null; }
   if (['ShiftLeft', 'ShiftRight', 'KeyK'].includes(event.code) && !event.repeat) dashQueued = true;
   if (event.code === 'KeyH' && !event.repeat) repairQueued = true;
   if (event.code === 'KeyR' && !event.repeat) checkpointReset();
@@ -626,32 +684,61 @@ addEventListener('keyup', event => {
   }
 });
 
+function queuePointerAttack() {
+  attackQueued = true;
+  queuedAttackFacing = Math.sign(pointer.x - state.player.x) || state.player.facing;
+}
 canvas.addEventListener('pointermove', event => {
   pointerClient = { x: event.clientX, y: event.clientY };
   pointer = renderer?.toWorld(event.clientX, event.clientY) || null;
+  if (event.pointerType !== 'mouse' || ![primaryPointer, attackPointer].includes(event.pointerId)) return;
+  // Additional mouse-button presses and releases arrive as pointermove events.
+  // Read their button bits directly: preventDefault on pointerdown suppresses
+  // compatibility mouse events, so those cannot reliably track a chord.
+  const canPress = mode === 'playing' && !state.inputLocked;
+  if (event.buttons & 1) {
+    if (canPress && attackPointer === null) { attackPointer = event.pointerId; queuePointerAttack(); }
+  } else if (attackPointer === event.pointerId) attackPointer = null;
+  if (event.buttons & 2) {
+    if (canPress && primaryPointer === null) {
+      primaryPointer = event.pointerId;
+      if (world.setGrapple(pointer.x, pointer.y)) grappleSource = 'pointer';
+    }
+  } else if (primaryPointer === event.pointerId) {
+    primaryPointer = null;
+    if (grappleSource === 'pointer') { world?.releaseGrapple(); grappleSource = null; }
+  }
+  if (primaryPointer === null && attackPointer === null && canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
 });
-canvas.addEventListener('pointerleave', () => { if (primaryPointer === null) { pointer = null; pointerClient = null; } });
+canvas.addEventListener('pointerleave', () => { if (primaryPointer === null && attackPointer === null) { pointer = null; pointerClient = null; } });
 canvas.addEventListener('pointerdown', event => {
-  if (mode !== 'playing') return;
-  if (event.button === 2) { event.preventDefault(); attackQueued = true; canvas.focus({ preventScroll: true }); return; }
-  if (event.button !== 0 || primaryPointer !== null) return;
+  if (mode !== 'playing' || state.inputLocked || ![0, 2].includes(event.button)) return;
   event.preventDefault();
   canvas.focus({ preventScroll: true });
-  const click = renderer.toWorld(event.clientX, event.clientY);
-  const lever = (state.levers || []).find(item => item.enabled !== false && Math.hypot(item.x - click.x, item.y - click.y) < 45 && Math.hypot(item.x - state.player.x, item.y - state.player.y) <= (item.radius || 95));
-  if (lever) { interactQueued = true; return; }
-  primaryPointer = event.pointerId;
-  canvas.setPointerCapture(event.pointerId);
   pointerClient = { x: event.clientX, y: event.clientY };
   pointer = renderer.toWorld(event.clientX, event.clientY);
-  world.setGrapple(pointer.x, pointer.y);
-  grappleSource = 'pointer';
+  if (event.button === 0) {
+    attackPointer = event.pointerId;
+    queuePointerAttack();
+    canvas.setPointerCapture(event.pointerId);
+    return;
+  }
+  if (primaryPointer !== null) return;
+  primaryPointer = event.pointerId;
+  canvas.setPointerCapture(event.pointerId);
+  if (world.setGrapple(pointer.x, pointer.y)) grappleSource = 'pointer';
 });
 function releasePointer(event) {
-  if (event.pointerId !== primaryPointer) return;
+  const wasAttack = event.pointerId === attackPointer, wasGrapple = event.pointerId === primaryPointer;
+  if (!wasAttack && !wasGrapple) return;
+  if (wasAttack && (event.type === 'pointercancel' || event.type === 'lostpointercapture')) {
+    if (queuedAttackFacing !== null) { attackQueued = false; queuedAttackFacing = null; }
+    world?.combat?.cancelQueuedPointerAttack?.();
+  }
+  if (wasAttack) attackPointer = null;
+  if (wasGrapple) primaryPointer = null;
   if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
-  primaryPointer = null;
-  if (grappleSource === 'pointer') { world?.releaseGrapple(); grappleSource = null; }
+  if (wasGrapple && grappleSource === 'pointer') { world?.releaseGrapple(); grappleSource = null; }
 }
 canvas.addEventListener('pointerup', releasePointer);
 canvas.addEventListener('pointercancel', releasePointer);
@@ -671,7 +758,7 @@ document.querySelectorAll('[data-touch]').forEach(button => {
     touchPointers.set(event.pointerId, button.dataset.touch);
     button.classList.add('held');
     if (button.dataset.touch === 'jump') jumpQueued = true;
-    if (button.dataset.touch === 'attack') attackQueued = true;
+    if (button.dataset.touch === 'attack') { attackQueued = true; queuedAttackFacing = null; }
     if (button.dataset.touch === 'dash') dashQueued = true;
     if (button.dataset.touch === 'grapple') tryAutoGrapple();
   });

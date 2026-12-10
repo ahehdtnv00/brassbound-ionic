@@ -47,7 +47,7 @@ hoist.solids.push(floor('sh-start', 0, 280), floor('sh-under-belt', 280, 520, 66
 hoist.props.push(cargo('sh-cargo', 350));
 hoist.conveyors.push({ id: 'sh-loading-belt', x: 400, y: 630, w: 240, h: 20, speed: 85 });
 hoist.lifts.push({ id: 'sh-hoist', x: 610, y: 632, w: 180, h: 24, axis: 'y', travel: -190, period: 7, endpointPause: 2, leverId: 'sh-motor', magnetic: false });
-hoist.levers.push(lever('sh-motor', 575, 620, { radius: 135, label: '화물 승강기' }));
+hoist.levers.push(lever('sh-motor', 575, 620, { radius: 135, label: '화물 승강기', parentLiftId: 'sh-hoist', localOffset: { x: -35, y: -52 } }));
 hoist.plates.push(plate('sh-upper-scale', 1030, 430));
 hoist.rewardPickups.push(reward('sh-capacitor', 1270, 430, 'capacitor', { plateId: 'sh-upper-scale', leverIds: ['sh-motor'] }));
 hoist.puzzleClues.push({ id: 'sh-cargo-clue', kind: 'weight', x: 410, y: 435, plateId: 'sh-upper-scale', requiredCount: 1, text: '화물도 함께 올라갑니다.' });
@@ -73,5 +73,21 @@ balance.plates.push(plate('sx-contact', 710, 620, { w: 100, balanceBeamId: 'sx-b
 balance.rewardPickups.push(reward('sx-capacitor', 1370, 620, 'capacitor', { plateId: 'sx-contact' }));
 balance.puzzleClues.push({ id: 'sx-balance-clue', kind: 'weight', x: 870, y: 385, plateId: 'sx-contact', requiredCount: 1, text: '추를 왼쪽에 남기세요.' });
 
-export const BONUS_ROOMS = Object.fromEntries([weight, sequence, belt, hoist, dual, balance].map(room => [room.id, room]));
+const connections = [
+  [weight, 'gatehouse', '시계탑 입구', 'sw-floor', 'storage'],
+  [sequence, 'counterweight', '저울의 방', 'ss-floor', 'switchboard'],
+  [belt, 'pendulums', '진자의 회랑', 'sb-start', 'storage'],
+  [hoist, 'freight', '운송로', 'sh-start', 'hoist'],
+  [dual, 'foundry', '주조소', 'sd-floor', 'storage'],
+  [balance, 'boiler', '증기기관실', 'sx-start', 'balance'],
+];
+for (const [room, levelId, levelName, supportId, fixture] of connections) {
+  room.connection = { levelId, portalId: `${levelId}-service-pipe`, label: levelName, fixture };
+  Object.assign(room.portals[0], { kind: 'maintenance', label: `${levelName} 복귀`, supportId,
+    branch: { side: 'rear', fromX: 40, toX: 220, floorY: 620, headerY: 445, fixture },
+    pipePath: [{ x: 130, y: 565 }, { x: 55, y: 565 }, { x: 55, y: 460 }, { x: 20, y: 460 }],
+  });
+}
+
+export const BONUS_ROOMS = Object.fromEntries(connections.map(([room]) => [room.id, room]));
 export default BONUS_ROOMS;

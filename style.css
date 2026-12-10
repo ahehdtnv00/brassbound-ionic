@@ -50,6 +50,7 @@ button:not(:disabled) { touch-action: manipulation; }
 .repair-button, .shield-counter { display: inline-flex; align-items: center; gap: 5px; color: var(--teal); font-size: 14px; min-height: 34px; }
 .repair-button { border: 1px solid #9fc9b944; padding: 3px 7px; background: #07151ec4; pointer-events: auto; }
 .repair-button b, .shield-counter b { font-weight: 500; }
+.supply-controls { display: inline-flex; align-items: center; gap: 9px; }
 .repair-button:disabled { opacity: .55; }
 .repair-button kbd { font-size: 11px; }
 .shield-counter > span { font-size: 22px; }
@@ -547,6 +548,8 @@ noscript { position: fixed; bottom: 30px; left: 20px; right: 20px; color: var(--
   #chapter-name { display: block; font-size: 17px; margin: 2px 0 0; }
   #chapter-objective { display: none; }
   .hud-right { gap: 7px; }
+  .supply-controls { position: absolute; top: 53px; right: 14px; gap: 9px; }
+  body[data-supplies='true'] .boss-hud { top: 97px; }
   .player-health { font-size: 12px; letter-spacing: 1px; }
   .dash-indicator { min-width: 26px; font-size: 11px; }
   .boss-hud { top: 65px; padding: 6px 10px; }
@@ -588,6 +591,8 @@ noscript { position: fixed; bottom: 30px; left: 20px; right: 20px; color: var(--
   .touch-move button, .touch-actions button { width: 44px; height: 44px; }
   .touch-actions .touch-small { width: 36px; height: 36px; font-size: 10px; }
   .interact-button { bottom: 102px; min-height: 38px; }
+  .supply-controls { position: static; }
+  body[data-supplies='true'] .boss-hud { top: 45px; }
 }
 @media (max-height: 640px) and (min-width: 701px) {
   .title-controls { margin-top: -8px; margin-bottom: 14px; font-size: 12px; }

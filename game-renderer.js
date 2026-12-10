@@ -39,6 +39,9 @@ export class GameRenderer {
     this.enemyMemory = new Map();
     this.victoryTime = 0;
     this.playerMotion = { land: 0, recoil: 0, lean: 0 };
+    this.guidanceByLevel = new Map();
+    this.guidance = null;
+    this.guidanceCue = null;
     this.learned = new Set();
     this.snapAfterIntro = false;
     this.resize();
@@ -46,6 +49,8 @@ export class GameRenderer {
 
   resize() {
     const rect = this.canvas.getBoundingClientRect();
+    this.canvasRect = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+    this.touchControls = !!globalThis.matchMedia?.('(pointer: coarse)')?.matches;
     const ratio = rect.width > 0 && rect.height > 0 ? rect.width / rect.height : 16 / 9;
     this.height = 720;
     this.width = Math.max(320, Math.round(this.height * ratio));
@@ -74,7 +79,12 @@ export class GameRenderer {
     this.combatSeenAt = -1;
     this.victoryTime = 0;
     this.playerMotion = { land: 0, recoil: 0, lean: 0 };
-    this.learned.clear();
+    const guidanceKey = level?.id || 'stage';
+    if (!this.guidanceByLevel.has(guidanceKey)) this.guidanceByLevel.set(guidanceKey, this._newGuidance());
+    this.guidance = this.guidanceByLevel.get(guidanceKey);
+    this.learned = this.guidance.completed;
+    this.guidance.lastRope = null;
+    this.guidanceCue = null;
     this.snapAfterIntro = false;
     const spawn = level?.spawn || { x: 130, y: 564 };
     this.camera.x = spawn.x - this.width * .34;
@@ -90,8 +100,23 @@ export class GameRenderer {
     this._clampCamera();
   }
 
+  _newGuidance() {
+    return { completed: new Set(), observedTime: null, lastRope: null, pendingRelease: false, jumped: false };
+  }
+
+  resetGuidance(levelId = this.level?.id) {
+    if (!levelId) this.guidanceByLevel.clear();
+    else this.guidanceByLevel.delete(levelId);
+    if (!levelId || this.level?.id === levelId) {
+      this.guidance = this._newGuidance();
+      this.learned = this.guidance.completed;
+      if (this.level?.id) this.guidanceByLevel.set(this.level.id, this.guidance);
+      this.guidanceCue = null;
+    }
+  }
+
   toWorld(clientX, clientY) {
-    const rect = this.canvas.getBoundingClientRect();
+    const rect = this.canvasRect;
     return {
       x: (clientX - rect.left) * this.width / Math.max(1, rect.width) + this.camera.x,
       y: (clientY - rect.top) * this.height / Math.max(1, rect.height) + this.camera.y,
@@ -124,6 +149,7 @@ export class GameRenderer {
     const playing = (options.mode || 'playing') === 'playing';
     const step = clamp(Number.isFinite(dt) ? dt : 0, 0, .08);
     const animationStep = playing ? step : 0;
+    this._updateGuidance(state, options);
     this.clock += animationStep;
     this.runDistance += Math.abs(state.player.vx) * animationStep;
     this._bossEffects(state.boss, animationStep);
@@ -145,6 +171,7 @@ export class GameRenderer {
     ctx.translate(-Math.round(this.camera.x) + shakeX, -Math.round(this.camera.y) + shakeY);
     this._scenery(state);
     this._pitDepth();
+    for (const portal of state.portals || []) this._portalFacility(portal, state);
     this._bossBody(state.boss);
     for (const lift of state.lifts || []) this._liftRails(lift);
     const steamJets = [...(state.steamJets || []), ...(state.boss?.steamJets || []).map(jet => ({ ...jet, danger: true }))];
@@ -419,28 +446,55 @@ export class GameRenderer {
     }
     if (state.time === this.combatSeenAt) return;
     this.combatSeenAt = state.time;
+    const hits = new Map((state.events || []).filter(event => event.type === 'enemyHit' || event.type === 'enemyStomp').map(event => [event.targetId || event.id, event]));
     for (const enemy of state.enemies || []) {
-      const previous = this.enemyMemory.get(enemy.id);
-      if (previous && enemy.hp < previous.hp) {
+      const previous = this.enemyMemory.get(enemy.id), hit = hits.get(enemy.id);
+      const damaged = previous && enemy.hp < previous.hp;
+      if (damaged && !hit) {
         this.burst(enemy.x, enemy.y, enemy.defeated ? '#9ed0ba' : '#dfbb7c', enemy.defeated ? 11 : 5, enemy.miniboss ? .8 : .45);
       }
-      this.enemyMemory.set(enemy.id, { hp: enemy.hp, defeated: enemy.defeated, recoil: previous && enemy.hp < previous.hp ? 1 : (previous?.recoil || 0) * Math.exp(-18 * dt) });
+      this.enemyMemory.set(enemy.id, {
+        hp: enemy.hp, defeated: enemy.defeated,
+        recoil: hit || damaged ? clamp(hit?.strength || 1, .5, 1.6) : (previous?.recoil || 0) * Math.exp(-16 * dt),
+        direction: hit?.direction || enemy.impactFacing || previous?.direction || -enemy.facing,
+        kind: hit?.hitKind || (hit?.type === 'enemyStomp' ? 'stomp' : previous?.kind),
+      });
     }
     for (const event of state.events || []) {
       if (event.type === 'parry') this.burst(event.x, event.y, '#e5f1d7', 9, .7);
       else if (event.type === 'armorHit') this.burst(event.x, event.y, '#b8a888', 5, .35);
       else if (event.type === 'land') this.playerMotion.land = clamp(event.strength || .4, .15, 1);
       else if (event.type === 'playerHit') this.playerMotion.recoil = 1;
-      if (event.type === 'jump') this.learned.add('jump');
-      if (event.type === 'grapple') this.learned.add('grapple');
-      if (event.type === 'playerAttack') this.learned.add('attack');
+      else if (event.type === 'enemyHit') {
+        if (event.hitKind !== 'stomp') this._impactSparks(event);
+        if (event.combo === 3 && event.hitKind !== 'stomp') this.shake(1.6);
+      } else if (event.type === 'enemyStomp') {
+        this._impactSparks({ ...event, hitKind: 'stomp' });
+        this.particles.push({ kind: 'impact-ring', x: event.x, y: event.y, vx: 0, vy: 0, age: 0, life: .28, color: event.kind === 'stun' ? '#e3c28b' : '#c4e3c5', size: 28, gravity: 0, strength: event.strength || 1 });
+        this.playerMotion.land = .9;
+        this.shake(event.kind === 'stun' ? 2.2 : 1.4);
+      }
       if (event.type === 'reward') {
-        const touch = !!globalThis.matchMedia?.('(pointer: coarse)')?.matches;
+        const touch = this.touchControls;
         this.particles.push({ kind: 'reward-cue', x: event.x, y: event.y - 34, vx: 0, vy: -9, age: 0, life: 1.7, color: '#d3e5c8', size: 1, gravity: 0, text: event.kind === 'repair' ? touch ? '수리 +2' : 'H  +2' : '◇ +1' });
         if (this.particles.length > 120) this.particles.shift();
       }
     }
-    if (Math.abs(state.player.x - (this.level.spawn?.x || 130)) > 70) this.learned.add('move');
+    if (this.particles.length > 120) this.particles.splice(0, this.particles.length - 120);
+  }
+
+  _impactSparks(event) {
+    if (!Number.isFinite(event.x) || !Number.isFinite(event.y) || !this._visible(event.x, event.y, 180, 180)) return;
+    const stomp = event.hitKind === 'stomp', force = clamp(event.strength || 1, .4, 1.6);
+    const amount = this.reducedMotion ? 3 : Math.round(7 + force * 5);
+    const direction = event.direction || 1, base = stomp ? -Math.PI / 2 : direction > 0 ? 0 : Math.PI;
+    for (let i = 0; i < amount; i++) {
+      const angle = base + (hash(i + event.x, event.y + this.clock) - .5) * (stomp ? 2.5 : 2.1);
+      const speed = (90 + hash(i + 27, event.x) * 130) * force;
+      this.particles.push({ kind: 'hit-spark', x: event.x, y: event.y, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed - (stomp ? 0 : 35), age: 0, life: .10 + hash(i, event.y) * .16, color: i % 3 ? '#e4b67a' : '#f4edcc', size: 2, gravity: 380, drag: 3, strength: force });
+    }
+    if (!this.reducedMotion) this.particles.push({ kind: 'hit-flare', x: event.x, y: event.y, vx: 0, vy: 0, age: 0, life: .075, color: '#f5edca', size: 12 + force * 6, gravity: 0, angle: stomp ? Math.PI / 2 : -.2 * direction });
+    if (this.particles.length > 120) this.particles.splice(0, this.particles.length - 120);
   }
 
   _enemy(enemy) {
@@ -459,7 +513,8 @@ export class GameRenderer {
     const progress = clamp(enemy.stateProgress || 0, 0, 1);
     const anticipation = this.reducedMotion || enemy.defeated ? 0 : warning ? Math.sin(progress * Math.PI / 2) : 0;
     const settle = this.reducedMotion || !recovering ? 0 : Math.sin(progress * Math.PI * 3) * Math.exp(-progress * 4);
-    const recoil = this.reducedMotion ? 0 : this.enemyMemory.get(enemy.id)?.recoil || 0;
+    const memory = this.enemyMemory.get(enemy.id);
+    const recoil = this.reducedMotion ? 0 : memory?.recoil || 0;
     const visualScale = enemy.visualScale || (kind === 'observer' ? 1.16 : enemy.miniboss ? 1.12 : 1.05);
     const w = enemy.w * visualScale * (1 + anticipation * .055 - settle * .025);
     const h = enemy.h * visualScale * (kind === 'observer' ? 1.18 : 1) * (1 - anticipation * .065 + settle * .035);
@@ -485,14 +540,17 @@ export class GameRenderer {
     }
     ctx.save();
     if (enemy.defeated) ctx.globalAlpha = .75;
-    const poseAngle = (enemy.angle || 0) * .5 + (this.reducedMotion ? 0 : enemy.facing * (anticipation * -.04 + settle * .018));
-    this._atlasSprite('enemies', frame, enemy.x - enemy.facing * (anticipation * 2.5 + recoil * 3), y, w, height, enemy.defeated ? (enemy.angle || 0) : poseAngle, enemy.facing < 0);
+    const recoilDirection = enemy.impactFacing || memory?.direction || -enemy.facing;
+    const poseAngle = (enemy.angle || 0) * .5 + (this.reducedMotion ? 0 : enemy.facing * (anticipation * -.04 + settle * .018) + recoilDirection * recoil * .045);
+    const recoilY = memory?.kind === 'stomp' ? recoil * 3 : 0;
+    this._atlasSprite('enemies', frame, enemy.x - enemy.facing * anticipation * 2.5 + recoilDirection * recoil * 4, y + recoilY, w * (1 + recoilY * .008), height * (1 - recoilY * .012), enemy.defeated ? (enemy.angle || 0) : poseAngle, enemy.facing < 0);
     ctx.restore();
     if (enemy.defeated) {
       if (enemy.miniboss) this._controlMark(enemy.x + (enemy.facing < 0 ? -1 : 1) * w * .13, y - height * .1, 9, '#a8d6bc');
       this._glow(enemy.x, y, w * .25, 'rgba(137,206,176,.08)');
       return;
     }
+    this._enemyTopArmor(enemy);
     const color = recovering ? '#bce1bd' : warning ? '#f1c08b' : '#bd6d43';
     if (enemy.miniboss) {
       this._controlMark(enemy.x, y - h * .16, 15, color);
@@ -505,6 +563,53 @@ export class GameRenderer {
     }
     if (warning) this._glow(enemy.x + (flying ? 0 : enemy.facing * w * .29), y - 2, 19, `rgba(231,155,92,${.08 + (enemy.warning?.progress || 0) * .15})`);
     if (enemy.hitFlash) this._glow(enemy.x, y, w * .55, 'rgba(246,223,161,.18)');
+  }
+
+  _enemyTopArmor(enemy) {
+    const ctx = this.ctx, armor = enemy.topArmor || ({ walker: 'soft', drone: 'blade', turret: 'spikes', warden: 'shell', observer: 'blade' })[enemy.kind];
+    if (!armor) return;
+    const danger = enemy.topDanger ?? (['spikes', 'blade'].includes(armor) && !enemy.stompable);
+    const width = clamp(enemy.w * .58, 25, 62), x = Math.round(enemy.x), top = Math.round(enemy.y - enemy.h / 2 + 3);
+    ctx.save();
+    if (danger && armor === 'blade') {
+      const r = Math.min(18, width * .43);
+      ctx.translate(x, top);
+      ctx.fillStyle = '#17262c'; ctx.fillRect(-width * .52, 0, width * 1.04, 6);
+      ctx.strokeStyle = '#a68158'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(-width * .43, 4); ctx.lineTo(-r * .65, -1); ctx.moveTo(width * .43, 4); ctx.lineTo(r * .65, -1); ctx.stroke();
+      ctx.rotate(this.reducedMotion ? .3 : this.clock * 11);
+      for (let i = 0; i < 6; i++) {
+        ctx.rotate(TAU / 6); ctx.fillStyle = i % 2 ? '#b4aaa0' : '#d2c5a2';
+        ctx.beginPath(); ctx.moveTo(2, -3); ctx.lineTo(r + 3, -5); ctx.lineTo(r - 1, 3); ctx.lineTo(3, 4); ctx.closePath(); ctx.fill();
+        ctx.fillStyle = '#a75f42'; ctx.fillRect(r - 5, -4, 5, 2);
+      }
+      ctx.fillStyle = '#27363a'; ctx.beginPath(); ctx.arc(0, 0, 5, 0, TAU); ctx.fill();
+      ctx.fillStyle = '#d59c65'; ctx.fillRect(-2, -2, 4, 4);
+    } else if (danger) {
+      ctx.fillStyle = '#15242a'; ctx.fillRect(x - width / 2 - 3, top, width + 6, 8);
+      ctx.fillStyle = '#9b704b'; ctx.fillRect(x - width / 2, top + 4, width, 3);
+      const count = Math.max(3, Math.floor(width / 11));
+      for (let i = 0; i < count; i++) {
+        const px = x - width / 2 + (i + .5) * width / count;
+        ctx.fillStyle = '#c3b595'; ctx.beginPath(); ctx.moveTo(px - 5, top + 3); ctx.lineTo(px, top - 10); ctx.lineTo(px + 5, top + 3); ctx.closePath(); ctx.fill();
+        ctx.fillStyle = '#6e5541'; ctx.beginPath(); ctx.moveTo(px, top - 8); ctx.lineTo(px + 4, top + 3); ctx.lineTo(px, top + 3); ctx.closePath(); ctx.fill();
+      }
+    } else {
+      const shell = armor === 'shell';
+      if (!shell) for (const side of [-1, 1]) {
+        const boltX = x + side * width * .31;
+        ctx.fillStyle = '#293b3b'; ctx.fillRect(boltX - 3, top + 2, 6, 12);
+        ctx.fillStyle = '#9e956d'; ctx.fillRect(boltX - 2, top + 2, 2, 11);
+      }
+      ctx.fillStyle = '#101f26'; ctx.fillRect(x - width / 2 - 3, top - 4, width + 6, shell ? 12 : 9);
+      ctx.fillStyle = shell ? '#b7a477' : '#93b4a7'; ctx.fillRect(x - width / 2, top - 4, width, 4);
+      ctx.fillStyle = shell ? '#655f47' : '#49655e'; ctx.fillRect(x - width / 2, top, width, shell ? 6 : 4);
+      for (let px = x - width / 2 + 5; px < x + width / 2; px += 8) { ctx.fillStyle = '#223c39'; ctx.fillRect(px, top - 3, 2, 5); }
+      ctx.fillStyle = shell ? '#d9cda2' : '#d2e8ce';
+      ctx.beginPath(); ctx.moveTo(x - 5, top - 9); ctx.lineTo(x + 5, top - 9); ctx.lineTo(x, top - 4); ctx.closePath(); ctx.fill();
+      if (shell) { ctx.strokeStyle = '#182a2b'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(x + 2, top); ctx.lineTo(x - 2, top + 3); ctx.lineTo(x + 2, top + 6); ctx.stroke(); }
+    }
+    ctx.restore();
   }
 
   _observerRings(enemy, y, w, h) {
@@ -550,13 +655,27 @@ export class GameRenderer {
     if (!attack || !this._visible(player.x, player.y, 200, 180)) return;
     const ctx = this.ctx, progress = clamp(attack.progress, 0, 1), facing = attack.facing || player.facing || 1;
     const smooth = value => value * value * (3 - 2 * value);
-    const angle = progress < .18 ? -.4 - smooth(progress / .18) * .72 : progress < .62 ? -1.12 + smooth((progress - .18) / .44) * 2.2 : 1.08 - smooth((progress - .62) / .38) * .82;
-    ctx.save(); ctx.translate(player.x + facing * 8, player.y - 5); ctx.scale(facing, 1);
-    if (attack.active) {
-      ctx.strokeStyle = attack.parry ? 'rgba(235,239,197,.42)' : 'rgba(209,183,125,.27)'; ctx.lineWidth = 3;
-      ctx.beginPath(); ctx.arc(0, 0, 76, Math.max(-.82, angle - .55), angle); ctx.stroke();
+    const combo = attack.combo || 1, backhand = attack.style === 'backhand' || combo === 2, overhead = attack.style === 'overhead' || combo === 3;
+    const start = overhead ? -2.05 : backhand ? 1.12 : -1.04, end = overhead ? .94 : backhand ? -1.08 : .82;
+    const angleAt = p => p < .17 ? start + (backhand ? -.40 : .40) * (1 - smooth(p / .17)) : p < .66 ? start + (end - start) * smooth((p - .17) / .49) : end + ((overhead ? .46 : .18) - end) * smooth((p - .66) / .34);
+    const angle = angleAt(progress), reach = overhead ? 1.05 : 1;
+    ctx.save(); ctx.translate(player.x + facing * (overhead ? 5 : 8), player.y - (overhead ? 10 : 5)); ctx.scale(facing, 1);
+    const swinging = progress > .19 && progress < .66;
+    if (swinging && !this.reducedMotion) {
+      for (const age of [.12, .065]) {
+        ctx.save(); ctx.globalAlpha = age > .1 ? .09 : .16; ctx.rotate(angleAt(Math.max(.17, progress - age))); ctx.scale(reach, reach); this._wrenchShape(); ctx.restore();
+      }
+      const trail = angleAt(Math.max(.17, progress - .15));
+      ctx.strokeStyle = attack.parry ? 'rgba(221,243,215,.56)' : overhead ? 'rgba(239,202,143,.49)' : 'rgba(215,188,135,.37)';
+      ctx.lineWidth = overhead ? 5 : 3; ctx.beginPath(); ctx.arc(0, 0, 68 * reach, trail, angle, backhand); ctx.stroke();
+      ctx.strokeStyle = '#e9d7a6'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(0, 0, 72 * reach, angleAt(Math.max(.17, progress - .065)), angle, backhand); ctx.stroke();
     }
-    ctx.rotate(angle);
+    ctx.rotate(angle); ctx.scale(reach, reach); this._wrenchShape();
+    ctx.restore();
+  }
+
+  _wrenchShape() {
+    const ctx = this.ctx;
     ctx.fillStyle = '#25313a'; ctx.fillRect(4, -4, 23, 8);
     ctx.fillStyle = '#8c593f'; ctx.fillRect(7, -3, 17, 5);
     ctx.fillStyle = '#bea16c'; ctx.fillRect(21, -5, 10, 10);
@@ -566,7 +685,6 @@ export class GameRenderer {
     ctx.fillStyle = '#26383b'; ctx.fillRect(59, -9, 12, 18);
     ctx.fillStyle = '#c2b280'; ctx.fillRect(60, -8, 12, 5); ctx.fillRect(60, 3, 12, 5); ctx.fillRect(59, -4, 5, 9);
     ctx.fillStyle = '#e2d5a9'; ctx.fillRect(62, -8, 9, 1); ctx.fillRect(62, 3, 9, 1);
-    ctx.restore();
   }
 
   _projectiles(projectiles) {
@@ -632,10 +750,11 @@ export class GameRenderer {
           ctx.beginPath(); ctx.moveTo(px - 2, top); ctx.lineTo(px + 2, top + size); ctx.lineTo(px + 6, top); ctx.stroke();
         }
       }
-    } else if (['left', 'right', 'down', '←', '→'].includes(glyph)) {
+    } else if (['left', 'right', 'down', 'up', '←', '→'].includes(glyph)) {
       ctx.translate(Math.round(x), Math.round(y));
       if (glyph === 'left' || glyph === '←') ctx.rotate(Math.PI);
       if (glyph === 'down') ctx.rotate(Math.PI / 2);
+      if (glyph === 'up') ctx.rotate(-Math.PI / 2);
       ctx.fillRect(-size / 2, -1, size - 3, 3);
       ctx.beginPath(); ctx.moveTo(size / 2, 0); ctx.lineTo(size / 2 - 6, -5); ctx.lineTo(size / 2 - 6, 6); ctx.closePath(); ctx.fill();
     } else {
@@ -678,7 +797,6 @@ export class GameRenderer {
     const live = portal.inRange || portal.return, color = portal.completed ? '#a6c9ad' : '#d1b27b';
     // A bolted service pipe with a hinged hatch; the dark ribs recede into the
     // tower. It is not a glowing hole laid over the scenery.
-    this._bossSprite(4, x + w * .34, y - h * .75, 24, h * .78);
     ctx.fillStyle = '#17272d'; this._bevelPath(x, y, w + 15, h + 12, 17); ctx.fill();
     ctx.fillStyle = '#6b573c'; this._bevelPath(x, y - 2, w + 9, h + 5, 16); ctx.fill();
     ctx.fillStyle = '#ae9360'; this._bevelPath(x, y - 3, w + 1, h - 2, 14); ctx.fill();
@@ -699,10 +817,99 @@ export class GameRenderer {
     ctx.fillStyle = '#3c4741'; ctx.fillRect(x - w * .29, y + h * .39, w * .58, 7);
     ctx.fillStyle = color; ctx.fillRect(x - 9, y - h * .44, 18, 3);
     this._glow(x, y - h * .42, live ? 34 : 22, `rgba(181,219,178,${live ? .16 : .06})`);
-    ctx.strokeStyle = portal.return ? '#9cbea9' : '#b9a373'; ctx.lineWidth = 2;
-    const arrowX = x + w * .12;
-    ctx.beginPath(); ctx.moveTo(arrowX - 10, y + 1); ctx.lineTo(arrowX + 7, y + 1); ctx.lineTo(arrowX + 1, y - 5); ctx.moveTo(arrowX + 7, y + 1); ctx.lineTo(arrowX + 1, y + 7); ctx.stroke();
-    if (playing && portal.inRange) this._keyCue('F', x, y - h / 2 - 21);
+    this._serviceMark(x + w * .10, y + 1, 20, portal.return ? '#9cbea9' : '#baa477', portal.return);
+    if (playing && portal.inRange && !this.guidanceCue) this._keyCue(this.touchControls ? portal.return ? '본선으로' : '정비실' : portal.return ? 'F · 본선' : 'F · 정비', x, y - h / 2 - 24, this.touchControls ? 70 : 80);
+  }
+
+  _serviceMark(x, y, size, color, returning = false) {
+    if (returning) { this._glyph('left', x, y, size, color); return; }
+    const ctx = this.ctx;
+    ctx.save(); ctx.translate(x, y); ctx.rotate(-Math.PI / 4);
+    ctx.fillStyle = color; ctx.fillRect(-size * .11, -size * .29, size * .22, size * .69);
+    ctx.fillRect(-size * .30, -size * .42, size * .60, size * .14);
+    ctx.fillRect(-size * .30, -size * .63, size * .16, size * .28);
+    ctx.fillRect(size * .14, -size * .63, size * .16, size * .28);
+    ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(0, size * .43, size * .12, 0, TAU); ctx.stroke(); ctx.restore();
+  }
+
+  _servicePipe(points, active = false) {
+    if (!points || points.length < 2) return;
+    const ctx = this.ctx;
+    ctx.save(); ctx.lineJoin = 'round'; ctx.lineCap = 'butt';
+    ctx.beginPath(); ctx.moveTo(points[0].x, points[0].y);
+    for (const point of points.slice(1)) ctx.lineTo(point.x, point.y);
+    ctx.strokeStyle = '#0c1a22'; ctx.lineWidth = 13; ctx.stroke();
+    ctx.strokeStyle = '#394a47'; ctx.lineWidth = 9; ctx.stroke();
+    ctx.strokeStyle = active ? '#829b78' : '#7b7552'; ctx.lineWidth = 2; ctx.stroke();
+    for (const point of points) {
+      ctx.fillStyle = '#1c2d31'; ctx.fillRect(point.x - 7, point.y - 6, 14, 12);
+      ctx.fillStyle = '#837951'; ctx.fillRect(point.x - 7, point.y - 6, 14, 2);
+      ctx.fillStyle = '#b09b69'; ctx.fillRect(point.x - 5, point.y - 3, 2, 2); ctx.fillRect(point.x + 3, point.y + 2, 2, 2);
+    }
+    ctx.restore();
+  }
+
+  _portalFacility(portal, state) {
+    const branch = portal.branch || {}, w = portal.w || 100, h = portal.h || 110;
+    const support = (state.bodies || []).find(body => body.id === portal.supportId);
+    const floorY = support ? support.y - support.h / 2 : branch.floorY ?? portal.y + h / 2;
+    const left = branch.fromX ?? portal.x - 94, right = branch.toX ?? portal.x + 94;
+    const top = branch.headerY ?? portal.y - h / 2 - 66, width = right - left;
+    if (!this._visible((left + right) / 2, (top + floorY) / 2, width + 80, floorY - top + 30)) return;
+    const ctx = this.ctx, fixture = branch.fixture || 'storage';
+    const machine = [...(state.lifts || []), ...(state.conveyors || []), ...(state.levers || []), ...(state.plates || []), ...(state.steamJets || []), ...(state.bodies || [])].find(item => item.id === portal.connectedMachineId);
+    const live = portal.inRange || portal.completed;
+    // This is a recessed wall assembly. Its only walkable sill is the authored
+    // support body, drawn later with the other real collision surfaces.
+    ctx.save();
+    ctx.fillStyle = '#0a1821c9'; ctx.fillRect(left + 5, top + 6, width - 10, floorY - top - 6);
+    ctx.fillStyle = '#293a3c'; ctx.fillRect(left + 5, top + 8, 8, floorY - top - 8); ctx.fillRect(right - 13, top + 8, 8, floorY - top - 8);
+    ctx.fillStyle = '#5b604b'; ctx.fillRect(left + 6, top + 9, 2, floorY - top - 9); ctx.fillRect(right - 8, top + 9, 2, floorY - top - 9);
+    ctx.fillStyle = '#25373a'; ctx.fillRect(left + 6, top + 6, width - 12, 17);
+    ctx.fillStyle = '#6e6b4d'; ctx.fillRect(left + 8, top + 9, width - 16, 2);
+    for (const x of [left + 10, right - 12]) for (let y = top + 15; y < floorY - 12; y += 42) {
+      ctx.fillStyle = '#9d8b60'; ctx.fillRect(x, y, 3, 3); ctx.fillStyle = '#152a30'; ctx.fillRect(x + 1, y + 2, 2, 2);
+    }
+    const badgeX = clamp(portal.x, left + 38, right - 38), badgeY = top + 34;
+    this._cluePanel(badgeX, badgeY, 70, 29, portal.completed ? 'ready' : '');
+    this._serviceMark(badgeX - 20, badgeY + 1, 13, portal.completed ? '#b1c8a1' : '#b9a16e', portal.return);
+    ctx.fillStyle = '#c7b78c'; ctx.font = '500 12px "Noto Sans CJK KR", "Noto Sans KR", sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(portal.return ? '본선' : '정비', badgeX + 10, badgeY + 1);
+    const pipeX = portal.x + w * .34;
+    this._servicePipe([{ x: pipeX, y: portal.y - h * .43 }, { x: pipeX, y: top + 53 }, { x: right - 7, y: top + 53 }, { x: right - 7, y: floorY + 8 }], live);
+    const connection = portal.pipePath?.length > 1 ? portal.pipePath : machine ? [
+      { x: right - 7, y: top + 53 },
+      { x: machine.baseX ?? machine.x, y: top + 53 },
+      { x: machine.baseX ?? machine.x, y: machine.baseY ?? machine.y },
+    ] : null;
+    if (connection) this._servicePipe(connection, portal.completed);
+    const fx = left + 28, fy = top + 67;
+    if (fixture === 'pump' || fixture === 'vent') {
+      this._pressureGauge(fx, fy + 16, 24, portal.completed ? .2 : .58, live);
+      if (fixture === 'vent') {
+        ctx.fillStyle = '#15282e'; ctx.fillRect(fx - 16, fy + 39, 32, 36);
+        for (let y = fy + 43; y < fy + 71; y += 6) { ctx.fillStyle = '#586455'; ctx.fillRect(fx - 13, y, 26, 2); }
+      } else this._servicePipe([{ x: fx, y: fy + 34 }, { x: fx, y: floorY - 15 }, { x: portal.x - w / 2, y: floorY - 15 }], live);
+    } else if (fixture === 'hoist') {
+      this._object(9, fx, fy + 7, 27, 27);
+      ctx.strokeStyle = '#40514a'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(fx - 7, fy + 18); ctx.lineTo(fx - 7, floorY - 14); ctx.moveTo(fx + 7, fy + 18); ctx.lineTo(fx + 7, floorY - 14); ctx.stroke();
+      ctx.fillStyle = '#596148'; ctx.fillRect(fx - 11, floorY - 24, 22, 8);
+    } else {
+      ctx.fillStyle = '#12252c'; ctx.fillRect(fx - 16, fy - 6, 32, 58);
+      ctx.strokeStyle = '#667052'; ctx.lineWidth = 2; ctx.strokeRect(fx - 15, fy - 5, 30, 56);
+      if (fixture === 'switchboard') {
+        for (let i = 0; i < 3; i++) { ctx.fillStyle = live && i === 0 ? '#adc496' : '#8e7d52'; ctx.fillRect(fx - 10, fy + 3 + i * 13, 6, 4); ctx.fillStyle = '#3d5149'; ctx.fillRect(fx + 1, fy + 2 + i * 13, 10, 6); }
+      } else if (fixture === 'balance') {
+        ctx.strokeStyle = '#aca077'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(fx - 10, fy + 14); ctx.lineTo(fx + 10, fy + 14); ctx.moveTo(fx, fy + 7); ctx.lineTo(fx, fy + 35); ctx.stroke();
+        ctx.fillStyle = '#7b8969'; ctx.fillRect(fx - 11, fy + 17, 6, 9); ctx.fillRect(fx + 5, fy + 17, 6, 9);
+      } else {
+        ctx.fillStyle = '#58624f'; ctx.fillRect(fx - 1, fy, 2, 44); ctx.fillStyle = '#b3a276'; ctx.fillRect(fx + 4, fy + 18, 3, 10);
+      }
+    }
+    // A small bolted flange lies on the real deck; it adds no false ledge.
+    ctx.fillStyle = '#5b624c'; ctx.fillRect(portal.x - w * .42, floorY - 2, w * .84, 2);
+    for (const side of [-1, 1]) { ctx.fillStyle = '#ad9b6e'; ctx.fillRect(portal.x + side * w * .37 - 2, floorY - 5, 4, 3); }
+    ctx.restore();
   }
 
   _reward(reward) {
@@ -745,20 +952,133 @@ export class GameRenderer {
     ctx.fillText(String(name).slice(0, 24), 28, this.height - 38, this.width - 56); ctx.restore();
   }
 
-  _guidedHints(state, playing) {
-    if (!playing || this.level.id !== 'gatehouse') return;
-    const player = state.player, touch = !!globalThis.matchMedia?.('(pointer: coarse)')?.matches;
-    const foe = (state.enemies || []).find(enemy => !enemy.defeated && Math.abs(enemy.x - player.x) < 170);
-    if (!this.learned.has('move')) this._keyCue(touch ? '이동' : 'A · D', player.x + 30, player.y - 91, 58);
-    else if (foe && !this.learned.has('attack')) this._keyCue(touch ? '타격' : 'J', foe.x, foe.y - foe.h / 2 - 33, touch ? 44 : 28);
-    else if (!this.learned.has('jump') && player.x > 225 && player.x < 440) this._keyCue(touch ? '점프' : 'SPACE', 380, 492, touch ? 44 : 60);
-    else if (!this.learned.has('grapple') && player.x > 460 && player.x < 855) {
-      const anchor = (state.anchors || []).find(item => item.id === 'g1-anchor-a');
-      if (anchor && Math.hypot(anchor.x - player.x, anchor.y - player.y) < (state.grappleRules?.anchorRange || 400)) {
-        this._glow(anchor.x, anchor.y, 51, 'rgba(218,200,140,.17)');
-        this._keyCue(touch ? '고리' : 'E', anchor.x, anchor.y + 47, touch ? 44 : 28);
+  _updateGuidance(state, options = {}) {
+    this.guidanceCue = null;
+    const teaching = this.level?.teaching, player = state.player;
+    if (!teaching || !player || !this.guidance) return;
+    const guide = this.guidance, completed = guide.completed;
+    const enemy = (state.enemies || []).find(item => item.id === teaching.combat?.enemyId);
+    const lever = (state.levers || []).find(item => item.id === teaching.leverId);
+    const portal = (state.portals || []).find(item => item.id === teaching.portalId);
+    if (guide.observedTime !== state.time) {
+      guide.observedTime = state.time;
+      for (const event of state.events || []) {
+        if (event.type === 'jump') guide.jumped = true;
+        if (event.type === 'enemyHit' || event.type === 'enemyStomp') {
+          const targetId = event.targetId || event.id;
+          if (event.type === 'enemyHit' && event.hitKind === 'melee') completed.add('attack');
+          if (event.type === 'enemyStomp') completed.add('stomp');
+          if (targetId === teaching.combat?.enemyId) completed.add('combat');
+          completed.add(`danger:${targetId}`);
+        }
+        if (event.type === 'grapple') {
+          completed.add('grapple');
+          guide.lastRope = { targetId: event.id, initialLength: event.length };
+        }
+        if (event.type === 'release') guide.pendingRelease = true;
+        if (event.type === 'ropeBlocked' || event.type === 'death') guide.pendingRelease = false;
+        if (event.type === 'lever' && event.id === teaching.leverId) completed.add('lever');
+        if (event.type === 'portal' && !event.return) completed.add('portal');
       }
     }
+    if (player.x >= teaching.moveEndX) completed.add('move');
+    if (player.grounded && player.x >= (teaching.jump?.landX ?? Infinity)) completed.add('jump');
+    if (enemy?.defeated) completed.add('combat');
+    if (lever?.active) completed.add('lever');
+    if (portal?.completed) completed.add('portal');
+    for (const threat of state.enemies || []) if (threat.topDanger && player.grounded && player.x > threat.x + threat.w / 2 + 50) completed.add(`danger:${threat.id}`);
+    if (state.rope) {
+      completed.add('grapple');
+      if (guide.lastRope?.targetId !== state.rope.targetId || !Number.isFinite(guide.lastRope.initialLength)) guide.lastRope = { targetId: state.rope.targetId, initialLength: state.rope.length };
+      if (guide.lastRope.initialLength - state.rope.length >= 24) completed.add('reel');
+    } else guide.lastRope = null;
+    if (player.grounded && player.x >= (teaching.grapple?.landingX ?? Infinity) - 100) {
+      completed.add('crossing');
+      if (!state.rope || guide.pendingRelease) { completed.add('release'); guide.pendingRelease = false; }
+    }
+    if ((options.mode || 'playing') !== 'playing' || state.dead || state.inputLocked) return;
+    const touch = this.touchControls;
+    const cue = (id, text, x, y, targetX = x, targetY = y + 22) => { this.guidanceCue = { id, text, x, y, targetX, targetY }; };
+    if (!completed.has('move') && player.x <= teaching.moveEndX + 35) {
+      cue('move', touch ? '◀ ▶ · 이동' : 'A · D  이동', player.x + 42, player.y - 88, player.x, player.y - 35);
+      return;
+    }
+    const jump = teaching.jump, obstacle = (this.level.solids || []).find(item => item.id === jump?.obstacleId);
+    if (jump && !completed.has('jump') && player.grounded && player.x >= jump.approachX - 25 && player.x < jump.landX + 8) {
+      const x = obstacle?.x ?? player.x + 65, y = obstacle ? obstacle.y - obstacle.h / 2 - 39 : player.y - 88;
+      cue('jump', touch ? '점프 · 발판 넘기' : 'SPACE · 발판 넘기', x, y, x, y + 29);
+      return;
+    }
+    const combat = teaching.combat;
+    if (combat && enemy && !enemy.defeated && player.x >= combat.fromX && player.x <= combat.toX) {
+      const canStomp = enemy.stompable && (guide.jumped || completed.has('jump'));
+      if (!completed.has('combat')) {
+        const above = canStomp && !player.grounded && player.y < enemy.y - enemy.h * .35;
+        cue(above ? 'stomp' : 'combat', above ? '윗판을 밟기' : touch ? '타격 · 기계 해제' : '클릭 · 기계 해제', enemy.x, enemy.y - enemy.h / 2 - 42, enemy.x, enemy.y - enemy.h / 2 - 6);
+        return;
+      }
+      if (canStomp && !completed.has('stomp') && !player.grounded && player.y < enemy.y) {
+        cue('stomp', '윗판을 밟기', enemy.x, enemy.y - enemy.h / 2 - 42, enemy.x, enemy.y - enemy.h / 2 - 6);
+        return;
+      }
+    }
+    const danger = (state.enemies || []).find(item => !item.defeated && item.topDanger && !completed.has(`danger:${item.id}`) && item.x - player.x > -45 && item.x - player.x < 220 && Math.abs(item.y - player.y) < 170);
+    if (danger) {
+      cue(`danger:${danger.id}`, danger.topArmor === 'spikes' ? '가시 · 옆에서 타격' : '회전날 · 옆에서 타격', danger.x, danger.y - danger.h / 2 - 45, danger.x, danger.y - danger.h / 2 - 8);
+      return;
+    }
+    const grapple = teaching.grapple, inGrapple = grapple && player.x >= grapple.fromX && player.x <= grapple.toX;
+    if (state.rope && inGrapple) {
+      const nearingLanding = player.x >= grapple.landingX - 155;
+      if (!completed.has('reel') && state.rope.length > 114 && !nearingLanding) {
+        cue('reel', touch ? '감기 · 줄을 짧게' : 'W · 줄 감기', player.x + 38, player.y - 83, player.x, player.y - 28);
+      } else if (!completed.has('release') && nearingLanding) {
+        const release = touch ? '고리 놓기 · 착지' : options.grappleSource === 'pointer' ? '우클릭 놓기 · 착지' : 'E 놓기 · 착지';
+        cue('release', release, player.x + 32, player.y - 83, player.x, player.y - 28);
+      } else if (!player.grounded && player.x < grapple.landingX - 155) {
+        cue('swing', touch ? '▶ · 건너가기' : 'D · 건너가기', player.x + 40, player.y - 83, player.x, player.y - 28);
+      }
+      return;
+    }
+    if (inGrapple && !state.rope && !completed.has('crossing')) {
+      const anchor = (state.anchors || []).find(item => item.id === grapple.anchorId);
+      if (anchor) {
+        const reachable = Math.hypot(anchor.x - player.x, anchor.y - player.y) < (state.grappleRules?.anchorRange || 400);
+        if (reachable) cue('grapple', completed.has('grapple') ? touch ? '고리 · 다시 잡기' : 'E 누른 채 · 다시 잡기' : touch ? '고리 · 누른 채 잡기' : 'E 누른 채 · 고리 잡기', anchor.x, anchor.y + 49, anchor.x, anchor.y + 13);
+        else if (player.grounded) cue('grapple-approach', touch ? '점프 · 고리 쪽으로' : 'SPACE · 고리 쪽으로', player.x + 44, player.y - 85, player.x, player.y - 30);
+      }
+      return;
+    }
+    if (lever && !completed.has('lever') && lever.enabled !== false && Math.hypot(lever.x - player.x, lever.y - player.y) <= (lever.radius || 95)) {
+      cue('lever', touch ? '조작 · 레버 당기기' : 'F · 레버 당기기', lever.x, lever.y - 68, lever.x, lever.y - 31);
+      return;
+    }
+    if (portal && !completed.has('portal') && Math.abs(player.x - portal.x) < 155) {
+      if (portal.inRange) cue('portal', touch ? '조작 · 선택 정비실' : 'F · 선택 정비실', portal.x, portal.y - portal.h / 2 - 38, portal.x, portal.y - portal.h / 2 - 9);
+      else if (player.grounded && player.y > portal.y + 40 && Math.abs(player.y - portal.y) < 160) cue('portal-jump', touch ? '점프 · 선택 정비실' : 'SPACE · 선택 정비실', portal.x, portal.y - portal.h / 2 - 38, portal.x, portal.y - portal.h / 2 - 9);
+    }
+  }
+
+  _guidedHints(state, playing) {
+    const cue = this.guidanceCue;
+    if (!playing || !cue) return;
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.font = '600 13px "Noto Sans CJK KR", "Noto Sans KR", "Malgun Gothic", sans-serif';
+    const width = Math.min(230, Math.ceil(ctx.measureText(cue.text).width) + 24);
+    const x = clamp(cue.x, this.camera.x + width / 2 + 16, this.camera.x + this.width - width / 2 - 16);
+    const y = clamp(cue.y, this.camera.y + 106, this.camera.y + this.height - 132);
+    const targetX = clamp(cue.targetX, this.camera.x + 18, this.camera.x + this.width - 18);
+    const targetY = clamp(cue.targetY, this.camera.y + 94, this.camera.y + this.height - 112);
+    const outside = targetX !== cue.targetX || targetY !== cue.targetY;
+    ctx.strokeStyle = '#b8a27780'; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(x, y + (targetY > y ? 13 : -13)); ctx.lineTo(targetX, targetY); ctx.stroke();
+    if (outside) this._glyph(cue.targetX > targetX ? 'right' : cue.targetX < targetX ? 'left' : cue.targetY > targetY ? 'down' : 'up', targetX, targetY, 14, '#d7bf89');
+    ctx.fillStyle = '#102027ed'; ctx.fillRect(Math.round(x - width / 2), Math.round(y - 13), width, 26);
+    ctx.strokeStyle = '#ad9569'; ctx.strokeRect(Math.round(x - width / 2) + .5, Math.round(y - 13) + .5, width - 1, 25);
+    ctx.fillStyle = '#c7aa71'; ctx.fillRect(Math.round(x - width / 2 + 5), Math.round(y - 2), 3, 4);
+    ctx.fillStyle = '#ead9b4'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(cue.text, x + 3, y + .5);
+    ctx.restore();
   }
 
   _puzzleClues(state) {
@@ -890,11 +1210,8 @@ export class GameRenderer {
     if (completed) {
       ctx.fillStyle = '#b8e0bd'; ctx.fillRect(valve.x - 8, valve.y + 27, 16, 3);
     }
-    if (playing && enabled && Math.hypot(player.x - valve.x, player.y - valve.y) <= (valve.radius || 95)) {
-      const y = valve.y - 84;
-      ctx.fillStyle = '#132229'; ctx.fillRect(valve.x - 10, y - 10, 20, 20);
-      ctx.strokeStyle = '#b6a476'; ctx.lineWidth = 1; ctx.strokeRect(valve.x - 9.5, y - 9.5, 19, 19);
-      ctx.fillStyle = '#f0dbad'; ctx.font = '600 13px ui-monospace, monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('F', valve.x, y + .5);
+    if (playing && enabled && !this.guidanceCue && Math.hypot(player.x - valve.x, player.y - valve.y) <= (valve.radius || 95)) {
+      this._keyCue(this.touchControls ? '조작' : 'F', valve.x, valve.y - 84, this.touchControls ? 42 : 28);
     }
   }
 
@@ -1555,6 +1872,7 @@ export class GameRenderer {
 
   _lever(lever, player, playing, state) {
     if (!this._visible(lever.x, lever.y, 100, 140)) return;
+    this._leverSupport(lever, state);
     const lock = (state?.sequenceLocks || []).find(item => item.levers?.includes(lever.id));
     if (lever.kind === 'valve' || lock) {
       this._valve(lever, player, playing, {
@@ -1573,13 +1891,58 @@ export class GameRenderer {
       this._cluePanel(lever.x + 33, lever.y + 7, 27, 21);
       this._glyph(conveyor.speed < 0 ? 'left' : 'right', lever.x + 33, lever.y + 7, 15, '#d4bd89');
     }
-    if (playing && Math.hypot(player.x - lever.x, player.y - lever.y) <= (lever.radius || 92)) {
-      const x = Math.round(lever.x), y = Math.round(lever.y - h / 2 - 21);
-      ctx.fillStyle = '#132229'; ctx.fillRect(x - 10, y - 10, 20, 20);
-      ctx.strokeStyle = '#b6a476'; ctx.lineWidth = 1; ctx.strokeRect(x - 9.5, y - 9.5, 19, 19);
-      ctx.fillStyle = '#f0dbad'; ctx.font = '600 13px ui-monospace, monospace';
-      ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('F', x, y + .5);
+    if (playing && !this.guidanceCue && Math.hypot(player.x - lever.x, player.y - lever.y) <= (lever.radius || 92)) {
+      this._keyCue(this.touchControls ? '조작' : 'F', Math.round(lever.x), Math.round(lever.y - h / 2 - 21), this.touchControls ? 42 : 28);
     }
+  }
+
+  _leverSupport(lever, state) {
+    const ctx = this.ctx, lift = (state?.lifts || []).find(item => item.id === lever.parentLiftId);
+    const bottom = lever.y + 40;
+    let footX = lever.x, footY = bottom, sideMount = false;
+    if (lift) {
+      footY = lift.y - lift.h / 2;
+      footX = clamp(lever.x, lift.x - lift.w / 2 + 12, lift.x + lift.w / 2 - 12);
+    } else {
+      let nearest = Infinity;
+      for (const body of this.level.solids || []) {
+        const left = body.x - body.w / 2, right = body.x + body.w / 2, top = body.y - body.h / 2;
+        if (lever.x >= left && lever.x <= right && top >= bottom - 8 && top - bottom < nearest) {
+          footX = lever.x; footY = top; nearest = Math.abs(top - bottom); sideMount = false;
+        }
+        if (lever.y + 20 >= top && lever.y + 20 <= body.y + body.h / 2) {
+          const edge = Math.abs(lever.x - left) < Math.abs(lever.x - right) ? left : right;
+          const distance = Math.abs(lever.x - edge);
+          if (distance < nearest && distance < 130) { footX = edge; footY = lever.y + 20; nearest = distance; sideMount = true; }
+        }
+      }
+    }
+    ctx.save();
+    ctx.strokeStyle = '#111e25'; ctx.lineWidth = 12;
+    ctx.beginPath(); ctx.moveTo(lever.x, lever.y + 22); ctx.lineTo(lever.x, footY); ctx.lineTo(footX, footY); ctx.stroke();
+    ctx.strokeStyle = '#52605a'; ctx.lineWidth = 8; ctx.stroke();
+    ctx.strokeStyle = '#9f8b5e'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(lever.x - 3, lever.y + 22); ctx.lineTo(lever.x - 3, footY - 1); ctx.lineTo(footX, footY - 1); ctx.stroke();
+    if (sideMount) {
+      ctx.fillStyle = '#25353a'; ctx.fillRect(footX - 4, footY - 16, 9, 32);
+      ctx.fillStyle = '#a08b60'; ctx.fillRect(footX - 3, footY - 16, 2, 32);
+      for (const dy of [-11, 10]) { ctx.fillStyle = '#d2b77b'; ctx.fillRect(footX - 1, footY + dy, 3, 3); }
+    } else {
+      ctx.fillStyle = '#18282f'; ctx.fillRect(footX - 27, footY - 5, 54, 8);
+      ctx.fillStyle = '#8e805b'; ctx.fillRect(footX - 25, footY - 5, 50, 3);
+      ctx.fillStyle = '#c8b284'; ctx.fillRect(footX - 25, footY - 5, 50, 1);
+      for (const dx of [-20, 18]) { ctx.fillStyle = '#d0b782'; ctx.fillRect(footX + dx, footY - 3, 3, 3); }
+    }
+    if (lift) {
+      const motorX = lift.x + Math.sign(lever.x - lift.x || 1) * lift.w * .33;
+      ctx.strokeStyle = '#14262b'; ctx.lineWidth = 5;
+      ctx.beginPath(); ctx.moveTo(lever.x + 11, lever.y + 23); ctx.lineTo(lever.x + 11, footY + 8); ctx.lineTo(motorX, footY + 8); ctx.stroke();
+      ctx.strokeStyle = lever.active ? '#8caa8b' : '#79684a'; ctx.lineWidth = 2; ctx.stroke();
+      ctx.fillStyle = '#172a30'; ctx.fillRect(lever.x - 18, lever.y + 9, 36, 22);
+      ctx.fillStyle = '#6f755b'; ctx.fillRect(lever.x - 16, lever.y + 9, 32, 2);
+      ctx.fillStyle = lever.active ? '#b6d9b9' : '#ad915d'; ctx.fillRect(lever.x - 3, lever.y + 22, 6, 3);
+    }
+    ctx.restore();
   }
 
   _steamSupply(jet) {
@@ -2071,7 +2434,9 @@ export class GameRenderer {
         const land = this.playerMotion.land, recoil = this.playerMotion.recoil;
         const attack = this.lastState?.combat?.attack;
         const windup = attack && attack.progress < .2 ? Math.sin(attack.progress / .2 * Math.PI) : 0;
-        ctx.rotate(this.playerMotion.lean - (player.facing || 1) * (windup * .035 + recoil * .055));
+        const swing = attack ? Math.sin(clamp((attack.progress - .17) / .55, 0, 1) * Math.PI) : 0;
+        const attackLean = attack?.combo === 2 ? -.035 : attack?.combo === 3 ? .095 : .045;
+        ctx.rotate(this.playerMotion.lean + (player.facing || 1) * (swing * attackLean - windup * .045 - recoil * .055));
         ctx.scale(1 + land * .045, 1 - land * .07);
       }
       ctx.scale(player.facing < 0 ? -1 : 1, 1);
@@ -2103,6 +2468,24 @@ export class GameRenderer {
       if (!this._visible(p.x, p.y, 4, 4)) continue;
       ctx.globalAlpha = p.kind === 'steam' ? Math.sin(p.age / p.life * Math.PI) * p.opacity : Math.min(1, (1 - p.age / p.life) * 1.7);
       ctx.fillStyle = p.color;
+      if (p.kind === 'impact-ring') {
+        const progress = p.age / p.life, radius = 9 + progress * (p.size || 28) * (p.strength || 1);
+        ctx.strokeStyle = p.color; ctx.lineWidth = Math.max(1, 3 * (1 - progress));
+        ctx.beginPath(); ctx.ellipse(p.x, p.y + 1, radius, Math.max(2, radius * .21), 0, Math.PI * 1.08, Math.PI * 1.92); ctx.ellipse(p.x, p.y + 1, radius, Math.max(2, radius * .21), 0, .05, Math.PI * .95); ctx.stroke();
+        continue;
+      }
+      if (p.kind === 'hit-spark') {
+        const speed = Math.max(1, Math.hypot(p.vx, p.vy)), tail = 3 + Math.min(9, speed * .035);
+        ctx.strokeStyle = p.color; ctx.lineWidth = p.size || 2;
+        ctx.beginPath(); ctx.moveTo(Math.round(p.x), Math.round(p.y)); ctx.lineTo(p.x - p.vx / speed * tail, p.y - p.vy / speed * tail); ctx.stroke();
+        continue;
+      }
+      if (p.kind === 'hit-flare') {
+        const radius = p.size * (1 - p.age / p.life * .55);
+        ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.angle || 0);
+        ctx.beginPath(); ctx.moveTo(-radius, -2); ctx.lineTo(-3, -3); ctx.lineTo(0, -radius * .64); ctx.lineTo(3, -3); ctx.lineTo(radius, 1); ctx.lineTo(3, 3); ctx.lineTo(0, radius * .64); ctx.lineTo(-3, 3); ctx.closePath(); ctx.fill(); ctx.restore();
+        continue;
+      }
       if (p.kind === 'reward-cue') {
         ctx.save(); ctx.font = '600 13px "Noto Sans CJK KR", "Noto Sans KR", sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
         ctx.shadowColor = '#0b171d'; ctx.shadowBlur = 4; ctx.fillText(p.text, Math.round(p.x), Math.round(p.y)); ctx.restore(); continue;

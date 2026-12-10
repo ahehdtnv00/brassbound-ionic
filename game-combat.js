@@ -12,10 +12,12 @@ export class CombatSystem {
     this.restoreResources(world.entryRunState);
     this.targets = new Map(); this.projectiles = [];
     this.attack = null; this.attackSerial = 0; this.projectileSerial = 0;
+    this.combo = 0; this.lastAttackAt = -Infinity;
     this.attackCooldown = 0; this.dashCooldown = 0; this.dashRemaining = 0;
     this.dashDirection = 1; this.airDashUsed = false;
     this.attackQueued = false; this.dashQueued = false;
     this.attackHeld = false; this.dashHeld = false;
+    this.attackFacing = null; this.queuedAttackFacing = null;
     this.lastAttackPressed = false; this.lastDashPressed = false;
     this.lastRepairPressed = false;
   }
@@ -25,13 +27,24 @@ export class CombatSystem {
     this.targets.set(target.id, target); return true;
   }
   removeTarget(id) { this.targets.delete(id); }
+  clearInputState() {
+    this.attackQueued = false; this.dashQueued = false;
+    this.attackHeld = false; this.dashHeld = false; this.attackFacing = null; this.queuedAttackFacing = null;
+    this.lastAttackPressed = false; this.lastDashPressed = false; this.lastRepairPressed = false;
+  }
+  cancelQueuedPointerAttack() {
+    if (this.queuedAttackFacing == null) return false;
+    this.attackQueued = false; this.queuedAttackFacing = null;
+    return true;
+  }
   queueInput(input) {
+    this.attackFacing = Number.isFinite(input.attackFacing) && input.attackFacing !== 0 ? Math.sign(input.attackFacing) : null;
     if (input.repairPressed && !this.lastRepairPressed) this.useRepairKit();
     this.lastRepairPressed = !!input.repairPressed;
     if (this.world.inputLocked) return;
-    if (input.attackPressed && !this.lastAttackPressed) this.attackQueued = true;
+    if (input.attackPressed && !this.lastAttackPressed) { this.attackQueued = true; this.queuedAttackFacing = this.attackFacing; }
     if (input.dashPressed && !this.lastDashPressed) this.dashQueued = true;
-    if (input.attack && !this.attackHeld) this.attackQueued = true;
+    if (input.attack && !this.attackHeld) { this.attackQueued = true; this.queuedAttackFacing = this.attackFacing; }
     if (input.dash && !this.dashHeld) this.dashQueued = true;
     this.lastAttackPressed = !!input.attackPressed; this.lastDashPressed = !!input.dashPressed;
     this.attackHeld = !!input.attack; this.dashHeld = !!input.dash;
@@ -57,10 +70,17 @@ export class CombatSystem {
       this.M.Body.setVelocity(this.world.player, { x: this.dashDirection * 12.5, y: this.world.player.velocity.y });
     } else if ((this.attackQueued || this.attackHeld) && this.attackCooldown <= 0) {
       const deliberatePress = this.attackQueued;
+      const attackFacing = (deliberatePress ? this.queuedAttackFacing : this.attackFacing) || Math.sign(move) || this.world.facing;
       this.attackQueued = false; this.attackCooldown = .34;
-      this.attack = { id: ++this.attackSerial, age: 0, duration: .24, facing: Math.sign(move) || this.world.facing, range: 84, height: 76, hits: new Set(), active: true, parryEligible: deliberatePress, parry: deliberatePress };
-      this.attack.body = this.M.Bodies.rectangle(0, 0, 84, 76, { isSensor: true, isStatic: true });
-      this.world._emit('playerAttack', { id: this.attack.id, x: this.world.player.position.x, y: this.world.player.position.y, facing: this.attack.facing, duration: .24 });
+      this.queuedAttackFacing = null;
+      this.combo = this.world.time - this.lastAttackAt <= .75 ? this.combo % 3 + 1 : 1;
+      this.lastAttackAt = this.world.time;
+      const combo = this.combo, style = ['swing', 'backhand', 'overhead'][combo - 1], power = [1, 1.15, 1.4][combo - 1];
+      // The finishing swing has more reach and physical shove, not extra HP
+      // damage. Boss exposure budgets and armour mechanisms remain intact.
+      this.attack = { id: ++this.attackSerial, age: 0, duration: combo === 3 ? .28 : .24, facing: attackFacing, range: [84, 88, 94][combo - 1], height: combo === 3 ? 86 : 76, combo, style, power, hits: new Set(), active: true, parryEligible: deliberatePress, parry: deliberatePress };
+      this.attack.body = this.M.Bodies.rectangle(0, 0, this.attack.range, this.attack.height, { isSensor: true, isStatic: true });
+      this.world._emit('playerAttack', { id: this.attack.id, x: this.world.player.position.x, y: this.world.player.position.y, facing: this.attack.facing, duration: this.attack.duration, combo, style, power });
     }
     if (this.attack) {
       this.attack.age += dt;
@@ -164,7 +184,7 @@ export class CombatSystem {
       if (shot.team === 'player') {
         let spent = false;
         for (const target of [...this.targets.values()]) {
-          if (M.Query.collides(shot.body, [target.body]).length && target.onHit(shot.damage, { kind: 'reflected', x: shot.body.position.x, y: shot.body.position.y, attackId: shot.id, sourceId: shot.ownerId })) { spent = true; break; }
+          if (M.Query.collides(shot.body, [target.body]).length && target.onHit(shot.damage, { kind: 'reflected', x: shot.body.position.x, y: shot.body.position.y, attackId: shot.id, sourceId: shot.ownerId, direction: Math.sign(shot.body.velocity.x), power: 1.45 })) { spent = true; break; }
         }
         if (spent) { this._removeProjectile(shot); continue; }
       } else if (M.Query.collides(shot.body, [playerShape]).length) {
@@ -176,8 +196,8 @@ export class CombatSystem {
     if (this.attack?.active) for (const target of [...this.targets.values()]) {
       if (this.attack.hits.has(target.id) || !M.Query.collides(this.attack.body, [target.body]).length || !this.world._grapplePathClear(this.world.player.position, target.body.position, target.body)) continue;
       this.attack.hits.add(target.id);
-      const accepted = target.onHit(1, { kind: 'melee', x: this.attack.x, y: this.attack.y, attackId: this.attack.id, sourceId: 'player' });
-      this.world._emit(accepted ? 'meleeHit' : 'armorHit', { id: target.id, x: this.attack.x, y: this.attack.y, attackId: this.attack.id });
+      const accepted = target.onHit(1, { kind: 'melee', x: this.attack.x, y: this.attack.y, attackId: this.attack.id, sourceId: 'player', direction: this.attack.facing, combo: this.attack.combo, style: this.attack.style, power: this.attack.power });
+      this.world._emit(accepted ? 'meleeHit' : 'armorHit', { id: target.id, x: this.attack.x, y: this.attack.y, attackId: this.attack.id, direction: this.attack.facing, combo: this.attack.combo, style: this.attack.style, strength: this.attack.power });
     }
   }
 
@@ -185,7 +205,7 @@ export class CombatSystem {
     const attack = this.attack;
     return {
       hp: this.hp, maxHp: this.maxHp, inventory: { ...this.inventory }, invulnerableFor: Math.max(0, this.invulnerableUntil - this.world.time), attackCooldown: this.attackCooldown,
-      attack: attack ? { id: attack.id, x: attack.x, y: attack.y, facing: attack.facing, range: attack.range, height: attack.height, active: attack.active, parry: attack.parry, progress: clamp(attack.age / attack.duration) } : null,
+      attack: attack ? { id: attack.id, x: attack.x, y: attack.y, facing: attack.facing, range: attack.range, height: attack.height, combo: attack.combo, style: attack.style, power: attack.power, active: attack.active, parry: attack.parry, progress: clamp(attack.age / attack.duration) } : null,
       dash: { active: this.dashRemaining > 0, progress: this.dashRemaining > 0 ? 1 - this.dashRemaining / .18 : 0, cooldown: this.dashCooldown, ready: this.dashCooldown <= 0 && (this.world.grounded || !this.airDashUsed), direction: this.dashDirection },
       projectiles: this.projectiles.map(({ body, ...shot }) => ({ ...shot, x: body.position.x, y: body.position.y, vx: body.velocity.x * 60, vy: body.velocity.y * 60, angle: shot.age * (shot.team === 'player' ? -14 : 10), remaining: Math.max(0, shot.ttl - shot.age) })),
     };

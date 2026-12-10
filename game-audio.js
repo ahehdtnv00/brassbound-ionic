@@ -37,6 +37,7 @@ export class GameAudio {
     this.cooldowns = new Map();
     this.unlocked = false;
     this.paused = false;
+    this.ambiencePaused = false;
     this.destroyed = false;
     this._visibility = () => {
       if (!this.context) return;
@@ -151,6 +152,18 @@ export class GameAudio {
   setPaused(paused) {
     this.paused = !!paused;
     this._syncPlayback();
+  }
+
+  setAmbiencePaused(paused) {
+    this.ambiencePaused = !!paused;
+    if (!this.ambiencePaused || !this.context) return;
+    const now = this.context.currentTime;
+    for (const loop of this.loops.values()) {
+      loop.gain.gain.cancelScheduledValues(now);
+      loop.gain.gain.setValueAtTime(0, now);
+    }
+    this.stepDistance = 0;
+    this.lastPlayer = null;
   }
 
   setVolume(volume) {
@@ -343,11 +356,14 @@ export class GameAudio {
     this.impact({ frequency: 1250, duration: .62, gain: .065, q: .42 });
   }
 
-  attack() {
+  attack({ combo = 1, power = 1 } = {}) {
     if (!this.canPlay('attack', .15)) return;
-    this.impact({ frequency: 1900, duration: .105, gain: .047, q: .45 });
-    this.tone({ hz: 325, end: 110, duration: .115, gain: .029, type: 'triangle' });
-    this.impact({ frequency: 820, duration: .035, gain: .045, q: 2.3, delay: .04 });
+    const heavy = combo === 3, backhand = combo === 2;
+    const force = clamp(power, 1, 1.4);
+    this.impact({ frequency: heavy ? 1250 : backhand ? 2400 : 1900, duration: heavy ? .16 : .105, gain: .047 * force, q: .45 });
+    this.tone({ hz: heavy ? 228 : backhand ? 410 : 325, end: heavy ? 64 : backhand ? 138 : 110, duration: heavy ? .18 : .115, gain: .029 * force, type: 'triangle' });
+    this.impact({ frequency: heavy ? 470 : 820, duration: heavy ? .065 : .035, gain: .045 * force, q: 2.3, delay: heavy ? .075 : .04 });
+    if (heavy) this.sample('metalStep', { gain: .065, rate: .82, delay: .045 });
   }
 
   dash() {
@@ -366,12 +382,35 @@ export class GameAudio {
     this.impact({ frequency: 300, duration: .065, gain: .075, type: 'lowpass' });
   }
 
-  metalHit() {
+  metalHit({ combo = 1, strength = 1, hitKind = 'melee' } = {}) {
     if (!this.canPlay('metal-hit', .065)) return;
-    this.sample('metal', { gain: .27, rate: .92 + (this.stepCount % 3) * .045 });
-    this.impact({ frequency: 890, duration: .10, gain: .095, q: 2.5 });
+    const force = clamp(strength, .45, 1.6), heavy = combo === 3 || hitKind === 'cargo';
+    this.sample(heavy ? 'heavy' : 'metal', { gain: .23 + force * .06, rate: heavy ? .77 : .92 + (this.stepCount % 3) * .045 });
+    this.impact({ frequency: heavy ? 560 : 890, duration: heavy ? .15 : .10, gain: .075 + force * .02, q: 2.5 });
     this.tone({ hz: 438, end: 413, duration: .16, gain: .039, type: 'sine' });
     this.tone({ hz: 697, end: 675, duration: .105, gain: .025, type: 'sine' });
+    if (heavy) this.tone({ hz: 92, end: 48, duration: .14, gain: .048, type: 'triangle' });
+  }
+
+  materialImpact(event = {}) {
+    const force = clamp(event.strength ?? (event.speed || 0) / 12, 0, 1.6);
+    if (force < .16 || !this.canPlay('material-impact', .075)) return;
+    this.setEmitter(event);
+    const wood = /wood|plank|timber/.test(String(event.material || event.bodyKind || event.bodyId || ''));
+    this.sample(wood ? 'timber' : force > .65 ? 'heavy' : 'metal', { gain: .11 + force * .19, rate: 1.12 - Math.min(1, force) * .28 });
+    this.impact({ frequency: wood ? 330 : 620, duration: .055 + force * .075, gain: .025 + force * .055, q: wood ? .7 : 1.7 });
+    if (force > .55) this.tone({ hz: wood ? 86 : 112, end: 42, duration: .12, gain: force * .035, type: 'triangle' });
+  }
+
+  enemyStomp(event = {}) {
+    if (!this.canPlay('enemy-stomp', .12)) return;
+    this.setEmitter(event);
+    const force = clamp(event.strength ?? 1, .5, 1.6), armored = event.kind === 'stun' || event.topArmor === 'shell';
+    this.sample(armored ? 'plateHeavy' : 'heavy', { gain: .24 + force * .07, rate: armored ? .72 : .9 });
+    this.impact({ frequency: armored ? 340 : 225, duration: .16, gain: .09 + force * .025, q: .8, type: 'lowpass' });
+    this.tone({ hz: armored ? 112 : 86, end: 43, duration: .18, gain: .05, type: 'triangle' });
+    this.sample('metalStep', { gain: .10, rate: 1.28, delay: .045 });
+    this.tone({ hz: 174, end: 246, duration: .105, gain: .024, delay: .035 });
   }
 
   enemyWarning() {
@@ -511,6 +550,7 @@ export class GameAudio {
     if (Number.isFinite(options.width)) this.listener.width = Math.max(320, options.width);
     if (typeof options.paused === 'boolean' && options.paused !== this.paused) this.setPaused(options.paused);
     if (!this.context || !this.unlocked || this.muted || this.paused || this.destroyed || globalThis.document?.hidden || this.context.state !== 'running') return;
+    if (this.ambiencePaused) { this.stepDistance = 0; this.lastPlayer = null; return; }
     const tension = clamp(state.tension ?? state.rope?.tension ?? 0), reel = options.reel ?? state.reeling ?? state.reel ?? 0;
     this._bed('rope', state.rope ? (reel ? .019 + tension * .027 : tension > .2 ? .006 + tension * .01 : 0) : 0, 260 + tension * 310 + Math.abs(reel) * 90);
     this._bed('wind', state.dead ? .002 : state.sideRoom ? .004 : .007, state.sideRoom ? 120 : 155);
