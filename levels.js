@@ -1,5 +1,5 @@
 // BRASSBOUND — authored rooms. Every rectangle uses its centre position.
-// The main route remains playable without collecting the three optional cores.
+// The main route remains playable without collecting the six optional cores.
 const bounds = width => [
   { id: 'wall-left', x: -35, y: 450, w: 70, h: 900, kind: 'stone' },
   { id: 'wall-right', x: width + 35, y: 450, w: 70, h: 900, kind: 'stone' },
@@ -166,4 +166,275 @@ export const LEVELS = [
   },
 ];
 
+// Extended expedition: three authored encounters per room, with lanterns
+// between trials. New machinery is introduced on safe ground before combining.
+const step = (id, x, w, top, bottom = 620) => ({ id, x, y: (top + bottom) / 2, w, h: bottom - top, kind: 'metal' });
+const checkpoint = (id, x, top = 620) => lamp(id, x, top - 55);
+const anchor = (id, x, y = 300) => ({ id, x, y });
+const belt = (id, left, right, speed, top = 620) => ({ id, x: (left + right) / 2, y: top + 10, w: right - left, h: 20, speed });
+const lever = (id, x, top = 620, radius = 95) => ({ id, x, y: top - 40, radius, initial: false });
+const bridge = (prefix, left, right, top = 620, breakAfter = .9) => {
+  const count = Math.ceil((right - left) / 95), w = (right - left) / count;
+  return Array.from({ length: count }, (_, n) => ({ id: `${prefix}-${n + 1}`, x: left + w * (n + .5), y: top + 10, w: w - 2, h: 20, breakAfter }));
+};
+const gate = (id, x, top, leverId) => ({ id, x, y: top - 102, w: 48, h: 204, leverId });
+const lintel = (id, x, top = 620, w = 260) => ({ id, x, y: top - 236, w, h: 64, kind: 'metal' });
+const lockedHead = (id, x, top = 620) => ({ id, x, y: (top - 384) / 2, w: 140, h: top - 24, kind: 'metal' });
+const lift = (id, x, leverId, travel = -200, period = 7) => ({ id, x, y: 632, w: 180, h: 24, axis: 'y', travel, period, phase: 0, leverId, magnetic: false });
+const section = (name, from, to, hint) => ({ name, from, to, hint });
+
+Object.assign(LEVELS[0], {
+  width: 3600, music: 'title', difficulty: '입문', parTime: 120, objective: '탑의 첫 관문을 여세요',
+  sections: [section('첫 도약', 0, 1250, 'Space로 뛰고, 황동 고리를 잡았다 놓으세요.'), section('잠든 기계', 1250, 2250, '레버 가까이에서 F. 벨트의 흐름을 따라가세요.'), section('오래된 다리', 2250, 3600, '금이 간 발판에서는 오래 머물지 마세요.')],
+  solids: [
+    ...bounds(3600), floor('g1-floor-a', 0, 620), step('g1-first-step', 380, 100, 540), floor('g1-floor-b', 860, 1770), lintel('g1-gate-lintel', 1610),
+    floor('g1-belt-under', 1770, 2190, 660), floor('g1-floor-c', 2190, 2350), floor('g1-safe-underbridge', 2350, 2650, 700),
+    floor('g1-floor-d', 2650, 2900), floor('g1-floor-e', 3220, 3600), step('g1-last-step', 3370, 100, 550),
+  ],
+  anchors: [anchor('g1-anchor-a', 738, 310), anchor('g1-bridge-rescue', 2500, 325), anchor('g1-anchor-b', 3060, 285)],
+  conveyors: [belt('g1-training-belt', 1770, 2190, 75)], lifts: [], levers: [lever('g1-gate-lever', 1440)],
+  doors: [gate('g1-gate', 1610, 620, 'g1-gate-lever')], fragiles: bridge('g1-fragile', 2350, 2650, 620, 1.25), steamJets: [],
+  hazards: [pit('g1-pit-a', 620, 860), pit('g1-pit-b', 2900, 3220)],
+  collectibles: [core('g1-core-a', 380, 475), core('g1-core-b', 738, 460), core('g1-core-c', 1280, 515), core('g1-core-d', 2020, 475), core('g1-core-e', 2500, 470), core('g1-core-f', 3060, 435)],
+  checkpoints: [checkpoint('g1-check-a', 980), checkpoint('g1-check-b', 1700), checkpoint('g1-check-c', 2270), checkpoint('g1-check-d', 2780)],
+  exit: { id: 'g1-exit', x: 3480, y: 545, w: 94, h: 150 },
+  tutorials: [{ x: 170, y: 500, text: 'A · D 이동     SPACE 점프', kind: 'move' }, { x: 580, y: 445, text: '황동 고리를 잡고, 놓으면 날아갑니다', kind: 'grapple' }, { x: 1400, y: 475, text: '레버 가까이에서 F', kind: 'lever' }, { x: 2280, y: 475, text: '금이 간 발판은 잠시 뒤 무너집니다', kind: 'fragile' }],
+  scenery: [{ kind: 'gear', x: 250, y: 390, r: 105 }, { kind: 'gear', x: 1500, y: 230, r: 145 }, { kind: 'pipe', x: 2080, y: 300, h: 330 }, { kind: 'gear', x: 3330, y: 255, r: 180 }],
+});
+
+Object.assign(LEVELS[1], {
+  width: 4600, music: 'title', difficulty: '기초', parTime: 180, objective: '두 상자의 무게를 한 저울에 모으세요',
+  description: '상자 하나로는 부족합니다. 필요한 무게를 읽고 두 상자를 모아 보세요.',
+  hint: '상자 하나는 6, 저울의 목표는 10입니다. 두 상자를 함께 올린 뒤 위로 넘어가세요.',
+  sections: [section('둘이 채우는 저울', 0, 1450, '상자 6 + 상자 6. 목표 10을 넘도록 두 상자를 넓은 판 위에 모으세요.'), section('위쪽 작업장', 1450, 3000, '역방향 벨트와 틈을 지나 승강기에 타세요. F로 올린 뒤 위층에 내립니다.'), section('부서진 회랑', 3000, 4600, '금이 간 다리는 멈추지 않고 건너세요. 마지막 틈에서 황동 고리를 잡습니다.')],
+  solids: [
+    ...bounds(4600), floor('g2-floor-a', 0, 1490), lintel('g2-door-lintel', 1040, 620, 760), lockedHead('g2-gate-head', 1085), floor('g2-floor-b', 1720, 1990), floor('g2-belt-under', 1990, 2410, 660),
+    floor('g2-lift-approach', 2410, 2630), floor('g2-shaft-bottom', 2630, 2810, 720), floor('g2-upper-floor', 2810, 3200, 420), step('g2-upper-bonus', 3070, 100, 335, 420),
+    floor('g2-stair-a', 3200, 3420, 500), floor('g2-stair-b', 3420, 3520, 580), floor('g2-bridge-approach', 3520, 3630), floor('g2-swing-approach', 3910, 4070), floor('g2-last-floor', 4350, 4600),
+  ],
+  props: [{ id: 'g2-weight', kind: 'crate', x: 690, y: 586, w: 64, h: 68, mass: 6, magnetic: true, label: '6' }, { id: 'g2-weight-b', kind: 'crate', x: 780, y: 586, w: 64, h: 68, mass: 6, magnetic: true, label: '6' }],
+  plates: [{ id: 'g2-plate', x: 910, y: 625, w: 240, h: 10, minMass: 10, requiredCount: 2, doorId: 'g2-door' }],
+  anchors: [anchor('g2-anchor-a', 1605, 300), anchor('g2-anchor-b', 4210, 295)],
+  conveyors: [belt('g2-return-belt', 1990, 2410, -65)], lifts: [lift('g2-workshop-lift', 2720, 'g2-lift-lever', -200, 7)], levers: [lever('g2-lift-lever', 2650, 620, 125)],
+  fragiles: bridge('g2-fragile', 3630, 3910, 620, .95), steamJets: [], hazards: [pit('g2-pit-a', 1490, 1720), pit('g2-bridge-pit', 3630, 3910), pit('g2-pit-b', 4070, 4350)],
+  collectibles: [core('g2-core-a', 874, 535), core('g2-core-b', 1605, 446), core('g2-core-c', 2180, 470), core('g2-core-d', 3070, 280), core('g2-core-e', 3770, 470), core('g2-core-f', 4210, 440)],
+  checkpoints: [checkpoint('g2-check-a', 1270), checkpoint('g2-check-d', 2910, 420), checkpoint('g2-check-f', 3990)],
+  exit: { id: 'g2-exit', x: 4490, y: 545, w: 94, h: 150 },
+  tutorials: [{ x: 480, y: 450, text: '상자 6 + 상자 6 → 저울 목표 10', kind: 'weight' }, { x: 875, y: 340, text: '두 상자의 무게를 남기고 넘어가세요', kind: 'plate' }, { x: 2510, y: 460, text: '승강기에 올라 F · 위층에서 내리기', kind: 'lift' }],
+  scenery: [{ kind: 'gear', x: 260, y: 240, r: 155 }, { kind: 'gear', x: 1110, y: 210, r: 115 }, { kind: 'pipe', x: 2460, y: 290, h: 330 }, { kind: 'gear', x: 3330, y: 210, r: 150 }, { kind: 'pipe', x: 4530, y: 315, h: 330 }],
+});
+
+Object.assign(LEVELS[2], {
+  width: 4800, music: 'explore', difficulty: '응용', parTime: 190, objective: '연속 진자와 운반차를 타고 회랑을 건너세요',
+  description: '발아래의 세계도 함께 움직입니다. 흔들리는 발판 너머 운반차가 기다립니다.',
+  hint: '흔들리는 발판 위에 직접 착지하고 다음 가장자리로 뛰세요. 운반차에 올라 F를 누르면 출발합니다.',
+  sections: [section('서로 다른 박자', 0, 1530, '첫 발판에 착지한 뒤 다음 도약을 준비하세요. 몸무게가 발판의 각도를 바꿉니다.'), section('회랑을 가로지르는 차', 1530, 3250, '세 번째 진자를 건너 운반차에 타세요. F로 출발한 뒤 반대편에 내립니다.'), section('마지막 흔들림', 3250, 4800, '바닥 없는 다리와 마지막 스윙을 이어갑니다. 다음 랜턴은 출구입니다.')],
+  solids: [
+    ...bounds(4800), floor('g3-floor-a', 0, 520), floor('g3-floor-b', 850, 1080, 600), floor('g3-floor-c', 1530, 1790, 600), floor('g3-ferry-approach', 2130, 2680),
+    step('g3-approach-step', 2440, 100, 540), floor('g3-ferry-arrival', 3170, 3870), lintel('g3-gate-lintel', 3600), floor('g3-final-approach', 4170, 4370), floor('g3-last-floor', 4630, 4800),
+  ],
+  anchors: [anchor('g3-anchor-d', 4500, 290)],
+  conveyors: [], lifts: [{ id: 'g3-ferry', x: 2770, y: 632, w: 180, h: 24, axis: 'x', travel: 310, period: 6.2, phase: 0, leverId: 'g3-ferry-lever' }],
+  levers: [lever('g3-ferry-lever', 2660, 620, 155), lever('g3-gate-lever', 3440)], doors: [gate('g3-gate', 3600, 620, 'g3-gate-lever')],
+  fragiles: bridge('g3-fragile', 3870, 4170, 620, .8), steamJets: [],
+  hazards: [pit('g3-pit-a', 520, 850), pit('g3-pit-b', 1080, 1530), pit('g3-pit-c', 1790, 2130), pit('g3-ferry-pit', 2680, 3170), pit('g3-bridge-pit', 3870, 4170), pit('g3-pit-d', 4370, 4630)],
+  collectibles: [core('g3-core-a', 690, 477), core('g3-core-b', 1330, 470), core('g3-core-c', 1975, 443), core('g3-core-d', 2970, 470), core('g3-core-e', 3750, 480), core('g3-core-f', 4500, 430)],
+  checkpoints: [checkpoint('g3-check-b', 1660, 600), checkpoint('g3-check-d', 3240)],
+  exit: { id: 'g3-exit', x: 4710, y: 545, w: 94, h: 150 },
+  tutorials: [{ x: 420, y: 470, text: '기울어지는 발판, 움직이는 무게', kind: 'balance' }, { x: 2500, y: 465, text: '차에 올라 F · 반대편에서 내리세요', kind: 'ferry' }],
+  scenery: [{ kind: 'gear', x: 310, y: 280, r: 165 }, { kind: 'gear', x: 1730, y: 205, r: 145 }, { kind: 'pipe', x: 2600, y: 280, h: 330 }, { kind: 'gear', x: 3590, y: 225, r: 135 }, { kind: 'pipe', x: 4730, y: 305, h: 330 }],
+});
+
+Object.assign(LEVELS[3], {
+  width: 5600, music: 'tension', difficulty: '최종', parTime: 240, objective: '두 저울과 마지막 동력을 함께 연결하세요',
+  description: '동력을 올리고, 무게를 나누고, 연속된 틈을 건너세요. 지나온 기술이 한 길로 이어집니다.',
+  hint: '승강기로 동력을 올린 뒤 상자를 서로 다른 두 저울에 하나씩 놓으세요. 양쪽 저울이 동시에 눌려야 문이 열립니다.',
+  sections: [section('도시 위의 도약', 0, 1970, '두 틈을 이어서 넘으세요. 중간 발판에서 속도와 줄 길이를 다시 잡습니다.'), section('나누어 놓는 무게', 1970, 3740, '승강기 동력을 켜고, 두 상자를 각각 다른 저울에 놓으세요. 첫 상자를 남겨 두고 두 번째로 넘어가세요.'), section('심장이 뛰는 순간', 3740, 5600, '낡은 다리와 두 번의 긴 도약을 이어갑니다. 다음 바닥에 닿기 전 고리를 너무 빨리 놓지 마세요.')],
+  solids: [
+    ...bounds(5600), floor('g4-floor-a', 0, 580), floor('g4-floor-b', 930, 1610), step('g4-middle-step', 1260, 120, 530), floor('g4-arrival', 1970, 2090),
+    floor('g4-belt-under', 2090, 2490, 660), floor('g4-lift-bottom', 2490, 2670, 720), floor('g4-upper-floor', 2670, 3240, 390), lockedHead('g4-gate-head', 3150, 390),
+    floor('g4-stair-a', 3240, 3390, 470), floor('g4-stair-b', 3390, 3550, 550), floor('g4-bridge-approach', 3550, 3740), floor('g4-first-launch', 4080, 4350),
+    floor('g4-middle-landing', 4710, 4930), floor('g4-last-floor', 5290, 5600), step('g4-heart-step-a', 5370, 100, 560), step('g4-heart-step-b', 5520, 160, 480),
+  ],
+  props: [{ id: 'g4-weight-a', kind: 'crate', x: 2730, y: 356, w: 64, h: 68, mass: 6, magnetic: true, label: '6' }, { id: 'g4-weight-b', kind: 'crate', x: 2930, y: 356, w: 64, h: 68, mass: 6, magnetic: true, label: '6' }],
+  anchors: [anchor('g4-anchor-a', 750, 260), anchor('g4-anchor-b', 1790, 220), anchor('g4-anchor-c', 4530, 220), anchor('g4-anchor-d', 5110, 220)],
+  conveyors: [belt('g4-heart-belt', 2090, 2490, 100)], lifts: [lift('g4-heart-lift', 2580, 'g4-lift-lever', -230, 7.2)],
+  levers: [{ ...lever('g4-lift-lever', 2510, 620, 125), label: '승강기 · 관문 동력' }],
+  plates: [{ id: 'g4-plate-a', x: 2820, y: 395, w: 140, h: 10, minMass: 4, requiredCount: 1 }, { id: 'g4-plate-b', x: 3020, y: 395, w: 140, h: 10, minMass: 4, requiredCount: 1 }],
+  doors: [{ ...gate('g4-upper-gate', 3150, 390, 'g4-lift-lever'), plateIds: ['g4-plate-a', 'g4-plate-b'], requireAll: true, conditionMode: 'all' }],
+  puzzleClues: [{ id: 'g4-balance-clue', kind: 'weight', x: 2810, y: 225, plateIds: ['g4-plate-a', 'g4-plate-b'], requiredCount: 2, text: '두 저울에 하나씩' }],
+  fragiles: bridge('g4-fragile', 3740, 4080, 620, .6),
+  steamJets: [
+    { id: 'g4-upper-steam', x: 3340, y: 410, w: 140, h: 120, period: 4.8, onFor: 1.3, phase: .2, direction: 'right', strength: 1400 },
+    { id: 'g4-bridge-steam', x: 3910, y: 565, w: 130, h: 110, period: 4.8, onFor: 1.1, phase: .55, direction: 'right', strength: 1100 },
+  ],
+  hazards: [pit('g4-pit-a', 580, 930), pit('g4-pit-b', 1610, 1970), pit('g4-bridge-pit', 3740, 4080), pit('g4-pit-c', 4350, 4710), pit('g4-pit-d', 4930, 5290)],
+  collectibles: [core('g4-core-a', 750, 430), core('g4-core-b', 1790, 420), core('g4-core-c', 2780, 300), core('g4-core-d', 3910, 450), core('g4-core-e', 4530, 410), core('g4-core-f', 5110, 410)],
+  checkpoints: [checkpoint('g4-check-b', 2040), checkpoint('g4-check-e', 4160)],
+  exit: { id: 'g4-exit', x: 5510, y: 420, w: 100, h: 130 },
+  tutorials: [{ x: 450, y: 466, text: '두 번의 도약을 하나로 이어갑니다', kind: 'final-swing' }, { x: 2390, y: 465, text: '승강기를 켜고, 두 저울에 하나씩', kind: 'lift' }, { x: 4220, y: 465, text: '다음 두 틈 사이에는 랜턴이 없습니다', kind: 'final' }],
+  scenery: [{ kind: 'gear', x: 210, y: 240, r: 190 }, { kind: 'gear', x: 1430, y: 220, r: 180 }, { kind: 'pipe', x: 2380, y: 280, h: 340 }, { kind: 'gear', x: 3560, y: 210, r: 165 }, { kind: 'gear', x: 4780, y: 180, r: 155 }, { kind: 'heart', x: 5510, y: 325, r: 90 }],
+});
+
+const freight = {
+  id: 'freight', name: '운송로', subtitle: 'THE FREIGHT LINE',
+  description: '먼지 쌓인 화물과 긴 벨트. 오래 멈춰 있던 운송로를 다시 이어 주세요.',
+  hint: '벨트는 당신과 화물을 함께 운반합니다. 승강기에 올라 레버를 켜고 위층 관문을 통과하세요.',
+  objective: '운송 방향을 바꾸고 화물을 저울로 보내세요', theme: 'freight', accent: '#d3a179', music: 'explore', difficulty: '숙련',
+  width: 5000, height: 900, spawn: { x: 130, y: 564 }, parTime: 190,
+  sections: [section('화물의 목적지', 0, 1730, '방향 레버로 화살표를 오른쪽으로 돌리세요. 화물이 저울 위에 남아야 관문이 열립니다.'), section('상층 하역장', 1730, 3350, '승강기 위에서 F. 위층 레버를 켠 뒤 하역장 아래로 내려갑니다.'), section('역방향 운송로', 3350, 5000, '역방향 벨트와 바닥 없는 다리를 이어서 통과하세요. 마지막 고리는 탈출용입니다.')],
+  solids: [
+    ...bounds(5000), floor('fr-start', 0, 500), floor('fr-belt-under-a', 500, 1060, 660), floor('fr-launch', 1060, 1410), lockedHead('fr-delivery-gate-head', 1330), floor('fr-lift-approach', 1730, 2290),
+    floor('fr-lift-bottom', 2290, 2470, 720), floor('fr-upper-floor', 2470, 2990, 390), lintel('fr-upper-lintel', 2910, 390), floor('fr-stair-a', 2990, 3170, 470),
+    floor('fr-stair-b', 3170, 3330, 550), floor('fr-belt-approach', 3330, 3450), floor('fr-belt-under-b', 3450, 4010, 660), floor('fr-bridge-approach', 4010, 4160),
+    floor('fr-last-launch', 4460, 4620), floor('fr-last-floor', 4870, 5000),
+  ],
+  props: [{ id: 'fr-cargo-a', kind: 'crate', x: 850, y: 586, w: 64, h: 68, mass: 6, magnetic: true, label: '6' }],
+  anchors: [anchor('fr-anchor-a', 1570, 290), anchor('fr-anchor-b', 4745, 290)],
+  conveyors: [{ ...belt('fr-outbound-belt', 500, 1060, 130), leverId: 'fr-direction-lever', offSpeed: -110 }, belt('fr-return-belt', 3450, 4010, -85)], lifts: [lift('fr-cargo-lift', 2380, 'fr-lift-lever', -230, 7.2)],
+  levers: [{ ...lever('fr-direction-lever', 400), label: '화물 운송 방향', glyph: '↔' }, lever('fr-lift-lever', 2310, 620, 125), lever('fr-gate-lever', 2760, 390)],
+  doors: [{ id: 'fr-delivery-gate', x: 1330, y: 518, w: 48, h: 204, plateId: 'fr-delivery-plate', leverId: 'fr-direction-lever', conditionMode: 'all' }, gate('fr-upper-gate', 2910, 390, 'fr-gate-lever')],
+  plates: [{ id: 'fr-delivery-plate', x: 1180, y: 625, w: 240, h: 10, minMass: 4, requiredCount: 1, doorId: 'fr-delivery-gate' }],
+  puzzleClues: [{ id: 'fr-direction-clue', kind: 'direction', x: 400, y: 465, leverId: 'fr-direction-lever', text: '화물을 오른쪽 저울로' }],
+  fragiles: bridge('fr-fragile', 4160, 4460, 620, .7), steamJets: [], hazards: [pit('fr-pit-a', 1410, 1730), pit('fr-bridge-pit', 4160, 4460), pit('fr-pit-b', 4620, 4870)],
+  collectibles: [core('fr-core-a', 820, 465), core('fr-core-b', 1570, 440), core('fr-core-c', 2560, 300), core('fr-core-d', 2820, 290), core('fr-core-e', 3970, 480), core('fr-core-f', 4745, 430)],
+  checkpoints: [checkpoint('fr-check-b', 1810), checkpoint('fr-check-e', 3370)],
+  exit: { id: 'fr-exit', x: 4930, y: 545, w: 90, h: 150 },
+  tutorials: [{ x: 650, y: 460, text: '방향을 바꿔 화물을 저울로 보내세요', kind: 'conveyor' }, { x: 2180, y: 455, text: '화물 승강기 · 올라탄 다음 F', kind: 'lift' }, { x: 3370, y: 475, text: '이번 벨트와 다리는 한 번에 건넙니다', kind: 'conveyor' }],
+  scenery: [{ kind: 'gear', x: 320, y: 250, r: 160 }, { kind: 'pipe', x: 1180, y: 290, h: 330 }, { kind: 'gear', x: 2260, y: 215, r: 145 }, { kind: 'pipe', x: 3420, y: 290, h: 330 }, { kind: 'gear', x: 4570, y: 220, r: 150 }],
+};
+
+const boiler = {
+  id: 'boiler', name: '증기기관실', subtitle: 'THE BOILER ROOM',
+  description: '꺼졌다 켜지는 증기 사이로, 도시의 온기가 조금씩 돌아옵니다.',
+  hint: '증기는 몸을 밀어 올리거나 옆으로 보냅니다. 잠잠해지는 때를 기다려도, 힘을 빌려 건너도 됩니다.',
+  objective: '명판의 순서대로 밸브를 열고 증기 길을 건너세요', theme: 'boiler', accent: '#9ac3c0', music: 'tension', difficulty: '도전',
+  width: 5200, height: 900, spawn: { x: 130, y: 564 }, parTime: 200,
+  sections: [section('첫 번째 숨', 0, 1590, '증기는 몸을 밀어냅니다. 힘을 빌려 뛰거나 잠잠해지는 때를 기다리세요.'), section('밸브의 순서', 1590, 3640, '황동 명판의 II → I → III 순서대로 밸브 가까이에서 F. 틀리면 처음부터 다시 맞춥니다.'), section('위로 돌아오는 온기', 3640, 5200, '승강기와 역풍을 함께 넘으세요. 다음 랜턴까지는 위층 통로를 완주해야 합니다.')],
+  solids: [
+    ...bounds(5200), floor('bo-start', 0, 1250), step('bo-first-step', 1120, 100, 540), floor('bo-bridge-approach', 1590, 1960), floor('bo-gate-floor', 2320, 3010),
+    lockedHead('bo-gate-head', 2870), floor('bo-belt-under', 3010, 3420, 660), floor('bo-lift-approach', 3420, 3640), floor('bo-lift-bottom', 3640, 3820, 720),
+    floor('bo-upper-floor', 3820, 4160, 400), floor('bo-stair-a', 4160, 4330, 480), floor('bo-stair-b', 4330, 4500, 560), floor('bo-final-launch', 4500, 4630), floor('bo-last-floor', 4940, 5200),
+  ],
+  props: [], anchors: [anchor('bo-anchor-a', 1420, 280), anchor('bo-anchor-b', 4785, 280)],
+  conveyors: [belt('bo-cooling-belt', 3010, 3420, -70)], lifts: [lift('bo-pressure-lift', 3730, 'bo-lift-lever', -220, 6.8)],
+  levers: [{ ...lever('bo-valve-i', 2380), kind: 'valve', glyph: 'I', label: '밸브 I' }, { ...lever('bo-valve-ii', 2540), kind: 'valve', glyph: 'II', label: '밸브 II' }, { ...lever('bo-valve-iii', 2700), kind: 'valve', glyph: 'III', label: '밸브 III' }, lever('bo-lift-lever', 3660, 620, 125)],
+  sequenceLocks: [{ id: 'bo-valve-lock', levers: ['bo-valve-ii', 'bo-valve-i', 'bo-valve-iii'], doorId: 'bo-gate' }],
+  doors: [{ id: 'bo-gate', x: 2870, y: 518, w: 48, h: 204, sequenceLockId: 'bo-valve-lock' }], plates: [],
+  puzzleClues: [{ id: 'bo-valve-clue', kind: 'sequence', x: 2510, y: 400, sequenceId: 'bo-valve-lock' }],
+  fragiles: bridge('bo-fragile', 1960, 2320, 620, .7),
+  steamJets: [
+    { id: 'bo-training-steam', x: 540, y: 550, w: 95, h: 140, period: 4.8, onFor: 1.45, phase: 0, direction: 'up', strength: 2800 },
+    { id: 'bo-cross-steam', x: 940, y: 550, w: 260, h: 140, period: 4.2, onFor: 1.2, phase: .35, direction: 'right', strength: 1400 },
+    { id: 'bo-launch-steam', x: 1420, y: 690, w: 120, h: 180, period: 4.8, onFor: 1.4, phase: .2, direction: 'up', strength: 2800 },
+    { id: 'bo-bridge-steam', x: 2140, y: 560, w: 130, h: 120, period: 4.8, onFor: 1.2, phase: .45, direction: 'right', strength: 1200 },
+    { id: 'bo-upper-steam', x: 4020, y: 340, w: 210, h: 120, period: 4.8, onFor: 1.3, phase: .6, direction: 'left', strength: 1200 },
+    { id: 'bo-final-steam', x: 4785, y: 690, w: 130, h: 180, period: 5.2, onFor: 1.4, phase: .4, direction: 'up', strength: 2800 },
+  ],
+  hazards: [pit('bo-pit-a', 1250, 1590), pit('bo-bridge-pit', 1960, 2320), pit('bo-pit-b', 4630, 4940)],
+  collectibles: [core('bo-core-a', 540, 400), core('bo-core-b', 1420, 430), core('bo-core-c', 2140, 450), core('bo-core-d', 3140, 475), core('bo-core-e', 4050, 300), core('bo-core-f', 4785, 410)],
+  checkpoints: [checkpoint('bo-check-b', 1700), checkpoint('bo-check-e', 3520), checkpoint('bo-check-g', 4560)],
+  exit: { id: 'bo-exit', x: 5080, y: 545, w: 94, h: 150 },
+  tutorials: [{ x: 370, y: 460, text: '증기의 힘을 빌리거나, 잠시 기다리세요', kind: 'steam' }, { x: 1810, y: 470, text: '다리 위에서는 멈추지 마세요', kind: 'fragile' }, { x: 3520, y: 465, text: '승강기에 올라 F', kind: 'lift' }],
+  scenery: [{ kind: 'pipe', x: 420, y: 280, h: 350 }, { kind: 'gear', x: 1170, y: 225, r: 155 }, { kind: 'pipe', x: 2440, y: 280, h: 350 }, { kind: 'gear', x: 3510, y: 215, r: 160 }, { kind: 'pipe', x: 5000, y: 280, h: 350 }],
+};
+
+LEVELS.splice(3, 0, freight, boiler);
+
+// The final chamber has no collectible gate: its exit responds to the actual
+// six-hit encounter. The side aprons let a first-time player read the rhythm.
+LEVELS.push({
+  id: 'engine', name: '시계탑의 심장', subtitle: 'THE CLOCKWORK ENGINE',
+  description: '기관의 힘으로 기관을 멈추세요. 피스톤을 빛나는 바닥 장치로 유도한 뒤 반격합니다.',
+  hint: '표시된 바닥 장치 위에서 낙하를 유도하고 옆으로 피하세요. 기관이 멈추면 열린 코어를 잡아 당기세요.',
+  objective: '피스톤을 과부하 장치로 유도하고 코어에 반격하세요',
+  theme: 'engine', accent: '#e0aa75', music: 'boss', difficulty: '보스',
+  width: 1800, height: 900, spawn: { x: 150, y: 564 }, parTime: 240,
+  sections: [
+    section('마지막 문턱', 0, 400, '빛나는 바닥 장치가 이번 목표입니다. 그 위에서 예고를 유도하고 옆으로 피하세요.'),
+    section('시간을 삼킨 기관', 400, 1400, '피스톤이 목표 장치를 치면 기관이 멈춥니다. 가까이서 열린 코어를 잡고 줄을 감으세요.'),
+    section('다시 흐르는 시간', 1400, 1800, '기관의 심장을 멈추면 오른쪽 출구가 열립니다.'),
+  ],
+  solids: [...bounds(1800), floor('engine-floor', 0, 1800)],
+  props: [],
+  anchors: [],
+  conveyors: [], lifts: [], levers: [], doors: [], plates: [], fragiles: [], steamJets: [], hazards: [], collectibles: [],
+  checkpoints: [checkpoint('engine-entry', 260)],
+  exit: { id: 'engine-exit', x: 1690, y: 545, w: 94, h: 150 },
+  boss: {
+    id: 'clockwork-engine', x: 900, y: 350, w: 560, h: 540,
+    core: { id: 'engine-core', x: 900, y: 350, r: 44 },
+    maxHp: 6, playerMaxHp: 3,
+    overloadNodes: [{ id: 'engine-node-left', x: 600, y: 630, w: 148, h: 20, label: 'I' }, { id: 'engine-node-right', x: 1200, y: 630, w: 148, h: 20, label: 'II' }],
+    arena: { left: 400, right: 1400, floorY: 620 },
+    bpm: 95.45, offset: .6086, musicDuration: 179.6,
+  },
+  tutorials: [
+    { x: 240, y: 465, text: '빛나는 판 위로 유도한 뒤 피하세요', kind: 'boss-warning' },
+    { x: 900, y: 190, text: '기관이 멈추면 열린 코어에 반격', kind: 'boss-core' },
+  ],
+  scenery: [{ kind: 'pipe', x: 330, y: 290, h: 340 }, { kind: 'pipe', x: 1470, y: 290, h: 340 }],
+});
+
+const foundry = {
+  id: 'foundry', name: '주조소', subtitle: 'THE FOUNDRY', difficulty: '심화',
+  description: '상층의 저울까지 주물을 보내야 길이 열립니다. 이번에는 몸과 화물이 함께 올라갑니다.',
+  hint: '화물을 승강기에 싣고 F로 올리세요. 위층에서는 상자를 밀어 저울 위에 남겨 둡니다.',
+  objective: '주물을 승강기로 올려 상층 관문을 여세요', theme: 'foundry', accent: '#c9966f', music: 'explore',
+  width: 5000, height: 900, spawn: { x: 130, y: 564 }, parTime: 250,
+  sections: [section('높이를 바꾸는 화물', 0, 1800, '벨트가 주물을 승강기로 보냅니다. 화물을 오른쪽에 싣고 함께 올라 상층 저울로 미세요.'), section('주조로의 숨', 1800, 3480, '증기가 잠잠해질 때 다리로 들어가세요. 다리를 건넌 뒤 짧은 도약으로 고리에 접근합니다.'), section('상층 냉각로', 3480, 5000, '두 번째 승강기 위에는 역방향 냉각 벨트가 있습니다. 내려가는 계단까지 계속 이동하세요.')],
+  solids: [...bounds(5000), floor('fo-start', 0, 500), floor('fo-loading-under', 500, 900, 660), floor('fo-shaft-bottom', 900, 1080, 720), floor('fo-upper-workshop', 1080, 1700, 390), lockedHead('fo-cargo-gate-head', 1560, 390), floor('fo-stair-a', 1700, 1900, 470), floor('fo-stair-b', 1900, 2100, 550), floor('fo-hot-approach', 2100, 2400), floor('fo-hot-landing', 2800, 3120), floor('fo-lift-approach', 3460, 3900), floor('fo-last-shaft', 3900, 4080, 720), floor('fo-cooling-under', 4080, 4460, 460), floor('fo-last-stair', 4460, 4700, 500), floor('fo-exit-floor', 4700, 5000, 580)],
+  props: [{ id: 'fo-casting', kind: 'crate', x: 650, y: 586, w: 64, h: 68, mass: 6, magnetic: true, label: '6' }],
+  conveyors: [belt('fo-loading-belt', 500, 900, 85), belt('fo-cooling-belt', 4080, 4460, -85, 420)],
+  lifts: [{ ...lift('fo-cargo-lift', 990, 'fo-cargo-lever', -230, 8.5), endpointPause: 1.5 }, { ...lift('fo-cooling-lift', 3990, 'fo-cooling-lever', -200, 7), endpointPause: .8 }],
+  levers: [{ ...lever('fo-cargo-lever', 1025, 620, 120), label: '주물 승강기' }, { ...lever('fo-cooling-lever', 3920, 620, 125), label: '냉각로 승강기' }],
+  plates: [{ id: 'fo-cargo-plate', x: 1370, y: 395, w: 220, h: 10, minMass: 4, requiredCount: 1, doorId: 'fo-cargo-gate' }],
+  doors: [{ id: 'fo-cargo-gate', x: 1560, y: 288, w: 48, h: 204, plateId: 'fo-cargo-plate' }],
+  anchors: [anchor('fo-cross-anchor', 3290, 300)],
+  fragiles: bridge('fo-hot-bridge', 2400, 2800, 620, .65),
+  steamJets: [{ id: 'fo-hot-wind', x: 2520, y: 555, w: 220, h: 130, period: 4.6, onFor: 1.4, phase: .2, direction: 'left', strength: 1700 }, { id: 'fo-rising-heat', x: 2690, y: 565, w: 120, h: 110, period: 4.6, onFor: 1.3, phase: .55, direction: 'up', strength: 2600 }, { id: 'fo-cooling-wind', x: 4280, y: 355, w: 160, h: 130, period: 4.8, onFor: 1.4, phase: .3, direction: 'left', strength: 1200 }],
+  hazards: [pit('fo-bridge-pit', 2400, 2800), pit('fo-cross-pit', 3120, 3460)],
+  collectibles: [core('fo-core-a', 650, 480), core('fo-core-b', 1300, 300), core('fo-core-c', 2580, 450), core('fo-core-d', 3290, 435), core('fo-core-e', 4300, 315), core('fo-core-f', 4820, 490)],
+  checkpoints: [checkpoint('fo-check-a', 1810, 470), checkpoint('fo-check-b', 3560)],
+  puzzleClues: [{ id: 'fo-loading-clue', kind: 'weight', x: 760, y: 430, plateId: 'fo-cargo-plate', requiredCount: 1, text: '주물을 상층 저울로' }],
+  exit: { id: 'fo-exit', x: 4880, y: 505, w: 94, h: 150 },
+  tutorials: [{ x: 840, y: 465, text: '주물을 싣고 함께 올라가세요', kind: 'cargo' }, { x: 2260, y: 465, text: '증기가 멎을 때 진입 · 다리 위에서 멈추지 않기', kind: 'steam' }],
+  scenery: [{ kind: 'gear', x: 310, y: 240, r: 175 }, { kind: 'pipe', x: 1780, y: 250, h: 350 }, { kind: 'pipe', x: 2390, y: 270, h: 360 }, { kind: 'gear', x: 3520, y: 235, r: 155 }, { kind: 'pipe', x: 4690, y: 265, h: 330 }],
+};
+
+const observatory = {
+  id: 'observatory', name: '관측실', subtitle: 'THE OBSERVATORY', difficulty: '정밀',
+  description: '별을 읽던 기계는 균형으로 잠겨 있습니다. 추를 남겨 두고, 다른 화물을 반대편으로 보내세요.',
+  hint: '시소 위 추를 왼쪽으로 옮기면 접점이 눌립니다. 다음 문에는 운반차의 화물을 실어 보내야 합니다.',
+  objective: '균형 접점과 화물 저울을 차례로 연결하세요', theme: 'observatory', accent: '#afc8d5', music: 'tension',
+  width: 5400, height: 900, spawn: { x: 130, y: 564 }, parTime: 270,
+  sections: [section('추가 남기는 균형', 0, 1730, '시소 위 추를 왼쪽에 남겨 두세요. 판 끝이 접점을 누른 상태로 오른쪽 문을 통과합니다.'), section('건너편의 저울', 1730, 3280, '화물과 함께 운반차에 타세요. 도착하면 화물을 벨트로 끌어내려 두 번째 관문을 엽니다.'), section('도시 위의 귀환', 3280, 5400, '낡은 다리와 두 긴 틈을 이어갑니다. 짧은 로프를 걸려면 먼저 점프해 고리에 접근하세요.')],
+  solids: [...bounds(5400), floor('ob-start', 0, 660), floor('ob-counterweight-stop', 1010, 1080), floor('ob-first-arrival', 1080, 1900), lockedHead('ob-balance-gate-head', 1520), floor('ob-delivery-under', 2520, 2860, 660), floor('ob-delivery-floor', 2860, 3520), lockedHead('ob-cargo-gate-head', 3190), floor('ob-bridge-arrival', 3860, 4140), floor('ob-middle-landing', 4520, 4750), floor('ob-exit-floor', 5100, 5400)],
+  props: [{ id: 'ob-balance-beam', kind: 'plank', x: 870, y: 570, w: 420, h: 24, mass: 8, magnetic: false, friction: .65, frictionStatic: 1, angularSpring: 4, angularDamping: 60, pivot: { x: 870, y: 570 } }, { id: 'ob-balance-weight', kind: 'crate', x: 870, y: 522, w: 64, h: 68, mass: 6, magnetic: true, friction: .45, frictionStatic: .8, label: '6' }, { id: 'ob-ferry-cargo', kind: 'crate', x: 2045, y: 586, w: 64, h: 68, mass: 6, magnetic: true, label: '6' }],
+  plates: [{ id: 'ob-balance-pad', x: 710, y: 625, w: 100, h: 10, minMass: 4, balanceBeamId: 'ob-balance-beam', label: '균형 접점', doorId: 'ob-balance-gate' }, { id: 'ob-cargo-plate', x: 2960, y: 625, w: 200, h: 10, minMass: 4, requiredCount: 1, doorId: 'ob-cargo-gate' }],
+  doors: [{ id: 'ob-balance-gate', x: 1520, y: 518, w: 48, h: 204, plateId: 'ob-balance-pad' }, { id: 'ob-cargo-gate', x: 3190, y: 518, w: 48, h: 204, plateId: 'ob-cargo-plate' }],
+  conveyors: [belt('ob-unloading-belt', 2522, 2860, 130)],
+  lifts: [{ id: 'ob-cargo-ferry', x: 2010, y: 632, w: 220, h: 24, axis: 'x', travel: 400, period: 6.4, phase: 0, leverId: 'ob-ferry-lever', endpointPause: 2, magnetic: false }],
+  levers: [{ ...lever('ob-ferry-lever', 1940, 620, 180), label: '화물 운반차' }],
+  anchors: [anchor('ob-anchor-a', 4330, 300), anchor('ob-anchor-b', 4925, 290)],
+  fragiles: bridge('ob-final-bridge', 3520, 3860, 620, .6),
+  steamJets: [{ id: 'ob-high-wind', x: 4010, y: 550, w: 170, h: 140, period: 4.4, onFor: 1.2, phase: .4, direction: 'left', strength: 1350 }],
+  hazards: [pit('ob-balance-pit', 660, 1080), pit('ob-ferry-pit', 1900, 2520), pit('ob-bridge-pit', 3520, 3860), pit('ob-pit-a', 4140, 4520), pit('ob-pit-b', 4750, 5100)],
+  collectibles: [core('ob-core-a', 870, 420), core('ob-core-b', 1390, 490), core('ob-core-c', 2410, 450), core('ob-core-d', 3280, 510), core('ob-core-e', 4330, 435), core('ob-core-f', 4925, 425)],
+  checkpoints: [checkpoint('ob-check-a', 1670), checkpoint('ob-check-b', 3330)],
+  puzzleClues: [{ id: 'ob-balance-clue', kind: 'weight', x: 870, y: 385, plateId: 'ob-balance-pad', requiredCount: 1, text: '추를 왼쪽에 남겨 균형 고정' }, { id: 'ob-cargo-clue', kind: 'direction', x: 1830, y: 460, text: '화물도 함께 건너갑니다' }],
+  exit: { id: 'ob-exit', x: 5290, y: 545, w: 94, h: 150 },
+  tutorials: [{ x: 510, y: 465, text: '추의 반대편으로 넘어가 왼쪽으로 미세요', kind: 'balance' }, { x: 2670, y: 465, text: '화물을 벨트 위로 끌어내리세요', kind: 'cargo' }],
+  scenery: [{ kind: 'gear', x: 330, y: 220, r: 180 }, { kind: 'gear', x: 1590, y: 230, r: 160 }, { kind: 'pipe', x: 2720, y: 250, h: 350 }, { kind: 'gear', x: 4010, y: 190, r: 175 }, { kind: 'gear', x: 5220, y: 220, r: 185 }],
+};
+
+LEVELS.splice(4, 0, foundry);
+LEVELS.splice(6, 0, observatory);
+for (const level of LEVELS) {
+  for (const platform of level.lifts) platform.magnetic = false;
+  for (const prop of level.props) {
+    if (prop.kind === 'plank' || prop.kind === 'pendulum') prop.magnetic = false;
+    if (level.id === 'pendulums' && prop.kind === 'plank') Object.assign(prop, { angularSpring: 1.6, angularDamping: 35 });
+  }
+}
 export default LEVELS;

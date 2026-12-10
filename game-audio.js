@@ -218,6 +218,64 @@ export class GameAudio {
     this.impact({ frequency: 520, duration: .09, gain: .09, q: 1.7, delay: .29 });
   }
 
+  lever(active = true) {
+    if (!this.canPlay('lever', .12)) return;
+    this.impact({ frequency: 1100, duration: .055, gain: .085, q: 2.1 });
+    this.tone({ hz: active ? 290 : 360, end: active ? 360 : 235, duration: .12, gain: .035 });
+    this.impact({ frequency: 235, duration: .09, gain: .06, delay: .065 });
+  }
+
+  puzzleStep(progress = 1, complete = false) {
+    if (!this.canPlay('puzzle-step', .12)) return;
+    progress = Math.max(1, Math.min(4, Math.floor(Number(progress) || 1)));
+    this.impact({ frequency: 740 + Math.min(3, progress) * 130, duration: .08, gain: .065, q: 2.5 });
+    this.tone({ hz: complete ? 330 : 165 + progress * 33, end: complete ? 330 : 156 + progress * 33, duration: complete ? .38 : .17, gain: .045, type: 'sine' });
+    if (complete) this.impact({ frequency: 230, duration: .25, gain: .075, delay: .1 });
+  }
+
+  puzzleReset() {
+    if (!this.canPlay('puzzle-reset', .25)) return;
+    this.impact({ frequency: 460, duration: .18, gain: .075, q: 1.7 });
+    this.tone({ hz: 185, end: 92, duration: .19, gain: .045, type: 'triangle' });
+  }
+
+  crack(broken = false) {
+    if (!this.canPlay(broken ? 'break' : 'crack', .1)) return;
+    this.impact({ frequency: broken ? 420 : 950, duration: broken ? .22 : .07, gain: broken ? .12 : .06, q: .6 });
+    if (broken) this.tone({ hz: 125, end: 53, duration: .19, gain: .04 });
+  }
+
+  steam() {
+    if (!this.canPlay('steam', .32)) return;
+    this.impact({ frequency: 1250, duration: .62, gain: .065, q: .42 });
+  }
+
+  bossImpact() {
+    if (!this.canPlay('boss-impact', .12)) return;
+    this.impact({ frequency: 160, duration: .29, gain: .18, q: .8, type: 'lowpass' });
+    this.tone({ hz: 74, end: 37, duration: .24, gain: .12, type: 'sine' });
+    this.impact({ frequency: 1400, duration: .09, gain: .055, q: 1.6, delay: .025 });
+  }
+
+  bossWarning() {
+    if (!this.canPlay('boss-warning', .4)) return;
+    this.impact({ frequency: 710, duration: .48, gain: .045, q: 1.1 });
+    this.tone({ hz: 82, end: 145, duration: .42, gain: .035, type: 'sawtooth' });
+    this.impact({ frequency: 1550, duration: .045, gain: .035, delay: .12, q: 2 });
+  }
+
+  bossHit() {
+    if (!this.canPlay('boss-hit', .25)) return;
+    this.impact({ frequency: 620, duration: .25, gain: .12, q: 1.5 });
+    [196, 294, 392].forEach((hz, i) => this.tone({ hz, end: hz * .96, duration: .43, gain: .045, delay: i * .035 }));
+  }
+
+  playerHit() {
+    if (!this.canPlay('player-hit', .3)) return;
+    this.impact({ frequency: 440, duration: .14, gain: .12, q: .8 });
+    this.tone({ hz: 146, end: 62, duration: .18, gain: .06, type: 'sawtooth' });
+  }
+
   win(final = false) {
     if (!this.canPlay('win', .8)) return;
     const notes = final ? [220, 294, 440, 587] : [220, 330, 440];

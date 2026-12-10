@@ -1,10 +1,24 @@
 // BRASSBOUND physics. Matter handles contact, mass, friction and hinges;
 // the controller supplies a limited walking force and a unilateral cable.
+import { BossEncounter } from './game-boss.js?v=2.1.0';
+
 const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, Number.isFinite(v) ? v : a));
 const finite = (v, fallback = 0) => Number.isFinite(v) ? v : fallback;
 const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+const cycle = value => ((value % 1) + 1) % 1;
 const overlaps = (a, b) => a.min.x < b.max.x && a.max.x > b.min.x && a.min.y < b.max.y && a.max.y > b.min.y;
 const boxBounds = s => ({ min: { x: s.x - s.w / 2, y: s.y - s.h / 2 }, max: { x: s.x + s.w / 2, y: s.y + s.h / 2 } });
+// Matter's broad-phase bounds include a velocity margin. Contact support and
+// motor clearance need the actual material, excluding the player's foot sensor.
+const materialBounds = body => {
+  const parts = body.parts.length > 1 ? body.parts.slice(1).filter(part => !part.isSensor) : [body];
+  const result = { min: { x: Infinity, y: Infinity }, max: { x: -Infinity, y: -Infinity } };
+  for (const part of parts) for (const vertex of part.vertices) {
+    result.min.x = Math.min(result.min.x, vertex.x); result.min.y = Math.min(result.min.y, vertex.y);
+    result.max.x = Math.max(result.max.x, vertex.x); result.max.y = Math.max(result.max.y, vertex.y);
+  }
+  return result;
+};
 const localPoint = (body, point) => {
   const x = point.x - body.position.x, y = point.y - body.position.y;
   return { x: x * Math.cos(body.angle) + y * Math.sin(body.angle), y: -x * Math.sin(body.angle) + y * Math.cos(body.angle) };
@@ -17,8 +31,8 @@ const worldPoint = (body, point) => body ? {
 export const PHYSICS = Object.freeze({
   step: 1 / 120, playerWidth: 36, playerHeight: 50,
   gravity: 1.5, walkSpeed: 5.8, jumpSpeed: 10.8,
-  grappleRange: 540, minRope: 60, maxRope: 560, reelSpeed: 125,
-  coyoteSeconds: .105, jumpBufferSeconds: .13,
+  grappleRange: 400, propGrappleRange: 220, minRope: 90, maxRope: 400, reelSpeed: 125,
+  coyoteSeconds: .105, jumpBufferSeconds: .13, interactBufferSeconds: .16,
 });
 
 export class PhysicsWorld {
@@ -28,6 +42,8 @@ export class PhysicsWorld {
     this.level = level;
     this.eventSequence = 0;
     this.checkpoint = null;
+    this.checkpointLevers = null;
+    this.checkpointSequences = null;
     this._create();
   }
 
@@ -46,6 +62,8 @@ export class PhysicsWorld {
     this.coyote = 0;
     this.jumpBuffer = 0;
     this.jumpHeld = false;
+    this.interactHeld = false;
+    this.interactBuffer = 0;
     this.ignoreGroundUntil = 0;
     this.events = [];
     this.pendingEvents = [];
@@ -57,6 +75,17 @@ export class PhysicsWorld {
     this.props = [];
     this.plates = [];
     this.doors = [];
+    this.conveyors = [];
+    this.lifts = [];
+    this.levers = (this.level.levers || []).map((lever, i) => ({ ...lever, id: lever.id || `lever-${i}`, radius: Math.max(20, finite(lever.radius, 95)), active: !!lever.initial }));
+    this.sequenceLocks = (this.level.sequenceLocks || []).map((lock, i) => {
+      const levers = [...(lock.levers || [])];
+      return { ...lock, id: lock.id || `sequence-${i}`, levers, total: levers.length, progress: lock.initial ? levers.length : 0, complete: !!lock.initial && levers.length > 0, failedUntil: 0 };
+    });
+    this.fragiles = [];
+    this.steamJets = [];
+    this.boss = null;
+    this.ridingLift = null;
     this.joints = [];
     this.rope = null;
     this.lastImpact = new Map();
@@ -69,6 +98,42 @@ export class PhysicsWorld {
       this._add(body, { ...s, id: s.id || `solid-${i}`, kind: s.kind || 'stone', w: s.w, h: s.h, magnetic: !!s.magnetic });
     });
     (this.level.props || []).forEach((p, i) => this._makeProp(p, i));
+    (this.level.conveyors || []).forEach((c, i) => {
+      const baseSpeed = clamp(finite(c.speed, 85), -240, 240);
+      const item = { ...c, id: c.id || `conveyor-${i}`, w: c.w || 200, h: c.h || 22, onSpeed: c.reverseWhenActive ? -baseSpeed : baseSpeed, offSpeed: clamp(finite(c.offSpeed, c.reverseWhenActive ? baseSpeed : 0), -240, 240), phase: 0 };
+      item.powered = !item.leverId || this.levers.some(lever => lever.id === item.leverId && lever.active);
+      item.speed = item.powered ? item.onSpeed : item.offSpeed;
+      item.active = item.speed !== 0;
+      item.body = M.Bodies.rectangle(item.x, item.y, item.w, item.h, { isStatic: true, friction: .85, frictionStatic: 1 });
+      this._add(item.body, { id: item.id, kind: 'conveyor', w: item.w, h: item.h, magnetic: !!c.magnetic });
+      this.conveyors.push(item);
+    });
+    (this.level.lifts || []).forEach((l, i) => {
+      const travel = finite(l.travel, -180), phase = cycle(finite(l.phase));
+      const progress = (1 - Math.cos(phase * Math.PI * 2)) / 2;
+      const endpointPause = clamp(finite(l.endpointPause), 0, 6);
+      const item = { ...l, id: l.id || `lift-${i}`, baseX: l.x, baseY: l.y, w: l.w || 180, h: l.h || 22, axis: l.axis === 'x' ? 'x' : 'y', travel, period: Math.max(finite(l.period, 6), Math.abs(travel) * Math.PI / 240, 1), phase, progress, endpointPause, pauseRemaining: phase === 0 || phase === .5 ? endpointPause : 0, active: !l.leverId || this.levers.some(lever => lever.id === l.leverId && lever.active), blocked: false, clockDirection: 1, velocity: { x: 0, y: 0 } };
+      item.x = item.baseX + (item.axis === 'x' ? progress * travel : 0);
+      item.y = item.baseY + (item.axis === 'y' ? progress * travel : 0);
+      item.body = M.Bodies.rectangle(item.x, item.y, item.w, item.h, { isStatic: true, friction: .75, frictionStatic: 1 });
+      this._add(item.body, { id: item.id, kind: 'lift', w: item.w, h: item.h, magnetic: l.magnetic !== false });
+      this.lifts.push(item);
+    });
+    (this.level.fragiles || []).forEach((f, i) => {
+      const item = { ...f, id: f.id || `fragile-${i}`, w: f.w || 160, h: f.h || 20, breakAfter: Math.max(.15, finite(f.breakAfter, .9)), armed: false, armedAt: null, broken: false, active: true, progress: 0 };
+      item.remaining = item.breakAfter;
+      item.body = M.Bodies.rectangle(item.x, item.y, item.w, item.h, { friction: .55, frictionStatic: .8, restitution: .04 });
+      M.Body.setMass(item.body, Math.max(2, finite(f.mass, item.w * item.h * .002)));
+      M.Body.setStatic(item.body, true);
+      this._add(item.body, { id: item.id, kind: 'fragile', w: item.w, h: item.h, magnetic: f.magnetic !== false });
+      this.fragiles.push(item);
+    });
+    (this.level.steamJets || []).forEach((j, i) => {
+      const period = Math.max(1, finite(j.period, 4.8));
+      const item = { ...j, id: j.id || `steam-${i}`, w: j.w || 90, h: j.h || 200, period, onFor: clamp(finite(j.onFor, 1.4), .15, period - .3), offset: cycle(finite(j.phase)), direction: ['left', 'right'].includes(j.direction) ? j.direction : 'up', strength: clamp(finite(j.strength, 2600), 0, 7500), active: false, phase: 0, pressure: 0, warmup: false, remaining: 0 };
+      this._steamCycle(item, 0);
+      this.steamJets.push(item);
+    });
     (this.level.plates || []).forEach((p, i) => {
       const item = { ...p, id: p.id || `plate-${i}`, w: p.w || 84, h: p.h || 10, minMass: p.minMass ?? 4, active: false, weight: 0, releaseAt: 0 };
       item.body = M.Bodies.rectangle(item.x, item.y, item.w, item.h, { isStatic: true, friction: .5 });
@@ -99,6 +164,7 @@ export class PhysicsWorld {
     this._beforeSolve = () => this._updateRope();
     M.Events.on(this.engine, 'collisionStart', this._onCollision);
     M.Events.on(this.engine, 'beforeSolve', this._beforeSolve);
+    if (this.level.boss) this.boss = new BossEncounter(this, this.level.boss);
   }
 
   _add(body, meta) {
@@ -133,6 +199,185 @@ export class PhysicsWorld {
     if (p.angularVelocity) M.Body.setAngularVelocity(body, p.angularVelocity);
   }
 
+  _standsOn(body, surface) {
+    if (body === surface || body.isStatic || surface.isSensor || body.velocity.y < -1.5) return false;
+    if (body === this.player && this.time < this.ignoreGroundUntil) return false;
+    const a = materialBounds(body), b = materialBounds(surface);
+    const overlap = Math.min(a.max.x, b.max.x) - Math.max(a.min.x, b.min.x);
+    return overlap > Math.min(8, (a.max.x - a.min.x) * .2) && a.max.y >= b.min.y - 6 && a.max.y <= b.min.y + 7 && a.min.y < b.min.y - 4;
+  }
+
+  _liftPassengers(lift) {
+    const result = [], supports = [lift.body];
+    const remaining = [this.player, ...this.props].filter(body => !body.isStatic);
+    // A crate on the lift can support another crate or the player.
+    for (let pass = 0; pass < 5; pass++) {
+      let found = false;
+      for (const body of remaining) {
+        if (result.includes(body) || !supports.some(surface => this._standsOn(body, surface))) continue;
+        result.push(body); supports.push(body); found = true;
+      }
+      if (!found) break;
+    }
+    return result;
+  }
+
+  _motorClearance(movers, delta, platform) {
+    const axis = Math.abs(delta.x) > 1e-10 ? 'x' : 'y', cross = axis === 'x' ? 'y' : 'x';
+    const amount = delta[axis];
+    if (Math.abs(amount) < 1e-10) return 1;
+    const obstacles = this.collidables.filter(body => body.isStatic && !body.isSensor && body !== platform);
+    let fraction = 1;
+    for (const mover of movers) {
+      const a = materialBounds(mover);
+      for (const obstacle of obstacles) {
+        const b = materialBounds(obstacle);
+        if (Math.min(a.max[cross], b.max[cross]) - Math.max(a.min[cross], b.min[cross]) <= 2) continue;
+        if (amount > 0 && a.max[axis] <= b.min[axis] + .5) {
+          fraction = Math.min(fraction, clamp((b.min[axis] - a.max[axis] - .6) / amount));
+        } else if (amount < 0 && a.min[axis] >= b.max[axis] - .5) {
+          fraction = Math.min(fraction, clamp((a.min[axis] - b.max[axis] - .6) / -amount));
+        }
+      }
+    }
+    return fraction;
+  }
+
+  _updateLifts(dt) {
+    const M = this.M, previousRide = this.ridingLift, carried = new Set();
+    this.ridingLift = null;
+    for (const lift of this.lifts) {
+      lift.active = !lift.leverId || this.levers.some(lever => lever.id === lift.leverId && lever.active);
+      const passengers = this._liftPassengers(lift).filter(body => !carried.has(body));
+      if (passengers.includes(this.player)) this.ridingLift = lift;
+      lift.velocity = { x: 0, y: 0 }; lift.blocked = false;
+      if (!lift.active || !lift.travel) continue;
+      if (lift.pauseRemaining > 0) { lift.pauseRemaining = Math.max(0, lift.pauseRemaining - dt); continue; }
+      let phaseStep = lift.clockDirection * dt / lift.period;
+      const boundary = lift.clockDirection > 0 ? (Math.floor(lift.phase * 2 + 1e-8) + 1) / 2 : (Math.ceil(lift.phase * 2 - 1e-8) - 1) / 2;
+      const reachesEndpoint = lift.endpointPause > 0 && (lift.clockDirection > 0 ? lift.phase + phaseStep >= boundary - 1e-9 : lift.phase + phaseStep <= boundary + 1e-9);
+      if (reachesEndpoint) phaseStep = boundary - lift.phase;
+      const phase = cycle(lift.phase + phaseStep);
+      const progress = (1 - Math.cos(phase * Math.PI * 2)) / 2;
+      const desired = { x: lift.baseX + (lift.axis === 'x' ? lift.travel * progress : 0), y: lift.baseY + (lift.axis === 'y' ? lift.travel * progress : 0) };
+      const delta = { x: desired.x - lift.body.position.x, y: desired.y - lift.body.position.y };
+      const safe = this._motorClearance([lift.body, ...passengers], delta, lift.body);
+      delta.x *= safe; delta.y *= safe;
+      lift.blocked = safe < .999;
+      lift.phase = cycle(lift.phase + phaseStep * safe);
+      if (lift.blocked) lift.clockDirection *= -1;
+      else if (reachesEndpoint) lift.pauseRemaining = lift.endpointPause;
+      // A kinematic motor transports its contact island in bounded steps. The
+      // bodies retain their relative velocity and continue colliding normally.
+      M.Body.translate(lift.body, delta);
+      for (const body of passengers) { M.Body.translate(body, delta); carried.add(body); }
+      lift.x = lift.body.position.x; lift.y = lift.body.position.y;
+      lift.progress = clamp((lift.body.position[lift.axis] - (lift.axis === 'x' ? lift.baseX : lift.baseY)) / lift.travel);
+      lift.velocity = { x: delta.x / dt, y: delta.y / dt };
+    }
+    if (previousRide && !this.ridingLift) {
+      // Stepping off carries the motor's world velocity into free flight.
+      M.Body.setVelocity(this.player, { x: this.player.velocity.x + previousRide.velocity.x / 60, y: this.player.velocity.y + previousRide.velocity.y / 60 });
+    }
+  }
+
+  _updateConveyors(dt) {
+    for (const conveyor of this.conveyors) {
+      conveyor.powered = !conveyor.leverId || this.levers.some(lever => lever.id === conveyor.leverId && lever.active);
+      conveyor.speed = conveyor.powered ? conveyor.onSpeed : conveyor.offSpeed;
+      conveyor.active = conveyor.speed !== 0;
+      conveyor.phase = cycle(conveyor.phase + conveyor.speed * dt / 32);
+      // Static geometry, moving contact surface: Matter's friction solver
+      // transfers this belt velocity to boxes instead of teleporting them.
+      if (dt > 0) {
+        conveyor.body.deltaTime = dt * 1000;
+        this.M.Body.setVelocity(conveyor.body, { x: conveyor.speed / 60, y: 0 });
+      }
+    }
+  }
+
+  _updateFragiles() {
+    for (const fragile of this.fragiles) {
+      if (fragile.broken) continue;
+      if (!fragile.armed && [this.player, ...this.props].some(body => this._standsOn(body, fragile.body))) {
+        fragile.armed = true; fragile.armedAt = this.time;
+        this._emit('crack', { id: fragile.id, x: fragile.x, y: fragile.y });
+      }
+      if (!fragile.armed) continue;
+      fragile.remaining = Math.max(0, fragile.breakAfter - (this.time - fragile.armedAt));
+      fragile.progress = clamp(1 - fragile.remaining / fragile.breakAfter);
+      if (fragile.remaining > 1e-8) continue;
+      fragile.broken = true; fragile.active = false;
+      this.M.Body.setStatic(fragile.body, false);
+      this.props.push(fragile.body);
+      this._emit('break', { id: fragile.id, x: fragile.body.position.x, y: fragile.body.position.y });
+    }
+  }
+
+  _steamCycle(jet, time) {
+    jet.phase = cycle(time / jet.period + jet.offset);
+    const elapsed = jet.phase * jet.period, offFor = jet.period - jet.onFor;
+    const warning = Math.min(.85, offFor * .6);
+    jet.active = elapsed >= offFor;
+    jet.warmup = !jet.active && elapsed >= offFor - warning;
+    jet.pressure = jet.active ? 1 : jet.warmup ? .65 + .35 * clamp((elapsed - (offFor - warning)) / warning) : 0;
+    jet.remaining = jet.active ? jet.period - elapsed : offFor - elapsed;
+    jet.progress = jet.active ? (elapsed - offFor) / jet.onFor : elapsed / offFor;
+  }
+
+  _updateSteam() {
+    for (const jet of this.steamJets) {
+      const wasActive = jet.active;
+      this._steamCycle(jet, this.time);
+      if (jet.active !== wasActive) this._emit('steam', { id: jet.id, active: jet.active, x: jet.x, y: jet.y });
+      if (!jet.active || !jet.strength) continue;
+      const zone = boxBounds(jet), direction = jet.direction === 'left' ? { x: -1, y: 0 } : jet.direction === 'right' ? { x: 1, y: 0 } : { x: 0, y: -1 };
+      for (const body of [this.player, ...this.props]) {
+        if (body.isStatic) continue;
+        const b = materialBounds(body);
+        const left = Math.max(zone.min.x, b.min.x), right = Math.min(zone.max.x, b.max.x);
+        const top = Math.max(zone.min.y, b.min.y), bottom = Math.min(zone.max.y, b.max.y);
+        if (right <= left || bottom <= top) continue;
+        const exposure = clamp((right - left) * (bottom - top) / ((b.max.x - b.min.x) * (b.max.y - b.min.y)));
+        const force = body.mass * jet.strength * exposure / 1e6;
+        this.M.Body.applyForce(body, { x: (left + right) / 2, y: (top + bottom) / 2 }, { x: direction.x * force, y: direction.y * force });
+      }
+    }
+  }
+
+  _tryInteract() {
+    const nearest = this.levers.filter(lever => lever.enabled !== false).map(lever => ({ lever, distance: distance(this.player.position, lever) })).filter(item => item.distance <= item.lever.radius).sort((a, b) => a.distance - b.distance)[0]?.lever;
+    if (!nearest) return false;
+    this.interactBuffer = 0;
+    nearest.active = !nearest.active;
+    this._emit('lever', { id: nearest.id, active: nearest.active, x: nearest.x, y: nearest.y });
+    this._sequenceInput(nearest);
+    return true;
+  }
+
+  _sequenceInput(lever) {
+    for (const lock of this.sequenceLocks) {
+      if (lock.complete || !lock.levers.includes(lever.id)) continue;
+      if (lock.levers[lock.progress] === lever.id) {
+        lock.progress++;
+        lock.complete = lock.progress === lock.total;
+        lock.failedUntil = 0;
+        this._emit('sequenceProgress', { id: lock.id, progress: lock.progress, total: lock.total, complete: lock.complete, x: lever.x, y: lever.y });
+      } else {
+        lock.progress = 0;
+        lock.failedUntil = this.time + .65;
+        for (const member of this.levers) if (lock.levers.includes(member.id)) member.active = false;
+        this._emit('sequenceReset', { id: lock.id, progress: 0, total: lock.total, x: lever.x, y: lever.y });
+      }
+    }
+  }
+
+  interactNear() {
+    if (!this.engine || this.dead || this.won) return false;
+    this.interactBuffer = PHYSICS.interactBufferSeconds;
+    return this._tryInteract();
+  }
+
   _emit(type, detail = {}) {
     const event = { type, seq: ++this.eventSequence, time: this.time, ...detail };
     (this.updating ? this.events : this.pendingEvents).push(event);
@@ -160,35 +405,49 @@ export class PhysicsWorld {
     const jumping = !!input.jump;
     if (input.jumpPressed || (jumping && !this.jumpHeld)) this.jumpBuffer = PHYSICS.jumpBufferSeconds;
     this.jumpHeld = jumping;
+    if (input.interactPressed && !this.interactHeld) this.interactBuffer = PHYSICS.interactBufferSeconds;
+    this.interactHeld = !!input.interactPressed;
     this.accumulator = Math.min(.25, this.accumulator + clamp(dt, 0, .25));
     const move = clamp(input.move ?? input.axisX ?? 0, -1, 1);
     const reel = clamp(input.reel ?? 0, -1, 1);
     let steps = 0;
     while (this.accumulator + 1e-10 >= PHYSICS.step && steps++ < 30 && !this.dead && !this.won) {
-      this._step(move, reel);
+      // The sample describes the end of this display frame. Substeps use the
+      // corresponding earlier music position rather than jumping a full frame.
+      const musicTime = Number.isFinite(input.musicTime) ? Math.max(0, input.musicTime - Math.max(0, this.accumulator - PHYSICS.step)) : undefined;
+      this._step(move, reel, musicTime);
       this.accumulator -= PHYSICS.step;
     }
     this.updating = false;
     return this.getState();
   }
 
-  _step(move, reelInput) {
+  _step(move, reelInput, musicTime) {
     const M = this.M, dt = PHYSICS.step, body = this.player;
     this.time += dt;
+    this.boss?.beforeStep(dt, musicTime);
+    if (this.interactBuffer > 0) {
+      if (!this._tryInteract()) this.interactBuffer = Math.max(0, this.interactBuffer - dt);
+    }
+    this._updateLifts(dt);
+    this._updateConveyors(dt);
+    this._updateFragiles();
     this.jumpBuffer = Math.max(0, this.jumpBuffer - dt);
     this.coyote = this.grounded ? PHYSICS.coyoteSeconds : Math.max(0, this.coyote - dt);
     if (move) this.facing = Math.sign(move);
     const velocity = body.velocity;
     let force = 0;
     if (this.grounded) {
-      force = clamp((move * PHYSICS.walkSpeed - velocity.x) * .0016, -.0075, .0075);
+      const belt = this.conveyors.find(conveyor => this._standsOn(body, conveyor.body));
+      force = clamp((move * PHYSICS.walkSpeed + (belt?.speed || 0) / 60 - velocity.x) * .0016, -.0075, .0075);
     } else if (move && (Math.abs(velocity.x) < 10.8 || Math.sign(move) !== Math.sign(velocity.x))) {
       force = .00064 * move;
     }
     M.Body.applyForce(body, body.position, { x: force * body.mass, y: 0 });
     body.frictionAir = this.rope ? .0017 : this.grounded ? .013 : .006;
     if (this.jumpBuffer > 0 && this.coyote > 0) {
-      M.Body.setVelocity(body, { x: body.velocity.x, y: -PHYSICS.jumpSpeed });
+      M.Body.setVelocity(body, { x: body.velocity.x + (this.ridingLift?.velocity.x || 0) / 60, y: -PHYSICS.jumpSpeed + (this.ridingLift?.velocity.y || 0) / 60 });
+      this.ridingLift = null;
       this.grounded = false;
       this.coyote = 0;
       this.jumpBuffer = 0;
@@ -199,9 +458,15 @@ export class PhysicsWorld {
       if (reelInput) this.reel(reelInput * PHYSICS.reelSpeed * dt);
     }
     this._updatePlatesAndDoors(dt);
+    this._updateSteam();
+    for (const prop of this.props) {
+      const meta = prop.plugin.brassbound;
+      if (meta.angularSpring > 0) prop.torque += -meta.angularSpring * (prop.angle - finite(meta.restAngle)) - finite(meta.angularDamping, 60) * prop.angularVelocity;
+    }
     const oldGrounded = this.grounded;
     const fallingSpeed = body.velocity.y;
     M.Engine.update(this.engine, dt * 1000);
+    this.boss?.afterStep(dt, reelInput);
     // Capsule stays upright; high-speed travel stays bounded between fixed
     // contact steps, rather than teleporting through the thin stage pieces.
     if (Math.abs(body.velocity.x) > 24 || Math.abs(body.velocity.y) > 28) M.Body.setVelocity(body, { x: clamp(body.velocity.x, -24, 24), y: clamp(body.velocity.y, -28, 28) });
@@ -218,14 +483,40 @@ export class PhysicsWorld {
     });
   }
 
+  _touchesTop(body, support) {
+    const meta = support.plugin.brassbound;
+    const halfWidth = Math.max(2, finite(meta.w, 20) / 2 - 1);
+    const top = -finite(meta.h, 10) / 2 - .3;
+    const a = worldPoint(support, { x: -halfWidth, y: top });
+    const b = worldPoint(support, { x: halfWidth, y: top });
+    const shapes = body.parts.length > 1 ? body.parts.slice(1).filter(part => !part.isSensor) : [body];
+    // Matter may separate two resting surfaces by a small slop. Probe the
+    // actual upper edge within that contact tolerance, not a rotated AABB.
+    return this.M.Query.ray(shapes, a, b, 1.5).length > 0;
+  }
+
   _updatePlatesAndDoors(dt) {
     const M = this.M;
     for (const plate of this.plates) {
       const top = plate.y - plate.h / 2;
-      plate.weight = [this.player, ...this.props].reduce((sum, body) => {
+      const beam = plate.balanceBeamId && this.bodyById.get(plate.balanceBeamId);
+      if (beam) {
+        // A hinged beam's own centred mass does not load a distant switch.
+        // Transfer the moment of bodies actually resting on the beam through
+        // its support arm, and only while the beam touches this pressure pad.
+        const pivot = beam.plugin.brassbound.pivot || beam.position;
+        const side = Math.sign(plate.x - pivot.x), arm = Math.max(1, Math.abs(plate.x - pivot.x));
+        const touching = this._touchesTop(beam, plate.body);
+        let moment = beam.mass * (beam.position.x - pivot.x) * side;
+        if (touching) for (const body of [this.player, ...this.props]) {
+          if (body === beam || body.isStatic || localPoint(beam, body.position).y >= 0) continue;
+          if (this._touchesTop(body, beam)) moment += body.mass * (body.position.x - pivot.x) * side;
+        }
+        plate.weight = touching ? Math.max(0, moment / arm) : 0;
+      } else plate.weight = [this.player, ...this.props].reduce((sum, body) => {
         const b = body.bounds;
         const overlap = Math.min(b.max.x, plate.x + plate.w / 2) - Math.max(b.min.x, plate.x - plate.w / 2);
-        const rests = overlap > 10 && b.max.y >= top - 9 && b.max.y <= top + 17 && b.min.y < top;
+        const rests = overlap > 10 && b.max.y >= top - 9 && b.max.y <= top + 17 && b.min.y < top && this._touchesTop(body, plate.body);
         // A box that only grazes the plate still rests mostly on the floor.
         // Apportion its load across the supported footprint instead of
         // crediting its entire mass at the first few overlapping pixels.
@@ -240,7 +531,12 @@ export class PhysicsWorld {
     }
     for (const door of this.doors) {
       const linked = this.plates.filter(p => p.id === door.plateId || p.doorId === door.id || door.plateIds?.includes(p.id));
-      door.targetOpen = door.initiallyOpen || (linked.length > 0 && (door.requireAll ? linked.every(p => p.active) : linked.some(p => p.active)));
+      const sequences = this.sequenceLocks.filter(lock => lock.id === door.sequenceLockId || lock.doorId === door.id);
+      const signals = [];
+      if (door.leverId) signals.push(this.levers.some(lever => lever.id === door.leverId && lever.active));
+      if (linked.length || door.plateId || door.plateIds?.length) signals.push(linked.length > 0 && (door.requireAll ? linked.every(p => p.active) : linked.some(p => p.active)));
+      if (sequences.length || door.sequenceLockId) signals.push(sequences.length > 0 && sequences.every(lock => lock.complete));
+      door.targetOpen = !!door.initiallyOpen || (signals.length > 0 && (door.conditionMode === 'all' ? signals.every(Boolean) : signals.some(Boolean)));
       const oldProgress = door.progress;
       let next = clamp(oldProgress + (door.targetOpen ? 1 : -1) * dt * 2.2);
       door.jammed = false;
@@ -259,6 +555,7 @@ export class PhysicsWorld {
   }
 
   _checkProgress() {
+    if (this.dead) return;
     const p = this.player.position;
     const contact = boxBounds({ x: p.x, y: p.y, w: PHYSICS.playerWidth * .7, h: PHYSICS.playerHeight * .8 });
     if (p.y > (this.level.height || 900) + 120 || p.x < -160 || p.x > (this.level.width || 2400) + 160 || (this.level.hazards || []).some(h => overlaps(contact, boxBounds(h)))) {
@@ -277,11 +574,13 @@ export class PhysicsWorld {
     for (const check of Array.isArray(checkpoints) ? checkpoints : [checkpoints]) {
       if (this.checkpoint?.id === check.id || !overlaps(contact, boxBounds({ w: 70, h: 100, ...check }))) continue;
       this.checkpoint = { id: check.id || 'checkpoint', x: check.spawn?.x ?? check.x, y: check.spawn?.y ?? check.y };
+      this.checkpointLevers = new Map(this.levers.filter(lever => lever.kind !== 'bossValve').map(lever => [lever.id, lever.active]));
+      this.checkpointSequences = new Map(this.sequenceLocks.map(lock => [lock.id, { progress: lock.progress, complete: lock.complete }]));
       this._emit('checkpoint', { ...this.checkpoint });
     }
     const exit = this.level.exit;
     const required = exit?.requires || (this.level.requireCollectibles ? this.collectibles.map(c => c.id) : []);
-    if (exit && required.every(id => this.collected.has(id)) && overlaps(contact, boxBounds({ w: 72, h: 110, ...exit }))) {
+    if (exit && (!this.boss || this.boss.defeated) && required.every(id => this.collected.has(id)) && overlaps(contact, boxBounds({ w: 72, h: 110, ...exit }))) {
       this.won = true;
       this.releaseGrapple();
       this.M.Body.setVelocity(this.player, { x: 0, y: 0 });
@@ -289,19 +588,40 @@ export class PhysicsWorld {
     }
   }
 
+  _grapplePathClear(origin, point, targetBody = null) {
+    if (distance(origin, point) < 1) return true;
+    const blockers = this.collidables.filter(body => body !== targetBody && body !== this.player && body.isStatic && !body.isSensor);
+    return this.M.Query.ray(blockers, origin, point, 2).length === 0;
+  }
+
   findGrappleTarget(x, y) {
-    const aim = { x: finite(x), y: finite(y) }, origin = this.player.position;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+    const aim = { x, y }, origin = worldPoint(this.player, { x: 0, y: -6 });
     const candidates = [];
-    for (const anchor of this.anchors) {
+    for (const anchor of [...this.anchors, ...(this.boss?.anchors() || [])]) {
       const aimDistance = distance(aim, anchor), reach = distance(origin, anchor);
-      if (aimDistance <= (anchor.aimRadius || 76) && reach <= PHYSICS.grappleRange) candidates.push({ id: anchor.id, kind: 'anchor', point: { x: anchor.x, y: anchor.y }, body: null, score: aimDistance, reach });
+      const range = Math.min(PHYSICS.grappleRange, finite(anchor.range, PHYSICS.grappleRange));
+      if (aimDistance <= (anchor.aimRadius || 48) && reach <= range && this._grapplePathClear(origin, anchor)) candidates.push({ id: anchor.id, kind: anchor.kind || 'anchor', point: { x: anchor.x, y: anchor.y }, body: null, score: aimDistance, reach });
     }
     for (const body of this.bodies) {
       const meta = body.plugin.brassbound;
-      if (!meta.magnetic || body.isSensor) continue;
-      const near = { x: clamp(aim.x, body.bounds.min.x, body.bounds.max.x), y: clamp(aim.y, body.bounds.min.y, body.bounds.max.y) };
+      // Structural machinery is not a substitute for an authored travel ring.
+      // Movable cargo can be pulled only at close range; a distant lift or
+      // pendulum can no longer carry the player over an entire encounter.
+      if (!meta.magnetic || body.isStatic || body.isSensor || (!['crate', 'ball'].includes(meta.kind) && meta.grappleable !== true)) continue;
+      let near = aim;
+      if (!this.M.Vertices.contains(body.vertices, aim)) {
+        let closest = Infinity;
+        for (let i = 0; i < body.vertices.length; i++) {
+          const a = body.vertices[i], b = body.vertices[(i + 1) % body.vertices.length];
+          const dx = b.x - a.x, dy = b.y - a.y;
+          const t = clamp(((aim.x - a.x) * dx + (aim.y - a.y) * dy) / Math.max(1e-9, dx * dx + dy * dy));
+          const point = { x: a.x + t * dx, y: a.y + t * dy }, gap = distance(aim, point);
+          if (gap < closest) { closest = gap; near = point; }
+        }
+      }
       const aimDistance = distance(aim, near), reach = distance(origin, near);
-      if (aimDistance <= 38 && reach <= PHYSICS.grappleRange) candidates.push({ id: meta.id, kind: meta.kind, point: near, body, score: aimDistance + 12, reach });
+      if (aimDistance <= 24 && reach <= PHYSICS.propGrappleRange && this._grapplePathClear(origin, near, body)) candidates.push({ id: meta.id, kind: meta.kind, point: near, body, score: aimDistance + 12, reach });
     }
     return candidates.sort((a, b) => a.score - b.score || a.reach - b.reach)[0] || null;
   }
@@ -327,6 +647,11 @@ export class PhysicsWorld {
     const rope = this.rope;
     if (!rope) return;
     const a = worldPoint(this.player, rope.pointA), b = worldPoint(rope.targetBody, rope.pointB);
+    if (!this._grapplePathClear(a, b, rope.targetBody)) {
+      this.releaseGrapple(false);
+      this._emit('ropeBlocked', { x: a.x, y: a.y });
+      return;
+    }
     const d = distance(a, b), stretch = d - rope.length;
     rope.constraint.length = rope.length;
     // A slack cable supplies no compression. Matter's rigid constraint is
@@ -366,11 +691,19 @@ export class PhysicsWorld {
     return {
       player: p ? { x: p.position.x, y: p.position.y, vx: p.velocity.x * 60, vy: p.velocity.y * 60, angle: p.angle, grounded: this.grounded, facing: this.facing, w: PHYSICS.playerWidth, h: PHYSICS.playerHeight } : null,
       bodies: this.bodies.map(body => ({ ...body.plugin.brassbound, x: body.position.x, y: body.position.y, angle: body.angle, isStatic: body.isStatic, mass: body.mass, vertices: body.vertices.map(v => ({ x: v.x, y: v.y })) })),
-      anchors: this.anchors.map(a => ({ ...a })),
+      anchors: [...this.anchors.map(a => ({ ...a })), ...(this.boss?.anchors() || [])],
+      grappleRules: { anchorRange: PHYSICS.grappleRange, propRange: PHYSICS.propGrappleRange },
       rope: this.rope ? { a: worldPoint(p, this.rope.pointA), b: worldPoint(this.rope.targetBody, this.rope.pointB), length: this.rope.length, tension: this.rope.tension, targetId: this.rope.targetId, targetKind: this.rope.targetKind } : null,
       joints: this.joints.map(j => ({ id: j.id, kind: j.kind, a: { ...j.pointA }, b: worldPoint(j.body, j.pointB), length: j.constraint.length })),
       plates: this.plates.map(({ body, ...plate }) => ({ ...plate })),
       doors: this.doors.map(({ body, ...door }) => ({ ...door, bodyY: body.position.y })),
+      conveyors: this.conveyors.map(({ body, ...conveyor }) => ({ ...conveyor })),
+      lifts: this.lifts.map(({ body, ...lift }) => ({ ...lift, velocity: { ...lift.velocity } })),
+      levers: this.levers.map(lever => ({ ...lever, inRange: !!p && distance(p.position, lever) <= lever.radius })),
+      sequenceLocks: this.sequenceLocks.map(({ failedUntil, ...lock }) => ({ ...lock, levers: [...lock.levers], failed: this.time < failedUntil })),
+      fragiles: this.fragiles.map(({ body, ...fragile }) => ({ ...fragile, x: body.position.x, y: body.position.y, angle: body.angle })),
+      steamJets: this.steamJets.map(jet => ({ ...jet })),
+      boss: this.boss?.getState() || null,
       collectibles: this.collectibles.map(c => ({ ...c, collected: this.collected.has(c.id) })),
       collected: [...this.collected], checkpoint: this.checkpoint ? { ...this.checkpoint } : null,
       events: [...this.events, ...this.pendingEvents], dead: this.dead, won: this.won, time: this.time,
@@ -380,11 +713,19 @@ export class PhysicsWorld {
   reset({ checkpoint = false } = {}) {
     const spawn = checkpoint && this.checkpoint ? { x: this.checkpoint.x, y: this.checkpoint.y } : undefined;
     const oldCheckpoint = checkpoint ? this.checkpoint : null;
+    const savedLevers = checkpoint && this.checkpointLevers ? new Map(this.checkpointLevers) : null;
+    const savedSequences = checkpoint && this.checkpointSequences ? new Map(this.checkpointSequences) : null;
     const savedCollected = checkpoint ? [...this.collected] : [];
     this.destroy();
     this.checkpoint = oldCheckpoint;
+    this.checkpointLevers = savedLevers;
+    this.checkpointSequences = savedSequences;
     this._create(spawn);
     this.collected = new Set(savedCollected);
+    if (savedLevers) for (const lever of this.levers) if (savedLevers.has(lever.id)) lever.active = savedLevers.get(lever.id);
+    if (savedSequences) for (const lock of this.sequenceLocks) if (savedSequences.has(lock.id)) Object.assign(lock, savedSequences.get(lock.id));
+    for (const lift of this.lifts) lift.active = !lift.leverId || this.levers.some(lever => lever.id === lift.leverId && lever.active);
+    this._updateConveyors(0);
     return this.getState();
   }
 

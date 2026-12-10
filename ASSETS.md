@@ -1,6 +1,6 @@
 # BRASSBOUND · 시각 재료와 라이선스
 
-이 게임은 **강서준/Joy K · Ionic Studio**의 시계탑 세계를 위해 별도로 제작한 픽셀 아트를 사용합니다. 아래 다섯 이미지는 내장 이미지 생성기로 제작한 결과물입니다. 실물 촬영 사진이나 다른 게임에서 추출한 리소스가 아닙니다.
+이 게임은 **강서준/Joy K · Ionic Studio**의 시계탑 세계를 위해 별도로 제작한 픽셀 아트를 사용합니다. 아래 일곱 이미지는 내장 이미지 생성기로 제작한 결과물입니다. 실물 촬영 사진이나 다른 게임에서 추출한 리소스가 아닙니다.
 
 ## 배포 이미지
 
@@ -11,8 +11,10 @@
 | `assets/tower-roof.png` | 1672×941, RGB PNG | 높은 시계탑과 도시가 보이는 외부 배경 |
 | `assets/repairer-atlas.png` | 1774×887, RGBA PNG | 같은 수리공의 여덟 동작, 4열×2행 |
 | `assets/objects-atlas.png` | 1448×1086, RGBA PNG | 열두 가지 장치·아이템, 4열×3행 |
+| `assets/mechanisms-atlas.png` | 1774×887, RGBA PNG | 새 기계 여덟 종류, 4열×2행 |
+| `assets/boss-atlas.png` | 1774×887, RGBA PNG | 태엽기관 보스의 여덟 부품, 4열×2행 |
 
-캐릭터와 사물 시트에는 실제 알파 채널이 있습니다. 프레임마다 잘라낼 영역과 불투명한 내용의 범위는 `assets/repairer-atlas.json` 및 `assets/objects-atlas.json`에 기록했습니다. 이 자료는 각각의 프레임을 정렬하고 배경을 함께 잘라 그리지 않도록 사용합니다.
+캐릭터와 사물 시트에는 실제 알파 채널이 있습니다. 프레임마다 잘라낼 영역과 불투명한 내용의 범위는 `assets/repairer-atlas.json` , `assets/objects-atlas.json`, `assets/mechanisms-atlas.json`에 기록했습니다. 이 자료는 각각의 프레임을 정렬하고 배경을 함께 잘라 그리지 않도록 사용합니다.
 
 ### 캐릭터 아틀라스
 
@@ -39,6 +41,19 @@
 
 시트에 포함된 모든 물체가 반드시 모든 구역에 등장하는 것은 아닙니다. 일부는 세계의 장식이나 이후 구역 구성에 사용할 수 있는 제작용 재료입니다. 지형의 충돌 형태, 줄·사슬, 장치의 상태 변화는 게임 코드가 별도로 처리합니다.
 
+### 확장판 기계 아틀라스
+
+| 행 | 왼쪽부터 네 개의 프레임 |
+| --- | --- |
+| 첫째 행 | 컨베이어, 승강기, 레버, 증기 노즐 |
+| 둘째 행 | 균열 발판, 압력계, 체크포인트 표지, 다리 지지대 |
+
+새 기계의 프롬프트와 생성 원본은 [source-assets/MECHANISMS-PROMPTS.md](source-assets/MECHANISMS-PROMPTS.md)에 기록했습니다. 벨트 트레드와 승강기 케이블, 레버의 상태, 균열 진행과 증기 압력은 실제 물리 스냅샷을 따라 그립니다.
+
+### 태엽기관 보스 아틀라스
+
+본체, 닫힌 코어, 열린 코어, 피스톤 헤드, 샤프트, 장갑 셔터, 회전 기어, 파편을 따로 그렸습니다. 셔터는 개방 상태를 따라 이동하고, 피스톤의 타격 면은 실제 강체와 일치합니다. 프롬프트는 [source-assets/BOSS-PROMPTS.md](source-assets/BOSS-PROMPTS.md)에 보관했습니다.
+
 ## 보존한 생성 원본
 
 원본은 아래 경로에 보관합니다.
@@ -48,6 +63,8 @@
 - `source-assets/tower-roof-original.png`
 - `source-assets/repairer-atlas-original.png`
 - `source-assets/objects-atlas-original.png`
+- `source-assets/mechanisms-atlas-original.png`
+- `source-assets/boss-atlas-original.png`
 
 캐릭터·사물의 최종 생성 프롬프트와 제작 조건은 [source-assets/ART-PROMPTS.md](source-assets/ART-PROMPTS.md), 타이틀 아트의 최종 프롬프트는 [source-assets/COVER-PROMPT.md](source-assets/COVER-PROMPT.md)에 기록했습니다. 전체 미술 방향은 [ART_DIRECTION.md](ART_DIRECTION.md)를 참고하세요.
 
@@ -57,7 +74,9 @@
 
 ## 실행 중 생성하는 표현
 
-자석 줄과 사슬의 위치, 강체의 회전, 압력판과 문의 움직임, 불꽃과 먼지, 카메라 이동은 코드로 처리합니다. 음원 파일을 가져오는 대신 `game-audio.js`에서 접촉·갈고리·코어·관문·승리 효과음을 합성합니다. 소리는 사용자 조작으로 오디오가 활성화된 뒤 재생됩니다.
+자석 줄과 사슬의 위치, 강체의 회전, 압력판과 문의 움직임, 불꽃과 먼지, 카메라 이동은 코드로 처리합니다. `game-audio.js`에서 접촉·갈고리·코어·관문·승리 효과음을 합성합니다. 소리는 사용자 조작으로 오디오가 활성화된 뒤 재생됩니다.
+
+정식 배경음악 네 곡은 강서준/Joy K님이 Suno로 제작해 제공했습니다. 사용자 원본 MP3를 `music/`에 그대로 포함했으며, 파일 대응과 신호 분석은 [SOUNDTRACK.md](SOUNDTRACK.md)에 기록했습니다. 장면 전환·개인 음악·음악 시계는 `game-music.js`가 처리합니다. [SUNO-PROMPTS.md](SUNO-PROMPTS.md)는 추가 곡 제작을 위한 참고 지시서입니다.
 
 ## 외부 코드와 글꼴
 
