@@ -1,0 +1,48 @@
+{
+  "schemaVersion": 1,
+  "image": "ground-defenders.png",
+  "imageSize": [1774, 887],
+  "registration": "Each row uses one source scale and a shared sole. Crops are explicit because the source cells are 443.5 pixels wide; poses are never fitted to their individual opaque bounds.",
+  "units": {
+    "walker": {
+      "bodySize": [48, 42],
+      "sourceHeight": 250,
+      "stepDistance": 14,
+      "rigPivot": [222, 385],
+      "bodyCutY": 312,
+      "legs": [
+        { "sourceRect": [35, 286, 96, 100], "pivot": [84, 385], "phase": 0 },
+        { "sourceRect": [132, 300, 83, 86], "pivot": [175, 385], "phase": 3.141592653589793 },
+        { "sourceRect": [215, 286, 88, 100], "pivot": [260, 385], "phase": 3.141592653589793 },
+        { "sourceRect": [306, 300, 91, 86], "pivot": [357, 385], "phase": 0 }
+      ],
+      "contact": "The painted brass roof is the safe landing surface. Feet may extend a few pixels beyond the side collider during a stride.",
+      "frames": {
+        "idle": { "sourceRect": [0, 112, 443, 286], "pivot": [222, 385] },
+        "attack": { "sourceRect": [443, 112, 444, 286], "pivot": [665.5, 385] },
+        "recover": { "sourceRect": [887, 112, 443, 286], "pivot": [1109, 385] },
+        "wreck": { "sourceRect": [1330, 112, 444, 286], "pivot": [1552.5, 385] }
+      }
+    },
+    "turret": {
+      "bodySize": [52, 58],
+      "sourceHeight": 335,
+      "contact": "The native roof spikes remain dangerous in every living pose. Source spike tip y496 and sole y831 register to the physical top and floor.",
+      "frames": {
+        "idle": {
+          "sourceRect": [0, 476, 443, 372], "pivot": [190, 831],
+          "barrel": { "sourceRect": [249, 629, 140, 80], "cutout": [310, 628, 80, 82], "muzzle": [382, 666] }
+        },
+        "attack": {
+          "sourceRect": [443, 476, 444, 372], "pivot": [633, 831],
+          "barrel": { "sourceRect": [692, 629, 140, 80], "cutout": [753, 628, 80, 82], "muzzle": [825, 666] }
+        },
+        "recover": {
+          "sourceRect": [887, 476, 443, 372], "pivot": [1077, 831],
+          "barrel": { "sourceRect": [1136, 629, 140, 80], "cutout": [1197, 628, 80, 82], "muzzle": [1269, 666] }
+        },
+        "wreck": { "sourceRect": [1330, 476, 444, 372], "pivot": [1520, 831] }
+      }
+    }
+  }
+}

@@ -1,0 +1,47 @@
+{
+  "schemaVersion": 1,
+  "image": "air-defenders.png",
+  "imageSize": [1774, 887],
+  "registration": "Flying machines retain a common core and scale. Native cutter and wing pieces rotate at their painted bearings; top danger is gameplay state, never an inferred colour or a generic overlay.",
+  "units": {
+    "drone": {
+      "bodySize": [58, 38],
+      "sourceHeight": 189,
+      "bodyCutY": 238,
+      "contact": "The intrinsic toothed upper bow remains mounted and dangerous during attack, recovery and stun.",
+      "frames": {
+        "idle": { "sourceRect": [32, 152, 386, 220], "pivot": [224, 356], "blade": { "sourceRect": [137, 156, 240, 92], "pivot": [253, 229] } },
+        "attack": { "sourceRect": [475, 152, 386, 220], "pivot": [667.5, 356], "blade": { "sourceRect": [580, 156, 240, 92], "pivot": [696, 229] } },
+        "recover": { "sourceRect": [918, 152, 386, 220], "pivot": [1111, 356], "blade": { "sourceRect": [1024, 156, 240, 92], "pivot": [1140, 229] } },
+        "wreck": { "sourceRect": [1362, 152, 386, 220], "pivot": [1554.5, 348] }
+      }
+    },
+    "observer": {
+      "bodySize": [124, 76],
+      "sourceHeight": 175,
+      "rigPivot": [234, 756],
+      "body": { "sourceRect": [136, 623, 177, 135], "pivot": [234, 756] },
+      "capClosed": { "sourceRect": [175, 573, 111, 52], "pivot": [234, 756] },
+      "capOpen": { "sourceRect": [1034, 578, 156, 40], "pivot": [1118, 756] },
+      "bearings": [
+        { "sourceRect": [143, 592, 43, 43], "pivot": [234, 756] },
+        { "sourceRect": [269, 592, 43, 43], "pivot": [234, 756] }
+      ],
+      "contact": "A flat native brass lid is revealed only while stompable. The upper blade arms stay raised when shielded or when an unshielded observer is still flying. The forward arm tips into the true muzzle for each actual shot.",
+      "wings": [
+        { "sourceRect": [493, 529, 130, 103], "pivot": [603, 613], "tip": [505, 536], "mount": [164, 613], "restAngle": -0.36, "side": -1 },
+        { "sourceRect": [714, 529, 124, 103], "pivot": [733, 613], "tip": [825, 536], "mount": [290, 613], "restAngle": 0.4, "side": 1 }
+      ],
+      "capacitors": [
+        { "center": [176, 671], "sourceRect": [1054, 655, 26, 32] },
+        { "center": [278, 671], "sourceRect": [1160, 655, 26, 32] }
+      ],
+      "frames": {
+        "idle": { "sourceRect": [136, 576, 177, 182], "pivot": [234, 756] },
+        "attack": { "sourceRect": [579, 576, 177, 182], "pivot": [677, 756] },
+        "recover": { "sourceRect": [1033, 578, 174, 180], "pivot": [1118, 756] },
+        "wreck": { "sourceRect": [1382, 590, 351, 166], "pivot": [1548, 742] }
+      }
+    }
+  }
+}
