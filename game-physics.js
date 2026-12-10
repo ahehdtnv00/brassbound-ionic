@@ -1,11 +1,11 @@
 // BRASSBOUND physics. Matter handles contact, mass, friction and hinges;
 // the controller supplies a limited walking force and a unilateral cable.
-import { BossEncounter } from './game-boss.js?v=5.0.0';
-import { CombatSystem } from './game-combat.js?v=5.0.0';
-import { EnemyDirector } from './game-enemies.js?v=5.0.0';
-import { normaliseRunState } from './game-run.js?v=5.0.0';
-import { getGrappleGrip } from './game-player-motion.js?v=5.0.0';
-import { getDifficulty, WORKSHOP_ITEMS } from './game-difficulty.js?v=5.0.0';
+import { BossEncounter } from './game-boss.js?v=5.1.0';
+import { CombatSystem } from './game-combat.js?v=5.1.0';
+import { EnemyDirector } from './game-enemies.js?v=5.1.0';
+import { normaliseRunState } from './game-run.js?v=5.1.0';
+import { getGrappleGrip } from './game-player-motion.js?v=5.1.0';
+import { getDifficulty, WORKSHOP_ITEMS } from './game-difficulty.js?v=5.1.0';
 
 const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, Number.isFinite(v) ? v : a));
 const finite = (v, fallback = 0) => Number.isFinite(v) ? v : fallback;
@@ -68,7 +68,7 @@ export class PhysicsWorld {
     this._create();
   }
 
-  get inputLocked() { return !!(this.boss?.inputLocked || this.enemies?.inputLocked || this.portalPending); }
+  get inputLocked() { return !!(this.cinematic || this.boss?.inputLocked || this.enemies?.inputLocked || this.portalPending); }
 
   _create(spawnOverride) {
     const M = this.M;
@@ -124,10 +124,15 @@ export class PhysicsWorld {
     this.joints = [];
     this.rope = null;
     this.portalPending = false;
+    this.cinematic = null;
+    this.cinematicQueue = [];
+    this.cinematicInputGate = new Set();
+    this.cinematicEndedThisUpdate = false;
     this.portals = (this.level.portals || []).map(portal => ({ w: 100, h: 110, radius: 72, ...portal }));
     this.rewardPickups = (this.level.rewardPickups || []).map(reward => ({ r: 22, ...reward }));
     this.claimedRewards = new Set(this.entryRunState.claimedRewards);
     this.claimedParts = new Set(this.entryRunState.claimedParts);
+    this.seenCinematics = new Set(this.entryRunState.seenCinematics);
     this.bossProgress = { ...this.entryRunState.bossProgress };
     this.purchases = this.entryRunState.purchases;
     this.resourceRevision = this.entryRunState.resourceRevision;
@@ -223,7 +228,7 @@ export class PhysicsWorld {
       if (phase > 1) {
         this.pendingEvents = this.pendingEvents.filter(event => event.type !== 'bossIntro');
         this.boss.resumePhase(phase);
-      }
+      } else this.boss.queueIntroduction();
     }
     this._syncLiftLevers();
     this._updatePressureCircuits(0);
@@ -539,8 +544,96 @@ export class PhysicsWorld {
 
   interactNear() {
     if (!this.engine || this.dead || this.won) return false;
+    if (this.cinematic) return this.advanceCinematic();
     this.interactBuffer = PHYSICS.interactBufferSeconds;
     return this._tryInteract();
+  }
+
+  queueCinematic(kind, { actorId, focus, onComplete } = {}) {
+    const definition = this.level.cinematics?.[kind];
+    const lines = (definition?.lines || []).filter(line => typeof line?.text === 'string' && line.text.trim()).map(line => ({ speaker: String(line.speaker || ''), text: line.text }));
+    if (!definition || !lines.length) return false;
+    const id = definition.id || `${this.level.id || 'room'}-${kind}`;
+    if (this.seenCinematics.has(id)) return false;
+    if (this.cinematic?.id === id || this.cinematicQueue.some(scene => scene.id === id)) return true;
+    this.cinematicQueue.push({ id, kind, actorId, focus, lines, onComplete,
+      arrivalDuration: clamp(finite(definition.arrivalDuration, 1), .25, 3),
+      releaseDuration: clamp(finite(definition.releaseDuration, .5), .2, 1.5) });
+    return true;
+  }
+
+  _startPendingCinematic() {
+    if (this.cinematic || !this.cinematicQueue.length || this.dead || this.won || this.portalPending) return false;
+    // A grapple or airborne arrival must remain controllable. In particular,
+    // a supervisor cannot freeze the player halfway across its approach gap.
+    if (!this.grounded || this.rope || this.combat.dashRemaining > 0 || Math.abs(this.player.velocity.y) > 1) return false;
+    const support = this.collidables.find(body => !body.isSensor && this._standsOn(this.player, body));
+    if (!support || support.plugin.brassbound?.kind === 'enemy') return false;
+    const scene = this.cinematicQueue.shift();
+    const focus = typeof scene.focus === 'function' ? scene.focus() : scene.focus;
+    const position = { x: finite(focus?.x, this.player.position.x), y: finite(focus?.y, this.player.position.y) };
+    this.cinematic = { ...scene, focus: position, stage: 'arrival', elapsed: 0, progress: 0, lineIndex: 0, skipped: false };
+    this.clearInputState();
+    this.combat.attack = null; this.combat.dashRemaining = 0;
+    this.combat.clearProjectiles('enemy');
+    this.M.Body.setVelocity(this.player, { x: 0, y: 0 });
+    this.facing = Math.sign(position.x - this.player.position.x) || this.facing;
+    this._emit('cinematicStart', { id: scene.id, kind: scene.kind, actorId: scene.actorId });
+    return true;
+  }
+
+  _stepCinematic(dt) {
+    const scene = this.cinematic;
+    if (!scene) return;
+    scene.elapsed += dt;
+    if (scene.stage === 'arrival') {
+      scene.progress = clamp(scene.elapsed / scene.arrivalDuration);
+      if (scene.progress >= 1) { scene.stage = 'dialogue'; scene.elapsed = 0; scene.progress = 1; }
+    } else if (scene.stage === 'release') {
+      scene.progress = clamp(scene.elapsed / scene.releaseDuration);
+      if (scene.progress >= 1) this._finishCinematic();
+    }
+  }
+
+  advanceCinematic() {
+    const scene = this.cinematic;
+    if (!scene || scene.stage !== 'dialogue' || scene.elapsed < .16) return false;
+    if (scene.lineIndex + 1 < scene.lines.length) { scene.lineIndex++; scene.elapsed = 0; }
+    else { scene.stage = 'release'; scene.elapsed = 0; scene.progress = 0; }
+    this.clearInputState();
+    return true;
+  }
+
+  skipCinematic() {
+    const scene = this.cinematic;
+    if (!scene || scene.stage === 'release') return false;
+    scene.skipped = true; scene.stage = 'release'; scene.elapsed = 0; scene.progress = 0;
+    this.clearInputState();
+    return true;
+  }
+
+  _finishCinematic() {
+    const scene = this.cinematic;
+    if (!scene) return;
+    this.seenCinematics.add(scene.id);
+    this.cinematic = null;
+    this.clearInputState();
+    // A press which closed the final line cannot become a jump, strike or
+    // repair on the next frame. Each action rearms only after its release.
+    this.cinematicInputGate = new Set(['jump', 'attack', 'dash', 'interact', 'pipe', 'repair']);
+    this.cinematicEndedThisUpdate = true;
+    this.combat.grantInvulnerability(.7);
+    scene.onComplete?.();
+    this._emit('cinematicEnd', { id: scene.id, kind: scene.kind, actorId: scene.actorId, skipped: scene.skipped });
+  }
+
+  _cinematicState() {
+    const scene = this.cinematic;
+    if (!scene) return null;
+    const line = scene.lines[scene.lineIndex];
+    return { id: scene.id, kind: scene.kind, stage: scene.stage, progress: scene.progress, focus: { ...scene.focus }, actorId: scene.actorId,
+      speaker: line.speaker, text: line.text, lineIndex: scene.lineIndex, lineCount: scene.lines.length,
+      canAdvance: scene.stage === 'dialogue' && scene.elapsed >= .16, canSkip: scene.stage !== 'release' };
   }
 
   clearInputState() {
@@ -592,6 +685,15 @@ export class PhysicsWorld {
     this.events = this.pendingEvents.splice(0);
     if (this.dead || this.won || this.portalPending) return this.getState();
     this.updating = true;
+    this.cinematicEndedThisUpdate = false;
+    if (this.cinematicInputGate.size) {
+      input = { ...input };
+      for (const action of this.cinematicInputGate) {
+        const fields = action === 'jump' || action === 'attack' || action === 'dash' ? [action, `${action}Pressed`] : [`${action}Pressed`];
+        if (fields.every(field => !input[field])) this.cinematicInputGate.delete(action);
+        else for (const field of fields) input[field] = false;
+      }
+    }
     const jumping = !!input.jump;
     if (input.jumpPressed || (jumping && !this.jumpHeld)) this.jumpBuffer = PHYSICS.jumpBufferSeconds;
     this.jumpHeld = jumping;
@@ -617,9 +719,17 @@ export class PhysicsWorld {
 
   _step(move, reelInput, musicTime) {
     const M = this.M, dt = PHYSICS.step, body = this.player;
+    if (this.cinematicEndedThisUpdate) return;
+    this._startPendingCinematic();
+    // Dialogue has its own presentation clock. Freeze the entire simulation,
+    // including belts, lifts, pressure and projectile timers, while it is read.
+    // A stationary player alone would be carried into a gap by a moving belt.
+    if (this.cinematic) { this._stepCinematic(dt); return; }
     this.time += dt;
     this.enemies.beforeStep(dt);
     this.boss?.beforeStep(dt, musicTime);
+    this._startPendingCinematic();
+    if (this.cinematic) { this._stepCinematic(dt); return; }
     if (this.inputLocked) {
       move = 0; reelInput = 0; this.jumpBuffer = 0;
       this.combat.attackQueued = false; this.combat.dashQueued = false;
@@ -825,7 +935,7 @@ export class PhysicsWorld {
   }
 
   killPlayer(source = 'enemy') {
-    if (this.dead || this.won) return false;
+    if (this.dead || this.won || this.cinematic) return false;
     const p = this.player.position;
     this.death = { source, x: p.x, y: p.y, vx: this.player.velocity.x * 60, vy: this.player.velocity.y * 60, at: this.time };
     this.dead = true;
@@ -945,13 +1055,14 @@ export class PhysicsWorld {
   }
 
   exportRunState() {
-    return normaliseRunState({ hp: this.combat.hp, maxHp: this.combat.maxHp, ...this.combat.inventory, difficulty: this.difficulty.id, purchases: this.purchases, resourceRevision: this.resourceRevision, claimedParts: [...this.claimedParts], bossProgress: this.bossProgress, claimedRewards: [...this.claimedRewards] });
+    return normaliseRunState({ hp: this.combat.hp, maxHp: this.combat.maxHp, ...this.combat.inventory, difficulty: this.difficulty.id, purchases: this.purchases, resourceRevision: this.resourceRevision, claimedParts: [...this.claimedParts], seenCinematics: [...this.seenCinematics], bossProgress: this.bossProgress, claimedRewards: [...this.claimedRewards] });
   }
   applyRunState(value) {
     const run = normaliseRunState(value, this.combat.maxHp);
     this.combat.restoreResources(run);
     this.difficulty = getDifficulty(run.difficulty);
     this.claimedParts = new Set(run.claimedParts);
+    this.seenCinematics = new Set(run.seenCinematics);
     this.bossProgress = { ...run.bossProgress };
     this.purchases = run.purchases;
     this.resourceRevision = run.resourceRevision;
@@ -960,7 +1071,7 @@ export class PhysicsWorld {
   getShopState() {
     const parts = this.combat.inventory.parts;
     return { parts, items: WORKSHOP_ITEMS.map(item => {
-      const reason = this.dead || this.won ? '다음 구역에서 정비할 수 있습니다.' : this.inputLocked ? '지금은 정비할 수 없습니다.' : item.id === 'heart' && this.combat.maxHp >= 8 ? '동력통을 모두 장착했습니다.' : item.id === 'repair' && this.combat.inventory.repairKits >= 99 || item.id === 'capacitor' && this.combat.inventory.capacitors >= 99 ? '더는 보관할 수 없습니다.' : parts < item.cost ? `부품 ${item.cost - parts}개가 더 필요합니다.` : '';
+      const reason = this.dead || this.won ? '다음 구역에서 정비할 수 있습니다.' : this.inputLocked ? '지금은 정비할 수 없습니다.' : item.id === 'heart' && this.combat.maxHp >= 8 ? '장갑을 모두 보강했습니다.' : item.id === 'repair' && this.combat.inventory.repairKits >= 99 || item.id === 'capacitor' && this.combat.inventory.capacitors >= 99 ? '더는 보관할 수 없습니다.' : parts < item.cost ? `부품 ${item.cost - parts}개가 더 필요합니다.` : '';
       return { ...item, canBuy: !reason, reason };
     }) };
   }
@@ -991,6 +1102,7 @@ export class PhysicsWorld {
     for (const [id, phase] of Object.entries(current.bossProgress)) bossProgress[id] = Math.max(phase, bossProgress[id] || 1);
     return normaliseRunState({ ...resources,
       parts: economy.parts, purchases: economy.purchases, claimedParts: [...new Set([...base.claimedParts, ...current.claimedParts])],
+      seenCinematics: [...new Set([...base.seenCinematics, ...current.seenCinematics])],
       difficulty: this.difficulty.id, bossProgress });
   }
   commitReturnProgress() {
@@ -1069,6 +1181,7 @@ export class PhysicsWorld {
       combat: this.combat?.getState() || null,
       difficulty: this.difficulty.id, shop: this.getShopState(),
       enemies: this.enemies?.getState() || [],
+      cinematic: this._cinematicState(),
       inputLocked: this.inputLocked, sideRoom: !!this.level.sideRoom,
       portals: this.portals.map(portal => ({ ...portal, inRange: this._portalInRange(portal), completed: (portal.rewardIds || []).some(id => this.claimedRewards.has(id)) })),
       rewardPickups: this.rewardPickups.map(reward => ({ ...reward, available: this.rewardAvailable(reward), collected: this.claimedRewards.has(reward.id) })),
