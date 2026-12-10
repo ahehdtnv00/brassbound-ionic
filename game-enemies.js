@@ -16,8 +16,8 @@ const DEFAULTS = {
   walker: { w: 48, h: 42, hp: 2, mass: 2.6, range: 260, windup: .62, speed: 245, recovery: .9, label: '태엽보행자', topArmor: 'soft', stompBehavior: 'kill' },
   drone: { w: 58, h: 38, hp: 2, mass: 1.8, range: 360, windup: .75, speed: 310, recovery: 1.05, label: '경비드론', topArmor: 'blade', stompBehavior: 'armored' },
   turret: { w: 52, h: 58, hp: 2, mass: 7, range: 560, windup: .9, speed: 255, recovery: 1.15, label: '통제 포탑', topArmor: 'spikes', stompBehavior: 'armored' },
-  warden: { w: 104, h: 84, hp: 6, mass: 9, range: 390, windup: .95, speed: 335, recovery: 1.55, label: '운송감독관', topArmor: 'shell', stompBehavior: 'stun' },
-  observer: { w: 124, h: 76, stompWidth: 68, hp: 6, mass: 4, range: 480, windup: .95, speed: 345, recovery: 1.65, label: '관측관', topArmor: 'blade', stompBehavior: 'armored' },
+  warden: { w: 104, h: 84, hp: 6, mass: 9, range: 390, windup: .95, speed: 335, recovery: 1.55, label: '운송반장', topArmor: 'shell', stompBehavior: 'stun' },
+  observer: { w: 124, h: 76, stompWidth: 68, hp: 6, mass: 4, range: 480, windup: .95, speed: 345, recovery: 1.65, label: '감시기', topArmor: 'blade', stompBehavior: 'armored' },
 };
 
 export class EnemyDirector {
@@ -73,6 +73,17 @@ export class EnemyDirector {
       ? '화물로 돌진을 막고, 열린 장갑을 타격하세요.'
       : '급강하를 피한 뒤, 내려온 핵을 타격하세요.';
     unit.emblem = unit.kind === 'warden' ? 'freight' : 'observatory';
+    if (this.world.level.cinematics?.[unit.kind]) {
+      const queued = this.world.queueCinematic(unit.kind, {
+        actorId: unit.id, focus: () => ({ ...unit.body.position }),
+        onComplete: () => { unit.introduced = true; if (!unit.defeated) this._transition(unit, 'idle', .8); },
+      });
+      unit.introduced = !queued;
+      this._transition(unit, queued ? 'arrivalPending' : 'idle', .8);
+      this.world.combat.clearProjectiles('enemy');
+      if (queued) this.world._emit('guardianIntro', { id: unit.id, name: unit.label, x: unit.body.position.x, y: unit.body.position.y, duration: 1, mechanic: unit.mechanic, emblem: unit.emblem });
+      return;
+    }
     this._transition(unit, 'intro', unit.introDuration);
     for (const other of this.units) if (other !== unit && !other.defeated && other.active) this._transition(other, 'idle', .75);
     this.world.combat.clearProjectiles('enemy');
@@ -192,6 +203,7 @@ export class EnemyDirector {
       if (unit.stateTime >= unit.stateDuration) this._transition(unit, 'idle', .65);
       return;
     }
+    if (unit.state === 'arrivalPending') return;
     if (unit.warning) {
       unit.warning.x = p.x; unit.warning.y = p.y;
       unit.warning.progress = clamp(unit.stateTime / unit.stateDuration, 0, 1);
@@ -282,7 +294,7 @@ export class EnemyDirector {
   }
 
   afterStep() {
-    if (this.inputLocked) return;
+    if (this.inputLocked || this.world.cinematic) return;
     const playerShape = this.world.player.parts.find(part => part !== this.world.player && !part.isSensor) || this.world.player;
     const physicalContacts = new Set();
     for (const pair of this.world.engine.pairs.list) {
@@ -293,6 +305,7 @@ export class EnemyDirector {
     }
     for (const unit of this.units) {
       if (unit.defeated) continue;
+      if (unit.state === 'arrivalPending') continue;
       const p = unit.body.position;
       if (p.y > (this.world.level.height || 900) + 60) { this._defeat(unit, 'fall'); continue; }
       // The solver can leave a tiny gap after a head/underside impact. Its
@@ -301,7 +314,7 @@ export class EnemyDirector {
       const contact = solvedContact || this.M.Query.collides(unit.body, [playerShape]).length > 0;
       const topLanding = contact && this._topLanding(unit, playerShape);
       if (topLanding && this._canStomp(unit)) { this._stomp(unit); continue; }
-      if (contact && (!['stunned', 'intro'].includes(unit.state) || topLanding && !this._canStomp(unit))) {
+      if (contact && (!['stunned', 'intro', 'arrivalPending'].includes(unit.state) || topLanding && !this._canStomp(unit))) {
         const hit = this.world.combat.damagePlayer({ damage: 1, x: p.x, y: p.y, source: unit.id, knockback: { x: (Math.sign(this.world.player.position.x - p.x) || unit.facing) * 5.5, y: -4.5 } });
         if (hit && ['charge', 'dive'].includes(unit.state)) {
           if (unit.kind === 'observer') unit.shieldCharges = 0;
@@ -323,7 +336,7 @@ export class EnemyDirector {
   }
 
   _hit(unit, damage = 1, hit = {}) {
-    if (unit.defeated || this.inputLocked || this.world.time < unit.immuneUntil) return false;
+    if (unit.defeated || unit.state === 'arrivalPending' || this.inputLocked || this.world.cinematic || this.world.time < unit.immuneUntil) return false;
     if (hit.attackId && unit.lastAttackId === hit.attackId) return false;
     const exposed = this._exposed(unit);
     if (hit.kind === 'stomp' && !this._canStomp(unit)) return false;
@@ -449,7 +462,7 @@ export class EnemyDirector {
       hp: unit.hp, maxHp: unit.maxHp, active: unit.active, defeated: unit.defeated, dead: unit.defeated,
       state: unit.state, attackKind: unit.attackKind || null, stateProgress: clamp(unit.stateTime / unit.stateDuration, 0, 1), offlineTime: unit.defeated ? unit.stateTime : 0,
       vulnerable: this._exposed(unit), shielded: unit.miniboss && !this._exposed(unit), shieldCharges: unit.kind === 'observer' ? unit.shieldCharges : unit.miniboss && !this._exposed(unit) ? 1 : 0,
-      contactDanger: !unit.defeated && !['stunned', 'intro'].includes(unit.state) && !this.inputLocked,
+      contactDanger: !unit.defeated && !['stunned', 'intro', 'arrivalPending'].includes(unit.state) && !this.inputLocked && !this.world.cinematic,
       topArmor: unit.topArmor, stompable: !unit.defeated && this._canStomp(unit), topDanger: !unit.defeated && !this._canStomp(unit), stompWidth: unit.stompWidth || unit.w, stompBehavior: unit.stompBehavior,
       stompHint: unit.kind === 'warden' ? '윗판을 밟으면 잠시 장갑이 열립니다' : unit.kind === 'observer' ? this._canStomp(unit) ? '날개가 접힌 동안 밟기 가능' : '날개 칼날 위험 · 반사 또는 급강하 뒤 반격' : this._canStomp(unit) ? '위에서 밟으면 파괴' : unit.topArmor === 'spikes' ? '가시 위에 닿으면 피해' : '회전날 위에 닿으면 피해',
       visualScale: unit.visualScale || 1, hitFlash: this.world.time < unit.hitUntil, impactKind: unit.impactKind, impactFacing: unit.impactFacing,
