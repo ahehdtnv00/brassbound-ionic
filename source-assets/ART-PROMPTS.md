@@ -4,7 +4,7 @@ Created with the built-in image generation tool. Original RGBA outputs are prese
 
 ## Character atlas
 
-File: `repairer-atlas-original.png`; runtime copy: `../dist/assets/repairer-atlas.png`.
+File: `repairer-atlas-original.png`; runtime copy: `../assets/repairer-atlas.png`.
 
 Use case: stylized-concept.
 Asset type: production-ready transparent pixel-art CHARACTER ANIMATION ATLAS for an original 2D side-scrolling game called BRASSBOUND.
@@ -15,7 +15,7 @@ BACKGROUND: genuine full transparency alpha including space between sprites. No 
 
 ## Object atlas
 
-File: `objects-atlas-original.png`; runtime copy: `../dist/assets/objects-atlas.png`.
+File: `objects-atlas-original.png`; runtime copy: `../assets/objects-atlas.png`.
 
 Use case: stylized-concept.
 Asset type: production-ready transparent pixel-art OBJECT ATLAS for an original 2D side-scrolling physics game BRASSBOUND, an abandoned giant clock tower.

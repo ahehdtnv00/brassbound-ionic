@@ -4,7 +4,7 @@ Created with the built-in OpenAI imagegen tool, with transparent_background: tru
 
 ## Inner boss: The Second Hand
 
-Original: source-assets/heart-atlas-original.png (1774 × 887). Runtime: dist/assets/heart-atlas.png. Eight frames: folded hover, spread wings, right dive, exposed heart, left wing, pendulum blade, fallen heart, cage fragment. The narrow pendulum and enamel clock-hand wings deliberately differ from the earlier squat engine shell.
+Original: source-assets/heart-atlas-original.png (1774 × 887). Runtime: assets/heart-atlas.png. Eight frames: folded hover, spread wings, right dive, exposed heart, left wing, pendulum blade, fallen heart, cage fragment. The narrow pendulum and enamel clock-hand wings deliberately differ from the earlier squat engine shell.
 
 ### Exact generation prompt
 
@@ -28,7 +28,7 @@ Constraints: genuine alpha transparent background everywhere outside sprites and
 
 ## Enemies and two foremen
 
-Original: source-assets/enemies-atlas-original.png (1254 × 1254). Runtime: dist/assets/enemies-atlas.png. Four rows: walker, drone, turret, two distinct minibosses (Freight Warden and Observatory Keeper). The first three rows contain active, attack, vulnerable and disabled forms. Pale-teal disabled cores share the game's restored-power motif.
+Original: source-assets/enemies-atlas-original.png (1254 × 1254). Runtime: assets/enemies-atlas.png. Four rows: walker, drone, turret, two distinct minibosses (Freight Warden and Observatory Keeper). The first three rows contain active, attack, vulnerable and disabled forms. Pale-teal disabled cores share the game's restored-power motif.
 
 ### Exact generation prompt
 

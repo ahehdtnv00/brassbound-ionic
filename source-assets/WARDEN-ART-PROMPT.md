@@ -12,7 +12,7 @@ Both images were created with the built-in image generation tool. No Python or o
 - Original generation location: `/workspace/scratch/e63dda943723/generated_images/exec-5de68c9c-76d4-4644-8349-6e22d2bae9ce.png`
 - Concept dimensions: 1266 × 1242 RGBA.
 - Production original: `/workspace/scratch/e63dda943723/generated_images/exec-32f3f2d1-f5b0-4576-8aa9-73d38a20d997.png`
-- Runtime production copy: `dist/assets/warden-rig.png`
+- Runtime production copy: `assets/warden-rig.png`
 - Production dimensions: 1536 × 1024 RGBA, 3 columns × 2 rows.
 - Runtime SHA-256: `a698ea322b29b890169dcb556c692c40c432ab971c81e4148fa89735a214eb5c`.
 - Runtime bytes: 1,369,567.
@@ -21,7 +21,7 @@ The image viewer can show brown RGB around the sprites, but background sample (5
 
 ## Initial draft rig / crop contract
 
-This section preserves the initial art handoff, including its approximate attachment points. It is historical design input, not the final runtime configuration. The approved implementation is recorded in the final implementation section below and in `dist/assets/warden-rig.json`. Coordinates below are SOURCE IMAGE PIXELS. For crop-local coordinates, subtract the sourceRect x/y.
+This section preserves the initial art handoff, including its approximate attachment points. It is historical design input, not the final runtime configuration. The approved implementation is recorded in the final implementation section below and in `assets/warden-rig.json`. Coordinates below are SOURCE IMAGE PIXELS. For crop-local coordinates, subtract the sourceRect x/y.
 
 | Part | sourceRect [x,y,w,h] | Key source-pixel points |
 | --- | --- | --- |
@@ -95,7 +95,7 @@ NO text, labels, numbering, grid lines, floor, shadows, background, unrelated pa
 
 Root approved the final assembled result after viewing the actual scene at 1× and the detail crop at 4×. The approved proportions widen the torso and leg support while retaining the original generated art. The runtime review image is [warden-runtime-review.png](./warden-runtime-review.png); root owns preservation of that scene crop.
 
-The following values were read directly from the final `dist/assets/warden-rig.json` and `getWardenPose` / `_wardenTorso` renderer implementation on 2026-12-10.
+The following values were read directly from the final `assets/warden-rig.json` and `getWardenPose` / `_wardenTorso` renderer implementation on 2026-12-10.
 
 | Rig setting | Approved runtime value |
 | --- | --- |

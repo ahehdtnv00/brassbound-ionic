@@ -1,6 +1,6 @@
 # BRASSBOUND — title screen key art
 
-Generated with the built-in image generation tool. Original output preserved unchanged as `cover-original.png`; game copy at `../dist/assets/cover.png`.
+Generated with the built-in image generation tool. Original output preserved unchanged as `cover-original.png`; game copy at `../assets/cover.png`.
 
 ## Final prompt
 

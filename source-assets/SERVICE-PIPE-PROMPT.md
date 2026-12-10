@@ -5,8 +5,8 @@ Created with the built-in image generation tool on 2026-12-10 for BRASSBOUND. Th
 ## Source and runtime files
 
 - Generated source: `/workspace/scratch/e63dda943723/generated_images/exec-a808214a-d494-4593-b28b-97fc574df265.png`
-- Runtime copy: `dist/assets/service-pipe.png`
-- Geometry metadata: `dist/assets/service-pipe.json`
+- Runtime copy: `assets/service-pipe.png`
+- Geometry metadata: `assets/service-pipe.json`
 - Source dimensions: 1531 × 1027, RGBA; alpha range 0–255.
 - SHA-256: `c8464c3b62a3d3ef3aaff4acb91060435684658f70597b6dc64ae1b678c587c3`
 - The generated PNG was copied byte-for-byte. The runtime crops its transparent padding with sourceRect; no painted pixels or alpha were edited.
