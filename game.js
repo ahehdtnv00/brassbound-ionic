@@ -58,6 +58,7 @@ const music = new GameMusic({ muted: save.muted, volume: save.musicVolume });
 let renderer, world, state;
 let mode = 'loading', chapterIndex = 0, elapsed = 0, lastEvent = 0;
 let previousFrame = 0, lastHud = '', nextAutoAim = 0;
+let lastTimingSample = 0;
 let respawnAt = 0, travelAt = 0;
 let pointer = null, pointerClient = null, primaryPointer = null, grappleSource = null, jumpQueued = false, interactQueued = false;
 let attackQueued = false, dashQueued = false;
@@ -770,6 +771,8 @@ function processEvents(now) {
 }
 
 function frame(now) {
+  const frameMilliseconds = Math.max(0, now - previousFrame);
+  let simulationMilliseconds = 0;
   // Matter subdivides up to 0.25 s into fixed 120 Hz steps. Keep ordinary
   // slow frames intact instead of slowing movement below ten display fps.
   const dt = Math.min(.25, Math.max(0, (now - previousFrame) / 1000 || 0));
@@ -796,7 +799,9 @@ function frame(now) {
       const clock = music.getClock('boss');
       if (clock && !clock.local) input.musicTime = clock.ready ? clock.time : 0;
     }
+    const simulationStarted = performance.now();
     state = world.update(dt, input);
+    simulationMilliseconds = performance.now() - simulationStarted;
     jumpQueued = false;
     interactQueued = false;
     pipeQueued = false;
@@ -816,7 +821,16 @@ function frame(now) {
     if (pointerClient) pointer = renderer.toWorld(pointerClient.x, pointerClient.y);
     const candidate = pointer && world.findGrappleTarget(pointer.x, pointer.y);
     const aimTarget = candidate ? { id: candidate.id, kind: candidate.kind, point: { ...candidate.point }, reach: candidate.reach } : null;
+    const renderStarted = performance.now();
     renderer.draw(state, mode === 'paused' ? 0 : dt, { pointer, aimTarget, grappleSource, mode, reducedMotion, pipeTransit });
+    if (mode === 'playing' && now - lastTimingSample >= 500) {
+      // Read-only diagnostics for checking real input and rendering in browsers.
+      hudData(canvas, 'frameMs', Math.round(frameMilliseconds));
+      hudData(canvas, 'renderMs', Math.round((performance.now() - renderStarted) * 10) / 10);
+      hudData(canvas, 'simulationMs', Math.round(simulationMilliseconds * 10) / 10);
+      hudData(canvas, 'visibility', document.visibilityState);
+      lastTimingSample = now;
+    }
     updateHud();
   }
   if (now >= hurtUntil) $('hit-flash').classList.remove('show');
