@@ -1,0 +1,396 @@
+{
+  "collection": "BRASSBOUND Combat Foley v4.4",
+  "creator": "BRASSBOUND — 강서준 / Joy K",
+  "license": "Original BRASSBOUND sound design; included component recordings are CC0 1.0",
+  "componentCollection": "Kenney Impact Sounds 1.0",
+  "componentSource": "https://kenney.nl/assets/impact-sounds",
+  "componentLicense": "CC0 1.0",
+  "componentLicenseFile": "KENNEY-LICENSE.txt",
+  "generation": "Deterministic original filtered-noise, inharmonic-resonance and pressure/granular layers mixed with the existing CC0 material recordings. Mono 22050Hz 16-bit PCM; high-pass28Hz; edge fades; normalized below 0.8 peak.",
+  "seed": 44420261210,
+  "files": [
+    {
+      "file": "combat-wrench-light.wav",
+      "description": "Short forward wrench whoosh with a close metal-grip rattle",
+      "duration": 0.22,
+      "sampleRate": 22050,
+      "channels": 1,
+      "bits": 16,
+      "peak": 0.77997,
+      "rms": 0.20337,
+      "dc": -0.0001411,
+      "components": [
+        "metal-step-1.wav"
+      ],
+      "sha256": "7a0a0ad10ef81a0772b01136e536251148af8e22ada69f305c7f638a269bd1e2"
+    },
+    {
+      "file": "combat-wrench-backhand.wav",
+      "description": "Lower longer return swing with a weighted handle scrape",
+      "duration": 0.28,
+      "sampleRate": 22050,
+      "channels": 1,
+      "bits": 16,
+      "peak": 0.77997,
+      "rms": 0.21296,
+      "dc": 9.9e-05,
+      "components": [
+        "metal-step-2.wav"
+      ],
+      "sha256": "0c63451441f01ab129290b25706940781cd31c9ac1f0efab3d04a77c8e500755"
+    },
+    {
+      "file": "combat-ready.wav",
+      "description": "Quiet glove, coat and grip tension before an attack",
+      "duration": 0.13,
+      "sampleRate": 22050,
+      "channels": 1,
+      "bits": 16,
+      "peak": 0.77997,
+      "rms": 0.11948,
+      "dc": -0.001227,
+      "components": [
+        "tin-latch.wav",
+        "wood-step-1.wav"
+      ],
+      "sha256": "6dd20c420ca21c44d535b3c027ccf0774e6a93c904b87acb665d0e7a165a23c9"
+    },
+    {
+      "file": "combat-kick-swish.wav",
+      "description": "Boot and coat pushing a short low air rush",
+      "duration": 0.22,
+      "sampleRate": 22050,
+      "channels": 1,
+      "bits": 16,
+      "peak": 0.77997,
+      "rms": 0.21862,
+      "dc": 9.81e-05,
+      "components": [
+        "wood-step-2.wav"
+      ],
+      "sha256": "4538b4b4da2046beb1acf9aa4243cb61b5489cd56905b99b187665ab3315ec0f"
+    },
+    {
+      "file": "combat-kick-impact.wav",
+      "description": "Dull boot impact with a short resonating metal body response",
+      "duration": 0.26,
+      "sampleRate": 22050,
+      "channels": 1,
+      "bits": 16,
+      "peak": 0.77997,
+      "rms": 0.16346,
+      "dc": 0.0020713,
+      "components": [
+        "metal-heavy-2.wav",
+        "wood-hit.wav"
+      ],
+      "sha256": "dbb2b5c993ad37ed22913049b75b4a65b8f0b5aa8cb4168b7186ac59a5ca421a"
+    },
+    {
+      "file": "combat-armor-ricochet.wav",
+      "description": "Hard angled steel deflection with a brittle skittering tail",
+      "duration": 0.37,
+      "sampleRate": 22050,
+      "channels": 1,
+      "bits": 16,
+      "peak": 0.71274,
+      "rms": 0.07311,
+      "dc": -0.0001612,
+      "components": [
+        "metal-hit-2.wav",
+        "plate-hit.wav"
+      ],
+      "sha256": "58ce889873972e258241db218c23f8cdd833d7c6697574c8d6ee85a2ef7aaedd"
+    },
+    {
+      "file": "combat-walker-ratchet.wav",
+      "description": "Small walker gearbox locking five teeth before its rush",
+      "duration": 0.52,
+      "sampleRate": 22050,
+      "channels": 1,
+      "bits": 16,
+      "peak": 0.77997,
+      "rms": 0.15775,
+      "dc": -5.08e-05,
+      "components": [
+        "metal-step-2.wav",
+        "tin-latch.wav"
+      ],
+      "sha256": "ad421163174d117fb251cc9c8336bd2292367c5b74a3568cd09d1e791a49043e"
+    },
+    {
+      "file": "combat-drone-rotor.wav",
+      "description": "Chopped rotor air accelerates into a dry bearing click",
+      "duration": 0.6,
+      "sampleRate": 22050,
+      "channels": 1,
+      "bits": 16,
+      "peak": 0.77997,
+      "rms": 0.13204,
+      "dc": 3.08e-05,
+      "components": [
+        "metal-step-1.wav"
+      ],
+      "sha256": "48963c0effe98cc87a252bbeed6435df0fb3fecab77d541b97e11d935cf3270e"
+    },
+    {
+      "file": "combat-turret-charge.wav",
+      "description": "Cannon breech and spring chamber tighten before release",
+      "duration": 0.64,
+      "sampleRate": 22050,
+      "channels": 1,
+      "bits": 16,
+      "peak": 0.77997,
+      "rms": 0.11323,
+      "dc": 1.49e-05,
+      "components": [
+        "plate-hit.wav",
+        "tin-latch.wav"
+      ],
+      "sha256": "3b94e2d069d6e4c433d13d413006a003556abc3e6a5d6ec1a37ff5f77f905bd1"
+    },
+    {
+      "file": "combat-warden-hydraulic.wav",
+      "description": "Heavy service guardian piston loads with a low pressure hiss",
+      "duration": 0.7,
+      "sampleRate": 22050,
+      "channels": 1,
+      "bits": 16,
+      "peak": 0.77997,
+      "rms": 0.14862,
+      "dc": -0.0001144,
+      "components": [
+        "plate-heavy.wav",
+        "tin-latch.wav"
+      ],
+      "sha256": "125e8a4205cd6b04dc376685b5e6d58933ef4ef6623b521a91fe6c914741f373"
+    },
+    {
+      "file": "combat-observer-wing.wav",
+      "description": "Two hinge clacks bracket the friction of sweeping cutter wings",
+      "duration": 0.62,
+      "sampleRate": 22050,
+      "channels": 1,
+      "bits": 16,
+      "peak": 0.77997,
+      "rms": 0.13736,
+      "dc": -0.0001877,
+      "components": [
+        "metal-hit-1.wav",
+        "plate-hit.wav"
+      ],
+      "sha256": "1dd9f203c8baefbb22da92f014a8422447af8667b85fbe93f62d946f5991d1ba"
+    },
+    {
+      "file": "combat-enemy-bolt.wav",
+      "description": "Compact pneumatic bolt discharge with breech clack",
+      "duration": 0.27,
+      "sampleRate": 22050,
+      "channels": 1,
+      "bits": 16,
+      "peak": 0.77936,
+      "rms": 0.10625,
+      "dc": -0.0010121,
+      "components": [
+        "metal-heavy-1.wav",
+        "tin-latch.wav"
+      ],
+      "sha256": "9f912a5979560dcd2a1ddb5b41c0f6fcc4b05e739edfa506df575e6a2e4c4322"
+    },
+    {
+      "file": "combat-enemy-cog.wav",
+      "description": "Spinning toothed projectile tears free of a mechanical launcher",
+      "duration": 0.41,
+      "sampleRate": 22050,
+      "channels": 1,
+      "bits": 16,
+      "peak": 0.77997,
+      "rms": 0.15303,
+      "dc": -2.65e-05,
+      "components": [
+        "plate-heavy.wav",
+        "tin-latch.wav"
+      ],
+      "sha256": "e2560d636221d57449872e5f4ab8b343e99f15c7f9791eceddfb3b30ef72fff7"
+    },
+    {
+      "file": "combat-mechanism-rush.wav",
+      "description": "Low motor load, rail friction and a tightly rattling rush",
+      "duration": 0.62,
+      "sampleRate": 22050,
+      "channels": 1,
+      "bits": 16,
+      "peak": 0.77997,
+      "rms": 0.18973,
+      "dc": 5.41e-05,
+      "components": [
+        "metal-heavy-2.wav",
+        "tin-latch.wav"
+      ],
+      "sha256": "22ef7981e838c0cf17f7a7624c4b98d88410569f631fc6f3ffb94ed9e73b7101"
+    },
+    {
+      "file": "combat-mechanism-turn.wav",
+      "description": "Mechanical brake scrape and reversing hinge clunk",
+      "duration": 0.4,
+      "sampleRate": 22050,
+      "channels": 1,
+      "bits": 16,
+      "peak": 0.77997,
+      "rms": 0.13762,
+      "dc": -0.0003759,
+      "components": [
+        "metal-hit-2.wav",
+        "tin-latch.wav"
+      ],
+      "sha256": "8981544edf7f1d4a92c3a554699deb15404657a53decef99c7e8ce95eb3da7b3"
+    },
+    {
+      "file": "combat-heavy-land.wav",
+      "description": "Weighty floor strike with a short resonant structure tail",
+      "duration": 0.48,
+      "sampleRate": 22050,
+      "channels": 1,
+      "bits": 16,
+      "peak": 0.77997,
+      "rms": 0.13539,
+      "dc": -9.8e-05,
+      "components": [
+        "plate-heavy.wav",
+        "stone-step-3.wav"
+      ],
+      "sha256": "2abb4ca79389acf42aa7ea76533a6e4f9e91e4e5908be956d12ff45fbf8e490f"
+    },
+    {
+      "file": "combat-core-fracture.wav",
+      "description": "Cracked energy housing, glass filament and dented brass",
+      "duration": 0.53,
+      "sampleRate": 22050,
+      "channels": 1,
+      "bits": 16,
+      "peak": 0.77997,
+      "rms": 0.09529,
+      "dc": -0.0004358,
+      "components": [
+        "glass-ping.wav",
+        "metal-hit-1.wav"
+      ],
+      "sha256": "4b6cf8f26034842f3a14d6f75d2d8ebb2ffa91250f7ce2f0f19b9a703857bf34"
+    },
+    {
+      "file": "combat-overload-charge.wav",
+      "description": "Unstable pressure and accelerating relay chatter, no musical alert",
+      "duration": 0.76,
+      "sampleRate": 22050,
+      "channels": 1,
+      "bits": 16,
+      "peak": 0.77997,
+      "rms": 0.13804,
+      "dc": -7.22e-05,
+      "components": [
+        "plate-hit.wav",
+        "tin-latch.wav"
+      ],
+      "sha256": "ead3bc9d3bac70e19c5c8bf568231ac67e204ac19691d11535ac8023716dea74"
+    },
+    {
+      "file": "combat-overload-discharge.wav",
+      "description": "Broad pressure discharge and ceramic-metal fracture",
+      "duration": 0.68,
+      "sampleRate": 22050,
+      "channels": 1,
+      "bits": 16,
+      "peak": 0.77997,
+      "rms": 0.11137,
+      "dc": 4.38e-05,
+      "components": [
+        "glass-ping.wav",
+        "plate-heavy.wav"
+      ],
+      "sha256": "80012fea0174d7a93cfa4e4bd9fc133ba6f74784f478bf3cb5dde693686e56aa"
+    },
+    {
+      "file": "combat-metal-collapse.wav",
+      "description": "Staggered falling plates, bolts and heavy structure settling",
+      "duration": 0.9,
+      "sampleRate": 22050,
+      "channels": 1,
+      "bits": 16,
+      "peak": 0.77997,
+      "rms": 0.11464,
+      "dc": -7.01e-05,
+      "components": [
+        "metal-heavy-2.wav",
+        "metal-hit-1.wav",
+        "metal-step-2.wav",
+        "plate-heavy.wav",
+        "tin-latch.wav"
+      ],
+      "sha256": "b09612e327681d4ca04d5eaa86dd5509787e4cb55553d83dbe81d3737b83d486"
+    },
+    {
+      "file": "combat-debris-warning.wav",
+      "description": "Ceiling bracket creaks and loose bolts rattle before falling",
+      "duration": 0.48,
+      "sampleRate": 22050,
+      "channels": 1,
+      "bits": 16,
+      "peak": 0.77997,
+      "rms": 0.10999,
+      "dc": -4.94e-05,
+      "components": [
+        "plate-hit.wav",
+        "tin-latch.wav"
+      ],
+      "sha256": "d3db34abedf134b74e4ddf2f75e2ddff1434b6070705970e065310f03e2ac087"
+    },
+    {
+      "file": "combat-debris-impact.wav",
+      "description": "Fallen metal hits masonry and scatters small fast fragments",
+      "duration": 0.5,
+      "sampleRate": 22050,
+      "channels": 1,
+      "bits": 16,
+      "peak": 0.77997,
+      "rms": 0.09663,
+      "dc": -0.000512,
+      "components": [
+        "metal-heavy-1.wav",
+        "plate-hit.wav",
+        "stone-step-2.wav"
+      ],
+      "sha256": "aa99a4916a7fd338caaadcb57cad2ee10e9653e133b1025c55f2785c4f7f0c66"
+    },
+    {
+      "file": "combat-fall-wind.wav",
+      "description": "Falling coat and accelerating air with one distant equipment rattle",
+      "duration": 0.72,
+      "sampleRate": 22050,
+      "channels": 1,
+      "bits": 16,
+      "peak": 0.77997,
+      "rms": 0.19302,
+      "dc": -0.0001137,
+      "components": [
+        "metal-step-2.wav"
+      ],
+      "sha256": "e8c04b9ee2cc8dab130c70d983a36b60ac8cd066ae6c971c47ba12dd300b0acd"
+    },
+    {
+      "file": "combat-player-death.wav",
+      "description": "Repairer equipment crumples and settles without a descending beep",
+      "duration": 0.58,
+      "sampleRate": 22050,
+      "channels": 1,
+      "bits": 16,
+      "peak": 0.77997,
+      "rms": 0.12088,
+      "dc": -0.0003924,
+      "components": [
+        "metal-heavy-2.wav",
+        "wood-hit.wav"
+      ],
+      "sha256": "3c9c0027dbbe3629ace3c82c9e7002f1e25be7f00dda70d3959f182371e2709a"
+    }
+  ]
+}
