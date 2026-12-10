@@ -1,0 +1,159 @@
+{
+  "image": "heart-atlas.png",
+  "width": 1774,
+  "height": 887,
+  "columns": 4,
+  "rows": 2,
+  "cellFrames": [
+    {
+      "index": 0,
+      "name": "folded-hover",
+      "sourceRect": [
+        99,
+        6,
+        214,
+        430
+      ],
+      "opaqueBounds": [
+        0,
+        0,
+        214,
+        430
+      ],
+      "coreAnchor": [
+        0.5,
+        0.39
+      ]
+    },
+    {
+      "index": 1,
+      "name": "spread-wings",
+      "sourceRect": [
+        358,
+        9,
+        508,
+        426
+      ],
+      "opaqueBounds": [
+        0,
+        0,
+        508,
+        426
+      ],
+      "coreAnchor": [
+        0.5,
+        0.39
+      ]
+    },
+    {
+      "index": 2,
+      "name": "right-dive",
+      "sourceRect": [
+        910,
+        111,
+        388,
+        281
+      ],
+      "opaqueBounds": [
+        0,
+        0,
+        388,
+        281
+      ],
+      "coreAnchor": [
+        0.57,
+        0.47
+      ]
+    },
+    {
+      "index": 3,
+      "name": "exposed-heart",
+      "sourceRect": [
+        1324,
+        10,
+        434,
+        426
+      ],
+      "opaqueBounds": [
+        0,
+        0,
+        434,
+        426
+      ],
+      "coreAnchor": [
+        0.5,
+        0.43
+      ]
+    },
+    {
+      "index": 4,
+      "name": "left-wing",
+      "sourceRect": [
+        33,
+        540,
+        424,
+        249
+      ],
+      "opaqueBounds": [
+        0,
+        0,
+        424,
+        249
+      ],
+      "coreAnchor": null
+    },
+    {
+      "index": 5,
+      "name": "pendulum-blade",
+      "sourceRect": [
+        618,
+        471,
+        81,
+        396
+      ],
+      "opaqueBounds": [
+        0,
+        0,
+        81,
+        396
+      ],
+      "coreAnchor": null
+    },
+    {
+      "index": 6,
+      "name": "fallen-heart",
+      "sourceRect": [
+        871,
+        591,
+        498,
+        183
+      ],
+      "opaqueBounds": [
+        0,
+        0,
+        498,
+        183
+      ],
+      "coreAnchor": null
+    },
+    {
+      "index": 7,
+      "name": "cage-fragment",
+      "sourceRect": [
+        1450,
+        535,
+        248,
+        263
+      ],
+      "opaqueBounds": [
+        0,
+        0,
+        248,
+        263
+      ],
+      "coreAnchor": null
+    }
+  ],
+  "transparentBackground": true,
+  "notes": "Untouched generated original with genuine alpha. Content rectangles use the connected opaque sprite region; runtime drawImage crops, not edited or resized source images. Images were generated with OpenAI built-in imagegen. Original wing/wreck artwork extends beyond nominal equal cells, so content crops preserve every blade."
+}

@@ -1,0 +1,267 @@
+{
+  "image": "enemies-atlas.png",
+  "width": 1254,
+  "height": 1254,
+  "columns": 4,
+  "rows": 4,
+  "cellFrames": [
+    {
+      "index": 0,
+      "name": "walker-idle",
+      "sourceRect": [
+        23,
+        43,
+        255,
+        217
+      ],
+      "opaqueBounds": [
+        0,
+        0,
+        255,
+        217
+      ]
+    },
+    {
+      "index": 1,
+      "name": "walker-charge",
+      "sourceRect": [
+        322,
+        53,
+        297,
+        201
+      ],
+      "opaqueBounds": [
+        0,
+        0,
+        297,
+        201
+      ]
+    },
+    {
+      "index": 2,
+      "name": "walker-exposed",
+      "sourceRect": [
+        644,
+        56,
+        264,
+        201
+      ],
+      "opaqueBounds": [
+        0,
+        0,
+        264,
+        201
+      ]
+    },
+    {
+      "index": 3,
+      "name": "walker-wreck",
+      "sourceRect": [
+        949,
+        139,
+        295,
+        120
+      ],
+      "opaqueBounds": [
+        0,
+        0,
+        295,
+        120
+      ]
+    },
+    {
+      "index": 4,
+      "name": "drone-hover",
+      "sourceRect": [
+        10,
+        375,
+        294,
+        183
+      ],
+      "opaqueBounds": [
+        0,
+        0,
+        294,
+        183
+      ]
+    },
+    {
+      "index": 5,
+      "name": "drone-dive",
+      "sourceRect": [
+        342,
+        382,
+        270,
+        174
+      ],
+      "opaqueBounds": [
+        0,
+        0,
+        270,
+        174
+      ]
+    },
+    {
+      "index": 6,
+      "name": "drone-exposed",
+      "sourceRect": [
+        640,
+        375,
+        287,
+        182
+      ],
+      "opaqueBounds": [
+        0,
+        0,
+        287,
+        182
+      ]
+    },
+    {
+      "index": 7,
+      "name": "drone-wreck",
+      "sourceRect": [
+        973,
+        439,
+        263,
+        108
+      ],
+      "opaqueBounds": [
+        0,
+        0,
+        263,
+        108
+      ]
+    },
+    {
+      "index": 8,
+      "name": "turret-idle",
+      "sourceRect": [
+        30,
+        670,
+        262,
+        195
+      ],
+      "opaqueBounds": [
+        0,
+        0,
+        262,
+        195
+      ]
+    },
+    {
+      "index": 9,
+      "name": "turret-fire",
+      "sourceRect": [
+        344,
+        670,
+        264,
+        195
+      ],
+      "opaqueBounds": [
+        0,
+        0,
+        264,
+        195
+      ]
+    },
+    {
+      "index": 10,
+      "name": "turret-exposed",
+      "sourceRect": [
+        660,
+        667,
+        260,
+        198
+      ],
+      "opaqueBounds": [
+        0,
+        0,
+        260,
+        198
+      ]
+    },
+    {
+      "index": 11,
+      "name": "turret-wreck",
+      "sourceRect": [
+        973,
+        687,
+        257,
+        176
+      ],
+      "opaqueBounds": [
+        0,
+        0,
+        257,
+        176
+      ]
+    },
+    {
+      "index": 12,
+      "name": "warden-idle",
+      "sourceRect": [
+        11,
+        970,
+        303,
+        245
+      ],
+      "opaqueBounds": [
+        0,
+        0,
+        303,
+        245
+      ]
+    },
+    {
+      "index": 13,
+      "name": "warden-exposed",
+      "sourceRect": [
+        323,
+        969,
+        298,
+        244
+      ],
+      "opaqueBounds": [
+        0,
+        0,
+        298,
+        244
+      ]
+    },
+    {
+      "index": 14,
+      "name": "observer-hover",
+      "sourceRect": [
+        634,
+        952,
+        302,
+        274
+      ],
+      "opaqueBounds": [
+        0,
+        0,
+        302,
+        274
+      ]
+    },
+    {
+      "index": 15,
+      "name": "observer-exposed",
+      "sourceRect": [
+        945,
+        949,
+        281,
+        276
+      ],
+      "opaqueBounds": [
+        0,
+        0,
+        281,
+        276
+      ]
+    }
+  ],
+  "transparentBackground": true,
+  "notes": "Untouched generated original with genuine alpha. Content rectangles use the connected opaque sprite region; runtime drawImage crops, not edited or resized source images. Images were generated with OpenAI built-in imagegen."
+}
