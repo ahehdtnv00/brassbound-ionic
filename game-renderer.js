@@ -32,6 +32,12 @@ export class GameRenderer {
     this.bossOpen = 0;
     this.bossHitFlash = 0;
     this.bossStagger = 0;
+    this.shellSnapshot = null;
+    this.playerAfterimages = [];
+    this.heartAfterimages = [];
+    this.combatSeenAt = -1;
+    this.enemyMemory = new Map();
+    this.victoryTime = 0;
     this.resize();
   }
 
@@ -58,6 +64,12 @@ export class GameRenderer {
     this.bossOpen = 0;
     this.bossHitFlash = 0;
     this.bossStagger = 0;
+    this.shellSnapshot = null;
+    this.playerAfterimages.length = 0;
+    this.heartAfterimages.length = 0;
+    this.enemyMemory.clear();
+    this.combatSeenAt = -1;
+    this.victoryTime = 0;
     const spawn = level?.spawn || { x: 130, y: 564 };
     this.camera.x = spawn.x - this.width * .34;
     this.camera.y = level?.boss ? 0 : spawn.y - 540;
@@ -109,6 +121,7 @@ export class GameRenderer {
     this.clock += animationStep;
     this.runDistance += Math.abs(state.player.vx) * animationStep;
     this._bossEffects(state.boss, animationStep);
+    this._combatEffects(state, animationStep);
     this._follow(state.player, step);
     this.shakeAmount *= Math.exp(-18 * step);
     const shaken = this.reducedMotion ? 0 : this.shakeAmount;
@@ -128,7 +141,7 @@ export class GameRenderer {
     this._pitDepth();
     this._bossBody(state.boss);
     for (const lift of state.lifts || []) this._liftRails(lift);
-    const steamJets = [...(state.steamJets || []), ...(state.boss?.steamJets || [])];
+    const steamJets = [...(state.steamJets || []), ...(state.boss?.steamJets || []).map(jet => ({ ...jet, danger: true }))];
     for (const jet of steamJets) this._steamSupply(jet);
     for (const joint of state.joints || []) this._chain(joint.a, joint.b, false);
     for (const anchor of state.anchors || []) {
@@ -149,6 +162,7 @@ export class GameRenderer {
     for (const plate of state.plates || []) this._plate(plate);
     for (const body of state.bodies || []) if (!body.isStatic) this._body(body);
     this._bossPistons(state.boss);
+    for (const enemy of state.enemies || []) this._enemy(enemy);
     this._puzzleClues(state);
     for (const lever of state.levers || []) if (lever.kind !== 'bossValve') this._lever(lever, state.player, playing, state);
     this._bossNodes(state.boss);
@@ -156,7 +170,11 @@ export class GameRenderer {
     for (const anchor of state.anchors || []) if (anchor.kind !== 'bossCore') this._anchor(anchor, state);
     for (const core of state.collectibles || []) if (!core.collected) this._core(core);
     this._rope(state.rope);
+    this._dashAfterimages();
     this._player(state.player, state.rope, state.dead);
+    this._wrench(state.player, state.combat?.attack);
+    this._projectiles(state.combat?.projectiles || []);
+    this._enemyWarnings(state.enemies || []);
     this._bossWarnings(state.boss);
     this._particles(animationStep);
     if (playing && options.pointer) this._aim(options.pointer, state, options.aimTarget);
@@ -174,7 +192,7 @@ export class GameRenderer {
     if (this.level.boss) {
       const boss = this.lastState?.boss || this.level.boss;
       const next = (boss.nodes || []).find(node => node.next);
-      const focus = boss.core?.open || boss.staggered ? boss.core.x : next?.x ?? boss.x;
+      const focus = boss.stage === 'heart' || boss.stage === 'hatching' || boss.core?.open || boss.staggered ? boss.core.x : next?.x ?? boss.x;
       const offset = Math.abs(focus - player.x) < this.width - 120 ? (focus - player.x) * .45 : clamp(focus - player.x, -this.width * .35, this.width * .35) * .3;
       const composed = player.x + offset - this.width / 2;
       return { x: clamp(clamp(composed, player.x - this.width * .82, player.x - this.width * .18), 0, maxX), y: 0 };
@@ -210,6 +228,19 @@ export class GameRenderer {
       const x = clamp((this.width - w) / 2 - parallaxX, this.width - w, 0);
       const y = clamp((this.height - h) * .4 - this.camera.y * .06, this.height - h, 0);
       ctx.drawImage(image, Math.round(x), Math.round(y), Math.ceil(w), Math.ceil(h));
+      if (this.level.boss && this.victoryTime > 0) {
+        // These lights sit on windows in the painted distant city. They return
+        // one circuit at a time after the shared control signal is released.
+        const windows = [[195,281],[204,310],[240,216],[248,220],[241,301],[264,279],[280,195],[287,194],[294,230],[300,235],[305,266],[319,244],[329,233],[354,274],[359,295],[395,270]];
+        for (let i = 0; i < windows.length; i++) {
+          const light = clamp((this.victoryTime - .12 * i) * 1.8, 0, 1);
+          if (!light) continue;
+          const wx = x + windows[i][0] / 1672 * w, wy = y + windows[i][1] / 941 * h;
+          this._glow(wx, wy, 8 * scale, `rgba(222,209,139,${light * .16})`);
+          ctx.fillStyle = `rgba(243,222,153,${light * .85})`;
+          ctx.fillRect(Math.round(wx), Math.round(wy), Math.max(1, Math.round(2 * scale)), Math.max(2, Math.round(4 * scale)));
+        }
+      }
     }
     // A quiet painted background allows the solid stage to remain legible.
     ctx.fillStyle = openSky ? 'rgba(7,20,28,.22)' : 'rgba(5,17,25,.24)';
@@ -289,6 +320,190 @@ export class GameRenderer {
       ctx.strokeStyle = '#a18b5d'; ctx.lineWidth = 2; ctx.strokeRect(-w / 2 + 1, -h / 2 + 1, w - 2, h - 2);
     }
     ctx.restore();
+  }
+
+  _atlasSprite(key, index, x, y, w, h, angle = 0, mirror = false, anchor = null) {
+    const image = this.assets[key], frame = this.assets[`${key}Meta`]?.cellFrames?.[index];
+    if (!ready(image) || !frame) return;
+    const source = frame.sourceRect, bounds = frame.opaqueBounds;
+    const ctx = this.ctx, origin = anchor || [.5, .5];
+    ctx.save(); ctx.translate(Math.round(x), Math.round(y));
+    if (angle) ctx.rotate(angle);
+    if (mirror) ctx.scale(-1, 1);
+    ctx.drawImage(image, source[0] + bounds[0], source[1] + bounds[1], bounds[2], bounds[3], -w * origin[0], -h * origin[1], w, h);
+    ctx.restore();
+  }
+
+  _controlMark(x, y, size, color) {
+    const ctx = this.ctx;
+    ctx.save(); ctx.translate(Math.round(x), Math.round(y));
+    ctx.strokeStyle = '#132029'; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.arc(0, 0, size * .42, 0, TAU); ctx.stroke();
+    ctx.strokeStyle = color; ctx.lineWidth = 1.5; ctx.stroke();
+    ctx.fillStyle = color; ctx.fillRect(-1, -size * .34, 2, size * .42);
+    ctx.fillRect(-size * .19, size * .05, size * .2, 2);
+    ctx.fillRect(-2, -2, 4, 4);
+    ctx.restore();
+  }
+
+  _combatEffects(state, dt) {
+    if (state.boss?.defeated) this.victoryTime += dt;
+    const age = list => {
+      for (const item of list) item.life -= dt;
+      return list.filter(item => item.life > 0);
+    };
+    this.playerAfterimages = age(this.playerAfterimages);
+    this.heartAfterimages = age(this.heartAfterimages);
+    if (this.reducedMotion) {
+      this.playerAfterimages.length = 0; this.heartAfterimages.length = 0;
+    } else if (dt > 0) {
+      if (state.combat?.dash?.active) this.playerAfterimages.push({ ...state.player, life: .14 });
+      const boss = state.boss;
+      if (boss?.stage === 'heart' && boss.attackState === 'active' && ['dive', 'orbit'].includes(boss.pattern)) {
+        this.heartAfterimages.push({ ...boss, core: { ...boss.core }, life: .15 });
+      }
+      if (this.playerAfterimages.length > 5) this.playerAfterimages.shift();
+      if (this.heartAfterimages.length > 4) this.heartAfterimages.shift();
+    }
+    if (state.time === this.combatSeenAt) return;
+    this.combatSeenAt = state.time;
+    for (const enemy of state.enemies || []) {
+      const previous = this.enemyMemory.get(enemy.id);
+      if (previous && enemy.hp < previous.hp) {
+        this.burst(enemy.x, enemy.y, enemy.defeated ? '#9ed0ba' : '#dfbb7c', enemy.defeated ? 11 : 5, enemy.miniboss ? .8 : .45);
+      }
+      this.enemyMemory.set(enemy.id, { hp: enemy.hp, defeated: enemy.defeated });
+    }
+    for (const event of state.events || []) {
+      if (event.type === 'parry') this.burst(event.x, event.y, '#e5f1d7', 9, .7);
+      else if (event.type === 'armorHit') this.burst(event.x, event.y, '#b8a888', 5, .35);
+    }
+  }
+
+  _enemy(enemy) {
+    if (!this._visible(enemy.x, enemy.y, enemy.w + 80, enemy.h + 100)) return;
+    const ctx = this.ctx, kind = enemy.kind || enemy.type;
+    const recovering = enemy.state === 'recover' || enemy.state === 'stunned';
+    let frame = ({ walker: 0, drone: 4, turret: 8, warden: 12, observer: 14 })[kind] ?? 0;
+    const base = frame;
+    if (enemy.defeated) frame += frame < 12 ? 3 : 1;
+    else if (frame < 12) {
+      if (recovering || enemy.hitFlash) frame += 2;
+      else if (['charge', 'dive', 'fire'].includes(enemy.state)) frame += 1;
+      else if (kind === 'walker' && enemy.state === 'patrol' && !this.reducedMotion && Math.floor(this.clock * 8) % 2) frame += 1;
+    } else if (recovering || enemy.hitFlash) frame += 1;
+    const flying = kind === 'drone' || kind === 'observer';
+    const w = enemy.w * (kind === 'observer' ? 1.09 : 1.05);
+    const h = enemy.h * (kind === 'observer' ? 1.3 : 1.04);
+    const deadH = frame < 12 ? h * (base === 8 ? .9 : .52) : h * .75;
+    const height = enemy.defeated ? deadH : h;
+    let y = enemy.y + enemy.h / 2 - height / 2;
+    if (enemy.defeated && flying) {
+      const below = (this.level.solids || []).filter(body => enemy.x >= body.x - body.w / 2 && enemy.x <= body.x + body.w / 2 && body.y - body.h / 2 >= enemy.y + enemy.h / 2 - 2).sort((a, b) => a.y - a.h / 2 - (b.y - b.h / 2))[0];
+      const floor = below ? below.y - below.h / 2 : this.level.height + 100;
+      y = Math.min(floor - height / 2, y + 450 * Math.pow(enemy.offlineTime || 0, 2));
+    }
+    if (!flying || enemy.defeated) {
+      ctx.fillStyle = 'rgba(3,10,14,.35)'; ctx.beginPath(); ctx.ellipse(enemy.x, y + height / 2 + 1, w * .44, 3, 0, 0, TAU); ctx.fill();
+    }
+    ctx.save();
+    if (enemy.defeated) ctx.globalAlpha = .75;
+    this._atlasSprite('enemies', frame, enemy.x, y, w, height, enemy.defeated ? (enemy.angle || 0) : (enemy.angle || 0) * .5, enemy.facing < 0);
+    ctx.restore();
+    if (enemy.defeated) {
+      if (enemy.miniboss) this._controlMark(enemy.x + (enemy.facing < 0 ? -1 : 1) * w * .13, y - height * .1, 9, '#a8d6bc');
+      this._glow(enemy.x, y, w * .25, 'rgba(137,206,176,.08)');
+      return;
+    }
+    const warning = enemy.state === 'windup';
+    const color = recovering ? '#bce1bd' : warning ? '#f1c08b' : '#bd6d43';
+    if (enemy.miniboss) {
+      this._controlMark(enemy.x, y - h * .16, 15, color);
+      // Rivet lamps on the housing, never a floating nameplate or health bar.
+      const count = Math.min(8, enemy.maxHp || 6);
+      for (let i = 0; i < count; i++) {
+        ctx.fillStyle = i < enemy.hp ? '#c9b47c' : '#253a3c';
+        ctx.fillRect(enemy.x - count * 3 + i * 6, y + h * .27, 3, 2);
+      }
+    }
+    if (warning) this._glow(enemy.x + (flying ? 0 : enemy.facing * w * .29), y - 2, 19, `rgba(231,155,92,${.08 + (enemy.warning?.progress || 0) * .15})`);
+    if (enemy.hitFlash) this._glow(enemy.x, y, w * .55, 'rgba(246,223,161,.18)');
+  }
+
+  _enemyWarnings(enemies) {
+    const ctx = this.ctx;
+    for (const enemy of enemies) {
+      const warning = enemy.warning;
+      if (!warning || enemy.defeated || !this._visible(enemy.x, enemy.y, 450, 300)) continue;
+      const dx = warning.toX - warning.x, dy = warning.toY - warning.y;
+      const length = Math.max(1, Math.hypot(dx, dy)), p = clamp(warning.progress || 0, 0, 1);
+      ctx.save(); ctx.strokeStyle = `rgba(224,161,110,${.20 + p * .3})`; ctx.lineWidth = 1;
+      ctx.setLineDash([4, 8]);
+      ctx.beginPath(); ctx.moveTo(warning.x + dx / length * enemy.w * .4, warning.y + dy / length * enemy.w * .4);
+      ctx.lineTo(warning.toX, warning.toY); ctx.stroke(); ctx.setLineDash([]);
+      const r = warning.kind === 'dive' ? enemy.w * .45 : 8;
+      ctx.beginPath(); ctx.arc(warning.toX, warning.toY, r, -.8, .8); ctx.arc(warning.toX, warning.toY, r, Math.PI - .8, Math.PI + .8); ctx.stroke();
+      ctx.fillStyle = '#e1b77f';
+      for (let i = 0; i < 3; i++) if (p >= i / 3) ctx.fillRect(enemy.x - 8 + i * 6, enemy.y - enemy.h / 2 - 7, 3, 2);
+      ctx.restore();
+    }
+  }
+
+  _dashAfterimages() {
+    for (const ghost of this.playerAfterimages) this._player(ghost, null, false, ghost.life / .14 * .19, 2);
+  }
+
+  _wrench(player, attack) {
+    if (!attack || !this._visible(player.x, player.y, 200, 180)) return;
+    const ctx = this.ctx, progress = clamp(attack.progress, 0, 1), facing = attack.facing || player.facing || 1;
+    const angle = -.82 + progress * 1.75;
+    ctx.save(); ctx.translate(player.x + facing * 8, player.y - 5); ctx.scale(facing, 1);
+    if (attack.active) {
+      ctx.strokeStyle = attack.parry ? 'rgba(235,239,197,.42)' : 'rgba(209,183,125,.27)'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(0, 0, 76, Math.max(-.82, angle - .55), angle); ctx.stroke();
+    }
+    ctx.rotate(angle);
+    ctx.fillStyle = '#25313a'; ctx.fillRect(4, -4, 23, 8);
+    ctx.fillStyle = '#8c593f'; ctx.fillRect(7, -3, 17, 5);
+    ctx.fillStyle = '#bea16c'; ctx.fillRect(21, -5, 10, 10);
+    ctx.fillStyle = '#14232a'; ctx.fillRect(28, -4, 35, 8);
+    ctx.fillStyle = '#95a49e'; ctx.fillRect(28, -2, 35, 5);
+    ctx.fillStyle = '#e0cf9c'; ctx.fillRect(29, -2, 32, 1);
+    ctx.fillStyle = '#26383b'; ctx.fillRect(59, -9, 12, 18);
+    ctx.fillStyle = '#c2b280'; ctx.fillRect(60, -8, 12, 5); ctx.fillRect(60, 3, 12, 5); ctx.fillRect(59, -4, 5, 9);
+    ctx.fillStyle = '#e2d5a9'; ctx.fillRect(62, -8, 9, 1); ctx.fillRect(62, 3, 9, 1);
+    ctx.restore();
+  }
+
+  _projectiles(projectiles) {
+    const ctx = this.ctx;
+    for (const shot of projectiles) {
+      if (!this._visible(shot.x, shot.y, 80, 80)) continue;
+      const friendly = shot.team === 'player' || shot.reflected;
+      const color = friendly ? '#bde7cd' : '#e5ab77';
+      if (shot.kind === 'shockwave') {
+        const w = shot.w || 46, h = shot.h || 28, dir = Math.sign(shot.vx) || 1;
+        ctx.save(); ctx.translate(shot.x, shot.y); ctx.scale(dir, 1);
+        ctx.fillStyle = 'rgba(209,157,95,.12)';
+        ctx.beginPath(); ctx.moveTo(-w / 2, h / 2); ctx.lineTo(w / 2, h / 2); ctx.lineTo(w * .22, -h / 2); ctx.lineTo(-w * .14, -h * .24); ctx.closePath(); ctx.fill();
+        ctx.strokeStyle = '#dbb780'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(-w * .4, h * .2); ctx.lineTo(-w * .1, -h * .12); ctx.lineTo(w * .14, -h * .42); ctx.lineTo(w * .4, h * .4); ctx.stroke();
+        ctx.fillStyle = '#b18a55'; ctx.fillRect(-w / 2, h / 2 - 3, w, 3);
+        ctx.restore(); continue;
+      }
+      const r = shot.r || 8, length = Math.max(1, Math.hypot(shot.vx || 0, shot.vy || 0));
+      const dx = (shot.vx || 0) / length, dy = (shot.vy || 0) / length;
+      ctx.strokeStyle = friendly ? 'rgba(178,229,200,.46)' : 'rgba(210,133,84,.30)'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(shot.x - dx * (r + 3), shot.y - dy * (r + 3)); ctx.lineTo(shot.x - dx * (r + 15), shot.y - dy * (r + 15)); ctx.stroke();
+      if (shot.kind === 'cog') this._object(9, shot.x, shot.y, r * 2 + 3, r * 2 + 3, this.reducedMotion ? 0 : shot.angle || 0);
+      else {
+        ctx.save(); ctx.translate(shot.x, shot.y); ctx.rotate(Math.atan2(dy, dx));
+        ctx.fillStyle = '#17272d'; ctx.fillRect(-r, -r * .6, r * 2, r * 1.2);
+        ctx.fillStyle = '#a18456'; ctx.fillRect(-r + 1, -r * .4, r * 2 - 2, r * .8); ctx.restore();
+      }
+      ctx.fillStyle = color; ctx.fillRect(Math.round(shot.x - 2), Math.round(shot.y - 2), 4, 4);
+      if (friendly) this._glow(shot.x, shot.y, r * 2.2, 'rgba(159,222,193,.12)');
+    }
   }
 
   _cluePanel(x, y, w, h, status = '') {
@@ -384,6 +599,19 @@ export class GameRenderer {
         }
         const filled = linked.length === 1 ? Math.floor(clamp(linked[0].weight / linked[0].minMass, 0, 1) * count + .001) : linked.filter(item => item.active).length;
         this._weightSign(clue.x, clue.y, count, filled, true);
+      } else if (clue.kind === 'story' || clue.kind === 'combat') {
+        const members = (state.enemies || []).filter(enemy => clue.groupId ? enemy.groupId === clue.groupId : true);
+        const restored = !!state.boss?.defeated || members.length > 0 && members.every(enemy => enemy.defeated);
+        const ctx = this.ctx, color = restored ? '#a2d4b8' : '#bf8055';
+        this._cluePanel(clue.x, clue.y, 49, 57, restored ? 'ready' : '');
+        this._controlMark(clue.x, clue.y - 3, 27, color);
+        for (let i = 0; i < 3; i++) {
+          ctx.fillStyle = restored ? '#8aa991' : '#5c6350';
+          ctx.fillRect(clue.x - 12 + i * 9, clue.y + 17, 5, 2);
+        }
+        ctx.strokeStyle = '#2a3b3b'; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.moveTo(clue.x, clue.y + 29); ctx.lineTo(clue.x, clue.y + 45); ctx.lineTo(clue.x + 28, clue.y + 45); ctx.stroke();
+        ctx.strokeStyle = restored ? '#9cbd92' : '#795f42'; ctx.lineWidth = 1; ctx.stroke();
       }
     }
   }
@@ -491,6 +719,7 @@ export class GameRenderer {
     this.bossHitFlash = Math.max(0, this.bossHitFlash - dt * 4);
     if (!boss) { this.previousBoss = null; return; }
     const previous = this.previousBoss;
+    if (!boss.stage || boss.stage === 'shell') this.shellSnapshot = { ...boss, core: { ...boss.core }, pistons: (boss.pistons || []).map(piston => ({ ...piston })) };
     this.bossStagger += ((boss.staggered ? 1 : 0) - this.bossStagger) * (this.reducedMotion ? 1 : 1 - Math.exp(-10 * dt));
     const opening = boss.core?.open || boss.defeated ? 1 : 0;
     this.bossOpen += (opening - this.bossOpen) * (this.reducedMotion ? 1 : 1 - Math.exp(-15 * dt));
@@ -504,14 +733,14 @@ export class GameRenderer {
       });
       this.shake(2.5);
     }
-    if (previous?.id === boss.id && (boss.hp < previous.hp || boss.defeated && !previous.defeated)) {
+    if (previous?.id === boss.id && (boss.hp < previous.hp || boss.defeated && !previous.defeated || boss.stage === 'hatching' && previous.stage !== 'hatching')) {
       this.bossHitFlash = 1;
-      const count = this.reducedMotion ? 5 : boss.defeated ? 28 : 12;
+      const count = this.reducedMotion ? 5 : boss.defeated || boss.stage === 'hatching' ? 28 : 12;
       const core = boss.core || boss;
       for (let i = 0; i < count; i++) {
         const angle = Math.random() * TAU, speed = 60 + Math.random() * (boss.defeated ? 200 : 140);
         this.particles.push({
-          kind: 'boss-scrap', x: core.x, y: core.y, vx: Math.cos(angle) * speed,
+          kind: boss.stage === 'heart' || boss.stage === 'defeated' ? 'heart-scrap' : 'boss-scrap', x: core.x, y: core.y, vx: Math.cos(angle) * speed,
           vy: Math.sin(angle) * speed - 50, age: 0, life: .7 + Math.random() * .65,
           color: GOLD, size: 8 + Math.random() * 13, gravity: 260, drag: 1.2,
           angle, spin: (Math.random() - .5) * 10,
@@ -521,7 +750,7 @@ export class GameRenderer {
       this.shake(boss.defeated ? 6 : 3.5);
     }
     if (this.particles.length > 120) this.particles.splice(0, this.particles.length - 120);
-    this.previousBoss = { id: boss.id, hp: boss.hp, defeated: boss.defeated, charged: (boss.nodes || []).filter(node => node.charged).map(node => node.id) };
+    this.previousBoss = { id: boss.id, hp: boss.hp, stage: boss.stage, defeated: boss.defeated, charged: (boss.nodes || []).filter(node => node.charged).map(node => node.id) };
   }
 
   _bossArm(boss, piston, index) {
@@ -547,9 +776,100 @@ export class GameRenderer {
   }
 
   _bossBody(boss) {
+    if (!boss) return;
+    if (boss.stage === 'heart' || boss.stage === 'defeated') {
+      this._shellWreck(boss);
+      for (const ghost of this.heartAfterimages) {
+        this.ctx.save(); this.ctx.globalAlpha = ghost.life / .15 * .12;
+        this._heartBody(ghost, false); this.ctx.restore();
+      }
+      this._heartBody(boss);
+      return;
+    }
+    if (boss.stage !== 'hatching') { this._shellBody(boss); return; }
+    const ctx = this.ctx, progress = clamp(boss.transitionProgress || 0, 0, 1);
+    const sx = boss.shellX ?? boss.x, sy = boss.shellY ?? boss.y;
+    const shell = this.shellSnapshot || { ...boss, x: sx, y: sy, w: boss.shellW || 560, h: boss.shellH || 540 };
+    const opened = clamp((progress - .18) / .70, 0, 1), eased = opened * opened * (3 - 2 * opened);
+    this._glow(sx, sy, 240, `rgba(204,228,181,${Math.sin(progress * Math.PI) * .19})`);
+    for (const side of [-1, 1]) {
+      ctx.save();
+      ctx.translate(sx + side * eased * (this.reducedMotion ? 65 : 205), sy + eased * (this.reducedMotion ? 18 : 145));
+      ctx.rotate(this.reducedMotion ? 0 : side * eased * .23); ctx.translate(-sx, -sy);
+      ctx.beginPath(); ctx.rect(side < 0 ? sx - 900 : sx, sy - 600, 900, 1400); ctx.clip();
+      ctx.globalAlpha = 1 - clamp((progress - .72) / .28, 0, 1) * .9;
+      this._shellBody({ ...shell, hp: 0, defeated: false, core: { ...shell.core, x: sx, y: sy, open: false } });
+      ctx.restore();
+    }
+    if (progress > .35) {
+      ctx.save(); ctx.globalAlpha = clamp((progress - .35) / .40, 0, 1);
+      this._heartBody({ ...boss, stage: 'heart', x: sx, y: sy, w: 112, h: 220, visualW: 370, visualH: 280, pattern: 'recover', attackState: 'waiting', bodyAngle: 0, core: { ...boss.core, x: sx, y: sy + 8, open: false } });
+      ctx.restore();
+    }
+    if (progress > .78) { ctx.save(); ctx.globalAlpha = clamp((progress - .78) / .22, 0, 1); this._shellWreck(boss); ctx.restore(); }
+  }
+
+  _shellWreck(boss) {
+    const x = boss.shellX ?? 900, floor = (boss.shellY ?? 350) + (boss.shellH ?? 540) / 2;
+    const ctx = this.ctx;
+    ctx.save(); ctx.globalAlpha *= .68;
+    this._bossSprite(7, x - 225, floor - 29, 162, 103, -.28);
+    this._bossSprite(7, x + 230, floor - 21, 145, 91, .32, true);
+    this._bossSprite(6, x - 295, floor + 5, 87, 87, .38);
+    this._bossSprite(4, x + 295, floor - 6, 29, 119, 1.28);
+    ctx.restore();
+  }
+
+  _bossMusicLight(boss) {
+    if (this.reducedMotion || boss.defeated) return .35;
+    const energy = clamp(Number.isFinite(boss.musicEnergy) ? boss.musicEnergy : .4, 0, 1);
+    const accent = clamp(Number.isFinite(boss.beatAccent) ? boss.beatAccent : .5, 0, 1);
+    const beat = Math.pow(1 - clamp(boss.beatPhase || 0, 0, 1), 3);
+    // Only small lamps react to the analysed track; world exposure stays fixed.
+    return energy * .55 + accent * beat * .45;
+  }
+
+  _heartBody(boss, details = true) {
+    const ctx = this.ctx, core = boss.core || boss;
+    const defeated = boss.stage === 'defeated' || boss.defeated;
+    if (defeated) {
+      const floor = (boss.shellY ?? 350) + (boss.shellH ?? 540) / 2;
+      const fall = this.reducedMotion ? 1 : clamp(this.victoryTime / 1.2, 0, 1);
+      const y = boss.y + (floor - 42 - boss.y) * fall * fall;
+      this._atlasSprite('heart', 6, boss.x, y, 230, 84);
+      if (details) this._glow(boss.x - 20, y - 3, 48, 'rgba(157,225,189,.1)');
+      return;
+    }
+    const attacking = boss.attackState === 'active' && ['dive', 'orbit'].includes(boss.pattern);
+    const exposed = !!core.open;
+    const frame = exposed ? 3 : attacking ? 2 : boss.pattern === 'barrage' || boss.attackState === 'warning' ? 1 : 0;
+    const meta = this.assets.heartMeta?.cellFrames?.[frame];
+    const width = (boss.visualW || 370) * [214 / 508, 1, 388 / 508, 434 / 508][frame];
+    const height = (boss.visualH || 280) * (frame === 2 ? 281 / 426 : 1);
+    const angle = this.reducedMotion ? 0 : (boss.bodyAngle || 0);
+    const mirror = frame === 2 && angle < -.015;
+    this._atlasSprite('heart', frame, core.x, core.y, width, height, angle, mirror, meta?.coreAnchor || [.5, .4]);
+    if (!details) return;
+    const musicLight = this._bossMusicLight(boss);
+    const color = exposed ? '#c7edcf' : '#e6b579';
+    this._controlMark(core.x, core.y, exposed ? 22 : 13, color);
+    if (!exposed) this._glow(core.x, core.y, 39, `rgba(230,181,121,${.025 + musicLight * .035})`);
+    if (exposed) {
+      this._glow(core.x, core.y, 70, `rgba(174,229,197,${.11 + musicLight * .045})`);
+      ctx.strokeStyle = 'rgba(186,230,204,.45)'; ctx.lineWidth = 1;
+      for (const side of [-1, 1]) { ctx.beginPath(); ctx.arc(core.x, core.y, core.r + 5, side < 0 ? Math.PI - .28 : -.28, side < 0 ? Math.PI + .28 : .28); ctx.stroke(); }
+      if (core.pullProgress > 0) {
+        ctx.strokeStyle = '#f0d5a1'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(core.x, core.y, core.r + 8, -Math.PI / 2, -Math.PI / 2 + TAU * clamp(core.pullProgress, 0, 1)); ctx.stroke();
+      }
+    }
+    if (boss.hurtFlash > 0 || this.bossHitFlash > 0) this._glow(core.x, core.y, 75, `rgba(246,231,178,${Math.max(boss.hurtFlash || 0, this.bossHitFlash) * .22})`);
+  }
+
+  _shellBody(boss) {
     if (!boss || !this._visible(boss.x, boss.y, boss.w + 620, boss.h + 100)) return;
     const ctx = this.ctx, core = boss.core || { x: boss.x, y: boss.y, r: 44 };
-    const pulse = this.reducedMotion || boss.defeated || boss.staggered ? 0 : Math.pow(1 - clamp(boss.beatPhase || 0, 0, 1), 4);
+    const musicLight = this._bossMusicLight(boss);
     const color = boss.phase >= 3 ? '#d9946c' : boss.phase === 2 ? '#d2ac75' : '#c7bb88';
     const bob = this.reducedMotion ? 0 : this.bossStagger * 4 + this.bossHitFlash * 3;
     // Each hammer is the end of the engine's hydraulic arm. The wrist follows
@@ -563,9 +883,9 @@ export class GameRenderer {
       ctx.fillStyle = '#253039'; ctx.beginPath(); ctx.arc(arm.elbow.x, arm.elbow.y, 9, 0, TAU); ctx.fill();
       ctx.fillStyle = '#bba274'; ctx.fillRect(arm.elbow.x - 3, arm.elbow.y - 3, 6, 6);
     }
-    this._glow(core.x, core.y, boss.w * .52, boss.defeated ? 'rgba(156,214,179,.12)' : 'rgba(124,105,66,.065)');
+    this._glow(core.x, core.y, boss.w * .52, boss.defeated ? 'rgba(156,214,179,.12)' : `rgba(124,105,66,${.045 + musicLight * .025})`);
     ctx.save();
-    ctx.globalAlpha = boss.defeated ? .78 : 1;
+    ctx.globalAlpha *= boss.defeated ? .78 : 1;
     this._bossSprite(0, boss.x, boss.y + bob, boss.w, boss.h);
     const rotation = this.reducedMotion || boss.defeated ? 0 : ((boss.beatIndex || 0) + (boss.beatPhase || 0)) * Math.PI / 8;
     // Stagger slows the transmission instead of adding a flashing overlay.
@@ -579,6 +899,7 @@ export class GameRenderer {
       ctx.fillStyle = '#24313a'; ctx.beginPath(); ctx.arc(x, y, 13, 0, TAU); ctx.fill();
       ctx.fillStyle = boss.staggered || boss.defeated ? '#abd6b9' : color;
       ctx.fillRect(Math.round(x - 4), Math.round(y - 4), 8, 8);
+      this._glow(x, y, 22, `rgba(218,180,112,${.025 + musicLight * .025})`);
     }
     for (const side of [-1, 1]) {
       this._object(7, boss.x + side * boss.w * .31, boss.y + boss.h * .493, boss.w * .28, 18);
@@ -597,12 +918,23 @@ export class GameRenderer {
     ctx.restore();
     const diameter = core.r * 4.05;
     const exposed = core.open || boss.defeated;
-    if (exposed) this._glow(core.x, core.y, diameter * .72, `rgba(161,233,206,${.13 + pulse * .12})`);
-    this._bossSprite(exposed ? 2 : 1, core.x, core.y, diameter, diameter);
+    const face = { x: boss.x, y: boss.y };
+    const lowered = Math.max(0, core.y - face.y);
+    if (exposed) this._glow(core.x, core.y, diameter * .72, `rgba(161,233,206,${.12 + musicLight * .065})`);
+    this._bossSprite(1, face.x, face.y, diameter, diameter);
     const slide = this.bossOpen * core.r * 1.7;
     const shutterW = diameter * .53, shutterH = diameter * 1.08;
-    this._bossSprite(5, core.x - shutterW / 2 - slide, core.y, shutterW, shutterH);
-    this._bossSprite(5, core.x + shutterW / 2 + slide, core.y, shutterW, shutterH, 0, true);
+    this._bossSprite(5, face.x - shutterW / 2 - slide, face.y, shutterW, shutterH);
+    this._bossSprite(5, face.x + shutterW / 2 + slide, face.y, shutterW, shutterH, 0, true);
+    if (lowered > 10) {
+      for (const side of [-1, 1]) this._bossSprite(4, face.x + side * 27, face.y + lowered / 2, 16, lowered + 25);
+      this._object(7, core.x, core.y + 45, 111, 15);
+    }
+    if (exposed || lowered > 10) {
+      const carriage = diameter - (diameter - 102) * clamp(lowered / 90, 0, 1);
+      this._bossSprite(exposed ? 2 : 1, core.x, core.y, carriage, carriage);
+      this._controlMark(core.x, core.y, exposed ? 15 : 10, exposed ? '#d5edcc' : '#b07a4d');
+    } else this._controlMark(face.x, face.y, 16, '#c19660');
     const order = (boss.nodeOrder || []).map(id => (boss.nodes || []).find(node => node.id === id)).filter(Boolean);
     if (order.length) {
       const py = boss.y + boss.h * .35, panelWidth = 90 + order.length * 33;
@@ -630,7 +962,7 @@ export class GameRenderer {
   }
 
   _bossPistons(boss) {
-    if (!boss) return;
+    if (!boss || boss.stage && boss.stage !== 'shell') return;
     const ctx = this.ctx;
     for (const piston of boss.pistons || []) {
       if (!this._visible(piston.x, piston.y, piston.w + 60, 800)) continue;
@@ -645,23 +977,68 @@ export class GameRenderer {
         const collar = Math.round(bh * .3);
         ctx.drawImage(image, sx + bx, sy + by + collar, bw, bh - collar, piston.x - piston.w / 2, top, piston.w, piston.h);
       } else this._bossSprite(3, piston.x, piston.y, piston.w, piston.h);
-      const live = ['dropping', 'holding'].includes(piston.state) && !boss.defeated;
+      const live = ['dropping', 'holding', 'sweeping'].includes(piston.state) && !boss.defeated;
       ctx.fillStyle = live ? '#df9d67' : '#b9a77a';
       ctx.fillRect(piston.x - piston.w / 2 + 7, piston.y + piston.h / 2 - 3, piston.w - 14, 2);
     }
   }
 
   _bossWarnings(boss) {
-    if (!boss || boss.defeated) return;
+    if (!boss || boss.defeated || boss.stage === 'hatching') return;
     const ctx = this.ctx;
+    for (const warning of boss.telegraphs || []) {
+      if (warning.kind === 'slam') continue;
+      const progress = clamp(warning.progress || 0, 0, 1);
+      ctx.save(); ctx.lineWidth = 1;
+      ctx.strokeStyle = `rgba(217,161,112,${.21 + progress * .29})`;
+      ctx.fillStyle = '#d3ad79';
+      if (warning.kind === 'dive') {
+        const from = { x: warning.fromX, y: warning.fromY }, to = { x: warning.toX, y: warning.toY };
+        const dx = to.x - from.x, dy = to.y - from.y, length = Math.max(1, Math.hypot(dx, dy));
+        const nx = -dy / length, ny = dx / length, edge = (warning.w || 112) / 2;
+        ctx.setLineDash([5, 10]);
+        for (const side of [-1, 1]) {
+          ctx.beginPath(); ctx.moveTo(from.x + nx * edge * side, from.y + ny * edge * side);
+          ctx.lineTo(to.x + nx * edge * side, to.y + ny * edge * side); ctx.stroke();
+        }
+        ctx.setLineDash([]);
+        ctx.beginPath(); ctx.moveTo(to.x - edge, to.y + (warning.h || 220) / 2); ctx.lineTo(to.x + edge, to.y + (warning.h || 220) / 2); ctx.stroke();
+        const step = Math.min(length, 90 + progress * Math.max(0, length - 90));
+        const x = from.x + dx / length * step, y = from.y + dy / length * step;
+        ctx.translate(x, y); ctx.rotate(Math.atan2(dy, dx));
+        this._glyph('right', 0, 0, 18, '#dfbd86');
+      } else if (warning.kind === 'sweep' || warning.kind === 'orbit') {
+        const left = warning.x - warning.w / 2, right = warning.x + warning.w / 2;
+        const y = warning.y + warning.h / 2 - 2;
+        ctx.setLineDash([10, 16]); ctx.beginPath(); ctx.moveTo(left, y); ctx.lineTo(right, y); ctx.stroke(); ctx.setLineDash([]);
+        for (let i = 1; i <= 5; i++) this._glyph(warning.direction < 0 ? 'left' : 'right', left + warning.w * i / 6, y - 10, 13, '#c99f6c');
+        const from = warning.direction < 0 ? right : left;
+        this._glyph('down', from, y - warning.h + 7, 10, '#dbb57e');
+      } else if (warning.kind === 'volley') {
+        const dx = warning.toX - warning.x, dy = warning.toY - warning.y, length = Math.max(1, Math.hypot(dx, dy));
+        ctx.setLineDash([3, 7]); ctx.beginPath(); ctx.moveTo(warning.x, warning.y);
+        ctx.lineTo(warning.x + dx / length * Math.min(160, length), warning.y + dy / length * Math.min(160, length)); ctx.stroke(); ctx.setLineDash([]);
+        this._controlMark(warning.x, warning.y, 29, '#e4b879');
+      } else if (warning.kind === 'vent') {
+        const bottom = warning.y + warning.h / 2;
+        ctx.fillRect(warning.x - warning.w / 2, bottom - 3, warning.w, 2);
+        for (const side of [-1, 1]) {
+          ctx.beginPath(); ctx.moveTo(warning.x + side * warning.w / 2, bottom - 4);
+          ctx.lineTo(warning.x + side * warning.w / 2, bottom - 24); ctx.stroke();
+        }
+        this._glyph('down', warning.x, bottom - 35, 11, '#ddb179');
+      }
+      ctx.restore();
+    }
     for (const piston of boss.pistons || []) {
       const approachingImpact = piston.state === 'dropping' && !piston.impactEmitted;
       if (piston.state !== 'warning' && !approachingImpact) continue;
       const x = piston.targetX ?? piston.x, floor = piston.impactY ?? 620;
       const left = x - piston.w / 2;
       const progress = clamp(piston.warningProgress || 0, 0, 1);
-      const beats = Math.max(1, Math.ceil((1 - progress) * 4));
-      // A committed landing footprint makes the four-beat attack readable
+      const totalBeats = piston.warningBeats || 4;
+      const beats = Math.max(1, Math.ceil((1 - progress) * totalBeats));
+      // A committed landing footprint makes the beat warning readable
       // without painting an opaque warning rectangle over the machine.
       this._glow(x, floor - 3, piston.w * .64, `rgba(213,147,93,${.06 + progress * .09})`);
       ctx.fillStyle = '#d8a174'; ctx.fillRect(left, floor - 3, piston.w, 3);
@@ -670,12 +1047,11 @@ export class GameRenderer {
       for (let px = left + 9; px < left + piston.w - 8; px += 15) {
         ctx.beginPath(); ctx.moveTo(px, floor - 4); ctx.lineTo(px + 6, floor - 10); ctx.lineTo(px + 9, floor - 10); ctx.lineTo(px + 3, floor - 4); ctx.closePath(); ctx.fill();
       }
-      for (let i = 0; i < 4; i++) {
+      for (let i = 0; i < totalBeats; i++) {
         ctx.fillStyle = i < beats ? '#e7c18a' : '#514e3c';
-        ctx.fillRect(x - 20 + i * 12, floor - 20, 5, 5);
+        ctx.fillRect(x - (totalBeats - 1) * 6 - 2 + i * 12, floor - 20, 5, 5);
       }
-      ctx.font = '700 14px ui-monospace, monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillStyle = '#f1d7a4'; ctx.fillText(String(beats), x, floor - 30);
+      ctx.fillStyle = '#f1d7a4';
       for (const side of [-1, 1]) {
         ctx.beginPath(); ctx.moveTo(x + side * 29, floor - 34); ctx.lineTo(x + side * 29, floor - 25); ctx.lineTo(x + side * 24, floor - 29.5); ctx.closePath(); ctx.fill();
       }
@@ -855,7 +1231,7 @@ export class GameRenderer {
     // The generated valve wheel extends to the right; align the vent opening,
     // rather than the bounding box centre, with the force-column origin.
     this._mechanism(3, 8, 24, 48, 50);
-    ctx.fillStyle = jet.active ? '#cbdfcd' : '#776950';
+    ctx.fillStyle = jet.active ? jet.danger ? '#e5b07b' : '#cbdfcd' : '#776950';
     ctx.fillRect(-10, -1, 20, 2);
     ctx.restore();
     const gauge = { x: mouth.x + (direction === 'left' ? 30 : direction === 'right' ? -30 : 42), y: mouth.y + (direction === 'up' ? 20 : 39) };
@@ -878,7 +1254,7 @@ export class GameRenderer {
         vx: vector.x * speed + (vector.x ? 0 : (Math.random() - .5) * 11),
         vy: vector.y * speed + (vector.y ? 0 : (Math.random() - .5) * 11),
         age: 0, life: jet.active ? clamp(length / speed, .35, 1.7) : .35,
-        color: '#d4e3d6', size: 4 + Math.floor(Math.random() * 5), gravity: 0, drag: .1,
+        color: jet.danger ? '#dac7a4' : '#d4e3d6', size: 4 + Math.floor(Math.random() * 5), gravity: 0, drag: .1,
         opacity: jet.active ? .44 : .18,
       });
     }
@@ -1291,7 +1667,7 @@ export class GameRenderer {
     ctx.fillRect(Math.round(rope.b.x - 2), Math.round(rope.b.y - 2), 4, 4);
   }
 
-  _player(player, rope, dead) {
+  _player(player, rope, dead, opacity = 1, poseOverride = null) {
     if (!this._visible(player.x, player.y, 100, 120)) return;
     const ctx = this.ctx;
     const image = this.assets.repairer;
@@ -1299,9 +1675,10 @@ export class GameRenderer {
     if (rope) frameIndex = 7;
     else if (!player.grounded) frameIndex = player.vy < -25 ? 5 : 6;
     else if (Math.abs(player.vx) > 24) frameIndex = [1, 2, 3, 4][Math.floor(this.runDistance / 29) % 4];
+    if (poseOverride !== null) frameIndex = poseOverride;
     const frame = this.assets.repairerMeta?.cellFrames?.[frameIndex];
     const foot = player.y + player.h / 2;
-    if (player.grounded) {
+    if (player.grounded && opacity === 1) {
       ctx.fillStyle = 'rgba(3,9,13,.42)';
       ctx.beginPath(); ctx.ellipse(player.x, foot + 1, 18, 3, 0, 0, TAU); ctx.fill();
     }
@@ -1312,8 +1689,8 @@ export class GameRenderer {
       ctx.save();
       ctx.translate(Math.round(player.x), Math.round(foot));
       ctx.scale(player.facing < 0 ? -1 : 1, 1);
-      const protectedPlayer = this.lastState?.boss?.invulnerable && !this.reducedMotion;
-      ctx.globalAlpha = dead ? .64 : protectedPlayer && Math.floor(this.clock * 8) % 2 ? .5 : 1;
+      const protectedPlayer = (this.lastState?.combat?.invulnerableFor > 0 || this.lastState?.boss?.invulnerable) && !this.reducedMotion;
+      ctx.globalAlpha *= opacity * (dead ? .64 : protectedPlayer && Math.floor(this.clock * 8) % 2 ? .5 : 1);
       ctx.drawImage(image, sx, sy, sw, sh, -222 * scale, -baseline * scale, sw * scale, sh * scale);
       ctx.restore();
     } else {
@@ -1336,12 +1713,16 @@ export class GameRenderer {
       p.y += p.vy * dt;
       p.vy += (p.gravity ?? 180) * dt;
       p.vx *= Math.exp(-(p.drag ?? 2.2) * dt);
-      if (p.kind === 'boss-scrap') p.angle += p.spin * dt;
+      if (p.kind === 'boss-scrap' || p.kind === 'heart-scrap') p.angle += p.spin * dt;
       if (!this._visible(p.x, p.y, 4, 4)) continue;
       ctx.globalAlpha = p.kind === 'steam' ? Math.sin(p.age / p.life * Math.PI) * p.opacity : Math.min(1, (1 - p.age / p.life) * 1.7);
       ctx.fillStyle = p.color;
       if (p.kind === 'boss-scrap') {
         this._bossSprite(7, p.x, p.y, p.size, p.size * .94, p.angle);
+        continue;
+      }
+      if (p.kind === 'heart-scrap') {
+        this._atlasSprite('heart', 7, p.x, p.y, p.size, p.size * .94, p.angle);
         continue;
       }
       ctx.fillRect(Math.round(p.x), Math.round(p.y), p.size, p.kind === 'steam' ? Math.max(2, Math.round(p.size * .6)) : p.size);
@@ -1415,6 +1796,10 @@ export class GameRenderer {
     this.steamEmission.clear();
     this.previousBoss = null;
     this.lastState = null;
+    this.playerAfterimages.length = 0;
+    this.heartAfterimages.length = 0;
+    this.enemyMemory.clear();
+    this.shellSnapshot = null;
   }
 }
 

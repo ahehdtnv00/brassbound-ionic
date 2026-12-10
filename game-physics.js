@@ -1,6 +1,8 @@
 // BRASSBOUND physics. Matter handles contact, mass, friction and hinges;
 // the controller supplies a limited walking force and a unilateral cable.
-import { BossEncounter } from './game-boss.js?v=2.1.0';
+import { BossEncounter } from './game-boss.js?v=3.0.0';
+import { CombatSystem } from './game-combat.js?v=3.0.0';
+import { EnemyDirector } from './game-enemies.js?v=3.0.0';
 
 const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, Number.isFinite(v) ? v : a));
 const finite = (v, fallback = 0) => Number.isFinite(v) ? v : fallback;
@@ -44,6 +46,7 @@ export class PhysicsWorld {
     this.checkpoint = null;
     this.checkpointLevers = null;
     this.checkpointSequences = null;
+    this.checkpointEnemies = null;
     this._create();
   }
 
@@ -85,6 +88,8 @@ export class PhysicsWorld {
     this.fragiles = [];
     this.steamJets = [];
     this.boss = null;
+    this.combat = null;
+    this.enemies = null;
     this.ridingLift = null;
     this.joints = [];
     this.rope = null;
@@ -164,6 +169,8 @@ export class PhysicsWorld {
     this._beforeSolve = () => this._updateRope();
     M.Events.on(this.engine, 'collisionStart', this._onCollision);
     M.Events.on(this.engine, 'beforeSolve', this._beforeSolve);
+    this.combat = new CombatSystem(this);
+    this.enemies = new EnemyDirector(this, this.level.enemies || []);
     if (this.level.boss) this.boss = new BossEncounter(this, this.level.boss);
   }
 
@@ -247,7 +254,7 @@ export class PhysicsWorld {
     const M = this.M, previousRide = this.ridingLift, carried = new Set();
     this.ridingLift = null;
     for (const lift of this.lifts) {
-      lift.active = !lift.leverId || this.levers.some(lever => lever.id === lift.leverId && lever.active);
+      lift.active = (!lift.leverId || this.levers.some(lever => lever.id === lift.leverId && lever.active)) && (!lift.combatGroupId || this.enemies?.isGroupDefeated(lift.combatGroupId));
       const passengers = this._liftPassengers(lift).filter(body => !carried.has(body));
       if (passengers.includes(this.player)) this.ridingLift = lift;
       lift.velocity = { x: 0, y: 0 }; lift.blocked = false;
@@ -283,7 +290,7 @@ export class PhysicsWorld {
 
   _updateConveyors(dt) {
     for (const conveyor of this.conveyors) {
-      conveyor.powered = !conveyor.leverId || this.levers.some(lever => lever.id === conveyor.leverId && lever.active);
+      conveyor.powered = (!conveyor.leverId || this.levers.some(lever => lever.id === conveyor.leverId && lever.active)) && (!conveyor.combatGroupId || this.enemies?.isGroupDefeated(conveyor.combatGroupId));
       conveyor.speed = conveyor.powered ? conveyor.onSpeed : conveyor.offSpeed;
       conveyor.active = conveyor.speed !== 0;
       conveyor.phase = cycle(conveyor.phase + conveyor.speed * dt / 32);
@@ -407,6 +414,7 @@ export class PhysicsWorld {
     this.jumpHeld = jumping;
     if (input.interactPressed && !this.interactHeld) this.interactBuffer = PHYSICS.interactBufferSeconds;
     this.interactHeld = !!input.interactPressed;
+    this.combat.queueInput(input);
     this.accumulator = Math.min(.25, this.accumulator + clamp(dt, 0, .25));
     const move = clamp(input.move ?? input.axisX ?? 0, -1, 1);
     const reel = clamp(input.reel ?? 0, -1, 1);
@@ -425,6 +433,8 @@ export class PhysicsWorld {
   _step(move, reelInput, musicTime) {
     const M = this.M, dt = PHYSICS.step, body = this.player;
     this.time += dt;
+    this.combat.beforeStep(dt, move);
+    this.enemies.beforeStep(dt);
     this.boss?.beforeStep(dt, musicTime);
     if (this.interactBuffer > 0) {
       if (!this._tryInteract()) this.interactBuffer = Math.max(0, this.interactBuffer - dt);
@@ -443,8 +453,8 @@ export class PhysicsWorld {
     } else if (move && (Math.abs(velocity.x) < 10.8 || Math.sign(move) !== Math.sign(velocity.x))) {
       force = .00064 * move;
     }
-    M.Body.applyForce(body, body.position, { x: force * body.mass, y: 0 });
-    body.frictionAir = this.rope ? .0017 : this.grounded ? .013 : .006;
+    if (!this.combat.dashRemaining) M.Body.applyForce(body, body.position, { x: force * body.mass, y: 0 });
+    body.frictionAir = this.combat.dashRemaining ? 0 : this.rope ? .0017 : this.grounded ? .013 : .006;
     if (this.jumpBuffer > 0 && this.coyote > 0) {
       M.Body.setVelocity(body, { x: body.velocity.x + (this.ridingLift?.velocity.x || 0) / 60, y: -PHYSICS.jumpSpeed + (this.ridingLift?.velocity.y || 0) / 60 });
       this.ridingLift = null;
@@ -467,6 +477,8 @@ export class PhysicsWorld {
     const fallingSpeed = body.velocity.y;
     M.Engine.update(this.engine, dt * 1000);
     this.boss?.afterStep(dt, reelInput);
+    this.enemies.afterStep(dt);
+    this.combat.afterStep(dt);
     // Capsule stays upright; high-speed travel stays bounded between fixed
     // contact steps, rather than teleporting through the thin stage pieces.
     if (Math.abs(body.velocity.x) > 24 || Math.abs(body.velocity.y) > 28) M.Body.setVelocity(body, { x: clamp(body.velocity.x, -24, 24), y: clamp(body.velocity.y, -28, 28) });
@@ -536,6 +548,7 @@ export class PhysicsWorld {
       if (door.leverId) signals.push(this.levers.some(lever => lever.id === door.leverId && lever.active));
       if (linked.length || door.plateId || door.plateIds?.length) signals.push(linked.length > 0 && (door.requireAll ? linked.every(p => p.active) : linked.some(p => p.active)));
       if (sequences.length || door.sequenceLockId) signals.push(sequences.length > 0 && sequences.every(lock => lock.complete));
+      if (door.enemyGroupId) signals.push(!!this.enemies?.isGroupDefeated(door.enemyGroupId));
       door.targetOpen = !!door.initiallyOpen || (signals.length > 0 && (door.conditionMode === 'all' ? signals.every(Boolean) : signals.some(Boolean)));
       const oldProgress = door.progress;
       let next = clamp(oldProgress + (door.targetOpen ? 1 : -1) * dt * 2.2);
@@ -576,6 +589,8 @@ export class PhysicsWorld {
       this.checkpoint = { id: check.id || 'checkpoint', x: check.spawn?.x ?? check.x, y: check.spawn?.y ?? check.y };
       this.checkpointLevers = new Map(this.levers.filter(lever => lever.kind !== 'bossValve').map(lever => [lever.id, lever.active]));
       this.checkpointSequences = new Map(this.sequenceLocks.map(lock => [lock.id, { progress: lock.progress, complete: lock.complete }]));
+      this.checkpointEnemies = this.enemies.exportState();
+      this.combat.heal(this.combat.maxHp, 'checkpoint');
       this._emit('checkpoint', { ...this.checkpoint });
     }
     const exit = this.level.exit;
@@ -601,7 +616,7 @@ export class PhysicsWorld {
     for (const anchor of [...this.anchors, ...(this.boss?.anchors() || [])]) {
       const aimDistance = distance(aim, anchor), reach = distance(origin, anchor);
       const range = Math.min(PHYSICS.grappleRange, finite(anchor.range, PHYSICS.grappleRange));
-      if (aimDistance <= (anchor.aimRadius || 48) && reach <= range && this._grapplePathClear(origin, anchor)) candidates.push({ id: anchor.id, kind: anchor.kind || 'anchor', point: { x: anchor.x, y: anchor.y }, body: null, score: aimDistance, reach });
+      if (aimDistance <= (anchor.aimRadius || 48) && reach <= range && this._grapplePathClear(origin, anchor)) candidates.push({ id: anchor.id, kind: anchor.kind || 'anchor', point: { x: anchor.x, y: anchor.y }, body: anchor.kind === 'bossCore' ? this.boss?.anchorBody(anchor.id) || null : null, score: aimDistance, reach });
     }
     for (const body of this.bodies) {
       const meta = body.plugin.brassbound;
@@ -627,7 +642,7 @@ export class PhysicsWorld {
   }
 
   setGrapple(x, y) {
-    if (this.dead || this.won) return false;
+    if (this.dead || this.won || this.combat?.dashRemaining > 0) return false;
     const target = this.findGrappleTarget(x, y);
     if (!target) { this._emit('miss', { x, y }); return false; }
     this.releaseGrapple(false);
@@ -689,7 +704,7 @@ export class PhysicsWorld {
   getState() {
     const p = this.player;
     return {
-      player: p ? { x: p.position.x, y: p.position.y, vx: p.velocity.x * 60, vy: p.velocity.y * 60, angle: p.angle, grounded: this.grounded, facing: this.facing, w: PHYSICS.playerWidth, h: PHYSICS.playerHeight } : null,
+      player: p ? { x: p.position.x, y: p.position.y, vx: p.velocity.x * 60, vy: p.velocity.y * 60, angle: p.angle, grounded: this.grounded, facing: this.facing, w: PHYSICS.playerWidth, h: PHYSICS.playerHeight, hp: this.combat?.hp, maxHp: this.combat?.maxHp } : null,
       bodies: this.bodies.map(body => ({ ...body.plugin.brassbound, x: body.position.x, y: body.position.y, angle: body.angle, isStatic: body.isStatic, mass: body.mass, vertices: body.vertices.map(v => ({ x: v.x, y: v.y })) })),
       anchors: [...this.anchors.map(a => ({ ...a })), ...(this.boss?.anchors() || [])],
       grappleRules: { anchorRange: PHYSICS.grappleRange, propRange: PHYSICS.propGrappleRange },
@@ -704,6 +719,8 @@ export class PhysicsWorld {
       fragiles: this.fragiles.map(({ body, ...fragile }) => ({ ...fragile, x: body.position.x, y: body.position.y, angle: body.angle })),
       steamJets: this.steamJets.map(jet => ({ ...jet })),
       boss: this.boss?.getState() || null,
+      combat: this.combat?.getState() || null,
+      enemies: this.enemies?.getState() || [],
       collectibles: this.collectibles.map(c => ({ ...c, collected: this.collected.has(c.id) })),
       collected: [...this.collected], checkpoint: this.checkpoint ? { ...this.checkpoint } : null,
       events: [...this.events, ...this.pendingEvents], dead: this.dead, won: this.won, time: this.time,
@@ -715,16 +732,19 @@ export class PhysicsWorld {
     const oldCheckpoint = checkpoint ? this.checkpoint : null;
     const savedLevers = checkpoint && this.checkpointLevers ? new Map(this.checkpointLevers) : null;
     const savedSequences = checkpoint && this.checkpointSequences ? new Map(this.checkpointSequences) : null;
+    const savedEnemies = checkpoint ? this.checkpointEnemies : null;
     const savedCollected = checkpoint ? [...this.collected] : [];
     this.destroy();
     this.checkpoint = oldCheckpoint;
     this.checkpointLevers = savedLevers;
     this.checkpointSequences = savedSequences;
+    this.checkpointEnemies = savedEnemies;
     this._create(spawn);
     this.collected = new Set(savedCollected);
     if (savedLevers) for (const lever of this.levers) if (savedLevers.has(lever.id)) lever.active = savedLevers.get(lever.id);
     if (savedSequences) for (const lock of this.sequenceLocks) if (savedSequences.has(lock.id)) Object.assign(lock, savedSequences.get(lock.id));
-    for (const lift of this.lifts) lift.active = !lift.leverId || this.levers.some(lever => lever.id === lift.leverId && lever.active);
+    if (savedEnemies) this.enemies.restoreState(savedEnemies);
+    for (const lift of this.lifts) lift.active = (!lift.leverId || this.levers.some(lever => lever.id === lift.leverId && lever.active)) && (!lift.combatGroupId || this.enemies.isGroupDefeated(lift.combatGroupId));
     this._updateConveyors(0);
     return this.getState();
   }

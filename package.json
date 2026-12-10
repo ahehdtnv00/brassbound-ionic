@@ -1,9 +1,9 @@
 {
   "name": "brassbound-ionic",
-  "version": "2.1.0",
+  "version": "3.0.0",
   "private": true,
   "type": "module",
-  "description": "BRASSBOUND: a hand-crafted pixel-art magnetic grappling adventure.",
+  "description": "BRASSBOUND: a clockwork physics action game with grappling, parries, cargo puzzles and a two-form boss.",
   "scripts": {
     "test": "node --test tests/*.test.mjs"
   },

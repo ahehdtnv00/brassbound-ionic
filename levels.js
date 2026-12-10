@@ -341,18 +341,18 @@ const boiler = {
 
 LEVELS.splice(3, 0, freight, boiler);
 
-// The final chamber has no collectible gate: its exit responds to the actual
-// six-hit encounter. The side aprons let a first-time player read the rhythm.
+// The final chamber has no collectible gate: its exit responds to the defeated
+// outer machine and inner controller. Side aprons leave room to read an attack.
 LEVELS.push({
   id: 'engine', name: '시계탑의 심장', subtitle: 'THE CLOCKWORK ENGINE',
-  description: '기관의 힘으로 기관을 멈추세요. 피스톤을 빛나는 바닥 장치로 유도한 뒤 반격합니다.',
-  hint: '표시된 바닥 장치 위에서 낙하를 유도하고 옆으로 피하세요. 기관이 멈추면 열린 코어를 잡아 당기세요.',
-  objective: '피스톤을 과부하 장치로 유도하고 코어에 반격하세요',
+  description: '봉인기관의 외피를 부수면 도시의 통제핵 초침이 깨어납니다.',
+  hint: '낙하선과 충격파를 피하고, 공격 뒤 열린 코어를 렌치나 갈고리로 공략하세요.',
+  objective: '봉인기관의 외피를 벗기고 내부 초침을 멈추세요',
   theme: 'engine', accent: '#e0aa75', music: 'boss', difficulty: '보스',
   width: 1800, height: 900, spawn: { x: 150, y: 564 }, parTime: 240,
   sections: [
-    section('마지막 문턱', 0, 400, '빛나는 바닥 장치가 이번 목표입니다. 그 위에서 예고를 유도하고 옆으로 피하세요.'),
-    section('시간을 삼킨 기관', 400, 1400, '피스톤이 목표 장치를 치면 기관이 멈춥니다. 가까이서 열린 코어를 잡고 줄을 감으세요.'),
+    section('마지막 문턱', 0, 400, '낙하선에서 벗어나고 충격파를 뛰어넘으세요. 열린 코어가 반격 기회입니다.'),
+    section('시간을 삼킨 기관', 400, 1400, '공격 뒤 내려온 코어를 타격하거나 갈고리로 당기고, 톱니탄은 닿기 직전에 반사하세요.'),
     section('다시 흐르는 시간', 1400, 1800, '기관의 심장을 멈추면 오른쪽 출구가 열립니다.'),
   ],
   solids: [...bounds(1800), floor('engine-floor', 0, 1800)],
@@ -364,13 +364,12 @@ LEVELS.push({
   boss: {
     id: 'clockwork-engine', x: 900, y: 350, w: 560, h: 540,
     core: { id: 'engine-core', x: 900, y: 350, r: 44 },
-    maxHp: 6, playerMaxHp: 3,
-    overloadNodes: [{ id: 'engine-node-left', x: 600, y: 630, w: 148, h: 20, label: 'I' }, { id: 'engine-node-right', x: 1200, y: 630, w: 148, h: 20, label: 'II' }],
+    shellMaxHp: 6, heartMaxHp: 8,
     arena: { left: 400, right: 1400, floorY: 620 },
     bpm: 95.45, offset: .6086, musicDuration: 179.6,
   },
   tutorials: [
-    { x: 240, y: 465, text: '빛나는 판 위로 유도한 뒤 피하세요', kind: 'boss-warning' },
+    { x: 240, y: 465, text: '낙하선 회피 · 충격파는 점프', kind: 'boss-warning' },
     { x: 900, y: 190, text: '기관이 멈추면 열린 코어에 반격', kind: 'boss-core' },
   ],
   scenery: [{ kind: 'pipe', x: 330, y: 290, h: 340 }, { kind: 'pipe', x: 1470, y: 290, h: 340 }],
@@ -437,4 +436,130 @@ for (const level of LEVELS) {
     if (level.id === 'pendulums' && prop.kind === 'plank') Object.assign(prop, { angularSpring: 1.6, angularDamping: 35 });
   }
 }
+
+// Each defence machine guards an existing decision, rather than adding an
+// empty corridor. Ground height is explicit so the telegraph and contact body
+// agree even on the upper workshop floors.
+const defender = (id, kind, x, floorY = 620, extra = {}) => {
+  const h = { walker: 42, drone: 38, turret: 58, warden: 72, observer: 66 }[kind];
+  return { id, kind, x, y: floorY - (kind === 'drone' || kind === 'observer' ? 125 : h / 2), floorY, ...extra };
+};
+const room = id => LEVELS.find(level => level.id === id);
+const plaque = (id, x, y, text, kind = 'combat') => ({ id, kind, x, y, text });
+
+Object.assign(room('gatehouse'), {
+  parTime: 155,
+  description: '대정지 이후, 시계탑의 보호명령은 도시의 모든 움직임을 금지했습니다. 수리공은 그 명령을 거슬러 첫 문을 엽니다.',
+  hint: 'A·D 이동, Space 점프, J·Z 렌치. 반사는 탄이 닿기 직전에 버튼을 다시 누르세요.',
+  enemies: [
+    defender('g1-watchman', 'walker', 250, 620, { hp: 1, left: 220, right: 310, range: 180, activationX: 165 }),
+    defender('g1-training-turret', 'turret', 1280, 620, { activationX: 1080, projectileSpeed: 225 }),
+  ],
+});
+room('gatehouse').sections[0].hint = 'J·Z로 가까운 방어기계를 해제하세요. 예고 뒤 돌진은 점프로 넘을 수 있습니다.';
+room('gatehouse').sections[1].hint = '주황 탄이 가까워질 때 J·Z로 되받아치세요. 레버는 가까이에서 F입니다.';
+room('gatehouse').tutorials.unshift({ x: 240, y: 448, text: 'J · Z 렌치     SHIFT · K 회피', kind: 'combat' });
+room('gatehouse').puzzleClues = [plaque('g1-protection-order', 180, 365, '보호명령: 모든 움직임을 금지한다.', 'story'), plaque('g1-reflect-clue', 1110, 430, '주황 탄이 닿기 직전, J · Z')];
+
+Object.assign(room('counterweight'), {
+  parTime: 225,
+  description: '방어기계가 두 번째 무게추를 붙들고 있습니다. 기계를 해제해 추를 되찾고, 두 상자의 실제 무게로 길을 여세요.',
+  hint: '경비기계를 해제하면 질량6의 추가 떨어집니다. 기존 상자와 함께 목표10 저울에 모으세요.',
+  enemies: [
+    defender('g2-weight-keeper', 'walker', 570, 620, { hp: 1, groupId: 'g2-weight-release', left: 550, right: 620, activationX: 360, dropCargo: { id: 'g2-weight-b', w: 64, h: 68, mass: 6, label: '6' } }),
+    defender('g2-return-turret', 'turret', 2520, 620, { activationX: 2260 }),
+    defender('g2-stair-walker', 'walker', 3330, 500, { left: 3260, right: 3370, activationX: 3200 }),
+  ],
+});
+room('counterweight').props = room('counterweight').props.filter(prop => prop.id !== 'g2-weight-b');
+room('counterweight').sections[0].hint = '경비기계를 해제하면 추가 떨어집니다. 두 질량6 상자를 저울에 모아 목표10을 넘기세요.';
+room('counterweight').tutorials[0].text = '기계를 해제해 추를 되찾기 · 6 + 6 → 10';
+room('counterweight').puzzleClues = [{ ...plaque('g2-cargo-release-clue', 500, 425, '해제하면 추를 놓습니다. 무게는 직접 옮기세요.'), groupId: 'g2-weight-release', glyph: 'power' }];
+
+Object.assign(room('pendulums'), {
+  parTime: 235,
+  enemies: [
+    defender('g3-first-drone', 'drone', 330, 620, { left: 220, right: 430, activationX: 190 }),
+    defender('g3-ferry-drone', 'drone', 2280, 620, { left: 2190, right: 2370, activationX: 2160 }),
+    defender('g3-bridge-turret', 'turret', 3730, 620, { activationX: 3630 }),
+  ],
+});
+room('pendulums').puzzleClues = [plaque('g3-dive-clue', 260, 400, '조준선에서 비키고, 내려온 드론을 타격하세요.')];
+
+Object.assign(room('freight'), {
+  parTime: 275,
+  description: '운송감독관은 모든 화물의 이동을 봉쇄했습니다. 돌진의 빈틈이나 화물의 무게를 이용해 승강기 동력을 되찾으세요.',
+  enemies: [
+    defender('fr-entry-walker', 'walker', 275, 620, { left: 230, right: 360, activationX: 180 }),
+    defender('fr-warden', 'warden', 2110, 620, { groupId: 'fr-control-network', left: 1920, right: 2225, activationX: 1870, label: '운송감독관' }),
+    defender('fr-belt-turret', 'turret', 3770, 620, { activationX: 3490 }),
+  ],
+});
+room('freight').props.push({ id: 'fr-ram-cargo', kind: 'crate', x: 1980, y: 586, w: 64, h: 68, mass: 6, magnetic: true, label: '6' });
+room('freight').lifts[0].combatGroupId = 'fr-control-network';
+Object.assign(room('freight').doors.find(door => door.id === 'fr-upper-gate'), { enemyGroupId: 'fr-control-network', conditionMode: 'all' });
+room('freight').sections[1].hint = '감독관의 돌진을 피한 뒤 열린 등판을 타격하세요. 화물 충돌이나 반사탄도 통합니다. 해제하면 승강기 동력이 돌아옵니다.';
+room('freight').puzzleClues.push({ ...plaque('fr-control-clue', 1870, 405, '감독관 해제 → 승강기 동력'), groupId: 'fr-control-network', glyph: 'power' }, plaque('fr-ram-clue', 2010, 455, '무거운 화물도 무기입니다.'), plaque('fr-order-clue', 2710, 210, '화물 정지 명령 — 통제핵 직결', 'story'));
+
+Object.assign(room('foundry'), {
+  parTime: 295,
+  enemies: [
+    defender('fo-loading-walker', 'walker', 350, 620, { left: 290, right: 425, activationX: 210 }),
+    defender('fo-heat-turret', 'turret', 2160, 620, { activationX: 1980 }),
+    defender('fo-cooling-drone', 'drone', 4340, 420, { left: 4190, right: 4410, activationX: 4120 }),
+  ],
+});
+room('foundry').puzzleClues.push(plaque('fo-control-memory', 1750, 330, '멈춘 것은 시간보다 먼저, 사람들의 일상이었다.', 'story'));
+
+Object.assign(room('boiler'), {
+  parTime: 250,
+  enemies: [
+    defender('bo-warmup-walker', 'walker', 330, 620, { left: 275, right: 420, activationX: 190 }),
+    defender('bo-valve-turret', 'turret', 2600, 620, { activationX: 2350 }),
+    defender('bo-upper-drone', 'drone', 3950, 400, { left: 3875, right: 4090, activationX: 3850 }),
+  ],
+});
+room('boiler').puzzleClues.push(plaque('bo-command-memory', 3400, 430, '보호명령은 아직도 도시를 위험으로 읽는다.', 'story'));
+
+Object.assign(room('observatory'), {
+  parTime: 355,
+  description: '관측관은 정지한 도시를 감시합니다. 균형과 운송을 복구한 뒤, 기계를 묶은 통제망을 끊으세요.',
+  enemies: [
+    defender('ob-entry-turret', 'turret', 390, 620, { activationX: 250, range: 340 }),
+    defender('ob-observer', 'observer', 3070, 620, { groupId: 'ob-control-network', left: 2780, right: 3135, activationX: 2730, label: '관측관' }),
+    defender('ob-return-walker', 'walker', 4050, 620, { left: 3920, right: 4100, activationX: 3890 }),
+  ],
+});
+Object.assign(room('observatory').doors.find(door => door.id === 'ob-cargo-gate'), { enemyGroupId: 'ob-control-network', conditionMode: 'all' });
+room('observatory').sections[1].hint = '실제 화물을 건너편 저울에 남기고 관측관을 해제하세요. 조준탄을 되돌리거나 급강하 뒤 열린 핵을 타격합니다.';
+room('observatory').puzzleClues.push({ ...plaque('ob-observer-clue', 2820, 395, '화물의 무게 + 관측관 해제 → 관문'), groupId: 'ob-control-network', glyph: 'signal' }, plaque('ob-shared-core', 3320, 405, '모든 방어기계는 하나의 초침에 묶여 있다.', 'story'));
+
+Object.assign(room('heart'), {
+  parTime: 300,
+  description: '마지막 방어선 너머 봉인기관이 기다립니다. 두 저울에 무게를 나누고, 도시의 시간을 붙든 초침을 찾아가세요.',
+  enemies: [
+    defender('g4-first-turret', 'turret', 330, 620, { activationX: 180 }),
+    defender('g4-high-drone', 'drone', 1190, 620, { left: 1000, right: 1480, activationX: 990 }),
+    defender('g4-stair-walker', 'walker', 3450, 550, { left: 3410, right: 3490, activationX: 3300 }),
+    defender('g4-last-turret', 'turret', 4290, 620, { activationX: 4230 }),
+  ],
+});
+room('heart').puzzleClues.push(plaque('g4-last-command', 4160, 420, '봉인을 벗기면, 명령을 내리는 초침이 남는다.', 'story'));
+
+Object.assign(room('engine'), {
+  description: '봉인기관의 외피를 벗기고, 그 안에서 모든 방어기계에 명령을 보내는 초침을 멈추세요.',
+  hint: '낙하선과 충격파를 피한 뒤 열린 코어를 타격하거나 당기세요. 내부 초침은 돌진 후 내려온 틈을 노리고 톱니탄을 반사합니다.',
+  objective: '봉인기관을 벗기고, 그 안의 초침을 멈추세요',
+  sections: [
+    section('마지막 보호명령', 0, 400, '낙하선을 피하고 충격파를 넘으세요. 공격 뒤 내려온 코어에 반격합니다.'),
+    section('봉인기관과 초침', 400, 1400, '외피를 벗기면 초침이 움직입니다. 조준선에서 피한 뒤 낮게 내려온 틈에 타격하거나 탄을 반사하세요.'),
+    section('다시 흐르는 시간', 1400, 1800, '내부 통제핵을 멈추면 도시의 출구가 열립니다.'),
+  ],
+  tutorials: [
+    { x: 240, y: 465, text: '낙하선 회피 · 열린 코어에 반격', kind: 'boss-warning' },
+    { x: 900, y: 190, text: '내부: 돌진을 피하고, 열린 틈에 반격', kind: 'boss-core' },
+  ],
+  playerMaxHp: 5,
+  enemies: [],
+});
 export default LEVELS;

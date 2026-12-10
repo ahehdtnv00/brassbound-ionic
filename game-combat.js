@@ -1,0 +1,171 @@
+// Shared combat: real Matter bodies, one health/invulnerability clock, and
+// identical wrench/parry rules for ordinary machines and the final encounter.
+const clamp = (v, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, Number.isFinite(v) ? v : lo));
+const finite = (v, fallback = 0) => Number.isFinite(v) ? v : fallback;
+
+export class CombatSystem {
+  constructor(world) {
+    this.world = world; this.M = world.M;
+    this.maxHp = clamp(Math.round(finite(world.level.playerMaxHp, 5)), 1, 12);
+    this.hp = this.maxHp; this.invulnerableUntil = 0;
+    this.targets = new Map(); this.projectiles = [];
+    this.attack = null; this.attackSerial = 0; this.projectileSerial = 0;
+    this.attackCooldown = 0; this.dashCooldown = 0; this.dashRemaining = 0;
+    this.dashDirection = 1; this.airDashUsed = false;
+    this.attackQueued = false; this.dashQueued = false;
+    this.attackHeld = false; this.dashHeld = false;
+    this.lastAttackPressed = false; this.lastDashPressed = false;
+  }
+
+  addTarget(target) {
+    if (!target?.id || !target.body || typeof target.onHit !== 'function') return false;
+    this.targets.set(target.id, target); return true;
+  }
+  removeTarget(id) { this.targets.delete(id); }
+  queueInput(input) {
+    if (input.attackPressed && !this.lastAttackPressed) this.attackQueued = true;
+    if (input.dashPressed && !this.lastDashPressed) this.dashQueued = true;
+    if (input.attack && !this.attackHeld) this.attackQueued = true;
+    if (input.dash && !this.dashHeld) this.dashQueued = true;
+    this.lastAttackPressed = !!input.attackPressed; this.lastDashPressed = !!input.dashPressed;
+    this.attackHeld = !!input.attack; this.dashHeld = !!input.dash;
+  }
+
+  beforeStep(dt, move) {
+    this.attackCooldown = Math.max(0, this.attackCooldown - dt);
+    this.dashCooldown = Math.max(0, this.dashCooldown - dt);
+    this.dashRemaining = Math.max(0, this.dashRemaining - dt);
+    if (this.world.grounded) this.airDashUsed = false;
+    if (this.dashQueued) {
+      this.dashQueued = false;
+      if (this.dashCooldown <= 0 && (this.world.grounded || !this.airDashUsed)) {
+        this.dashDirection = Math.sign(move) || this.world.facing;
+        this.dashRemaining = .18; this.dashCooldown = .72;
+        this.airDashUsed = !this.world.grounded; this.attack = null;
+        this.invulnerableUntil = Math.max(this.invulnerableUntil, this.world.time + .20);
+        this.world.releaseGrapple();
+        this.world._emit('playerDash', { x: this.world.player.position.x, y: this.world.player.position.y, direction: this.dashDirection, duration: .18 });
+      }
+    }
+    if (this.dashRemaining > 0) {
+      this.M.Body.setVelocity(this.world.player, { x: this.dashDirection * 12.5, y: this.world.player.velocity.y });
+    } else if ((this.attackQueued || this.attackHeld) && this.attackCooldown <= 0) {
+      const deliberatePress = this.attackQueued;
+      this.attackQueued = false; this.attackCooldown = .34;
+      this.attack = { id: ++this.attackSerial, age: 0, duration: .24, facing: Math.sign(move) || this.world.facing, range: 84, height: 76, hits: new Set(), active: true, parryEligible: deliberatePress, parry: deliberatePress };
+      this.attack.body = this.M.Bodies.rectangle(0, 0, 84, 76, { isSensor: true, isStatic: true });
+      this.world._emit('playerAttack', { id: this.attack.id, x: this.world.player.position.x, y: this.world.player.position.y, facing: this.attack.facing, duration: .24 });
+    }
+    if (this.attack) {
+      this.attack.age += dt;
+      if (this.attack.age >= this.attack.duration) this.attack = null;
+      else {
+        this.attack.active = this.attack.age >= .025 && this.attack.age <= .19;
+        this.attack.parry = this.attack.parryEligible && this.attack.age <= .14;
+        this._positionAttack();
+      }
+    }
+    for (const shot of this.projectiles) {
+      shot.age += dt;
+      if (shot.gravityScale !== 1) this.M.Body.applyForce(shot.body, shot.body.position, { x: 0, y: -shot.body.mass * this.world.engine.gravity.y * this.world.engine.gravity.scale * (1 - shot.gravityScale) });
+    }
+  }
+
+  _positionAttack() {
+    const attack = this.attack, p = this.world.player.position;
+    attack.x = p.x + attack.facing * 49; attack.y = p.y - 5;
+    this.M.Body.setPosition(attack.body, { x: attack.x, y: attack.y });
+  }
+
+  damagePlayer({ damage = 1, x, y, source = 'enemy', knockback } = {}) {
+    if (this.world.dead || this.world.won || this.world.time < this.invulnerableUntil || this.world.boss?.stage === 'hatching') return false;
+    this.hp = Math.max(0, this.hp - Math.max(0, damage));
+    this.invulnerableUntil = this.world.time + .9;
+    const player = this.world.player, direction = player.position.x < finite(x, player.position.x - this.world.facing) ? -1 : 1;
+    this.world.releaseGrapple();
+    this.M.Body.setVelocity(player, { x: finite(knockback?.x, direction * 7.8), y: finite(knockback?.y, -5.4) });
+    this.world.grounded = false; this.world.ignoreGroundUntil = this.world.time + .13;
+    this.world._emit('playerHit', { x: player.position.x, y: player.position.y, damage, hp: this.hp, maxHp: this.maxHp, source, invulnerableFor: .9 });
+    if (this.hp <= 0) {
+      this.world.dead = true;
+      this.world._emit('death', { x: player.position.x, y: player.position.y, source });
+    }
+    return true;
+  }
+
+  heal(amount = this.maxHp, source = 'checkpoint') {
+    const before = this.hp; this.hp = Math.min(this.maxHp, this.hp + Math.max(0, amount));
+    if (this.hp > before) this.world._emit('heal', { x: this.world.player.position.x, y: this.world.player.position.y, amount: this.hp - before, hp: this.hp, maxHp: this.maxHp, source });
+  }
+  grantInvulnerability(seconds) { this.invulnerableUntil = Math.max(this.invulnerableUntil, this.world.time + seconds); }
+
+  spawnProjectile(spec = {}) {
+    const r = Math.max(3, finite(spec.r, 9)), kind = spec.kind || 'cog';
+    const body = spec.w ? this.M.Bodies.rectangle(spec.x, spec.y, spec.w, spec.h || r * 2, { isSensor: true, frictionAir: 0 }) : this.M.Bodies.circle(spec.x, spec.y, r, { isSensor: true, frictionAir: 0 });
+    this.M.Body.setMass(body, .12); this.M.Body.setInertia(body, Infinity);
+    this.M.Body.setVelocity(body, { x: finite(spec.vx) / 60, y: finite(spec.vy) / 60 });
+    this.M.Composite.add(this.world.world, body);
+    const shot = { ...spec, id: spec.id || `shot-${++this.projectileSerial}`, body, r, kind, team: spec.team || 'enemy', damage: finite(spec.damage, 1), reflectable: spec.reflectable !== false && kind !== 'shockwave', reflected: false, ttl: Math.max(.2, finite(spec.ttl, 5)), age: 0, gravityScale: finite(spec.gravityScale), terrain: spec.terrain !== false && kind !== 'shockwave' };
+    this.projectiles.push(shot);
+    this.world._emit('projectile', { id: shot.id, ownerId: shot.ownerId, x: spec.x, y: spec.y, kind });
+    return shot.id;
+  }
+
+  _removeProjectile(shot) {
+    this.M.Composite.remove(this.world.world, shot.body);
+    const i = this.projectiles.indexOf(shot); if (i >= 0) this.projectiles.splice(i, 1);
+  }
+  clearProjectiles(team = null) {
+    for (const shot of [...this.projectiles]) if (!team || shot.team === team) this._removeProjectile(shot);
+  }
+  removeOwnerProjectiles(ownerId) {
+    for (const shot of [...this.projectiles]) if (shot.ownerId === ownerId) this._removeProjectile(shot);
+  }
+
+  _reflect(shot) {
+    const owner = this.targets.get(shot.ownerId);
+    const target = owner || [...this.targets.values()].sort((a, b) => Math.hypot(a.body.position.x - shot.body.position.x, a.body.position.y - shot.body.position.y) - Math.hypot(b.body.position.x - shot.body.position.x, b.body.position.y - shot.body.position.y))[0];
+    let dx = target ? target.body.position.x - shot.body.position.x : this.attack.facing, dy = target ? target.body.position.y - shot.body.position.y : -.08;
+    const length = Math.hypot(dx, dy) || 1, speed = Math.max(620, Math.hypot(shot.body.velocity.x, shot.body.velocity.y) * 60 * 1.4);
+    this.M.Body.setVelocity(shot.body, { x: dx / length * speed / 60, y: dy / length * speed / 60 });
+    shot.team = 'player'; shot.reflected = true; shot.damage = finite(shot.reflectedDamage, 2); shot.age = 0;
+    this.world._emit('parry', { id: shot.id, x: shot.body.position.x, y: shot.body.position.y, ownerId: shot.ownerId });
+  }
+
+  afterStep() {
+    const M = this.M, playerShape = this.world.player.parts.find(part => part !== this.world.player && !part.isSensor) || this.world.player;
+    if (this.attack) this._positionAttack();
+    for (const shot of [...this.projectiles]) {
+      if (!this.projectiles.includes(shot)) continue;
+      if (shot.age > shot.ttl || shot.body.position.y > (this.world.level.height || 900) + 100 || shot.body.position.x < -100 || shot.body.position.x > (this.world.level.width || 2400) + 100) { this._removeProjectile(shot); continue; }
+      if (shot.team === 'enemy' && shot.reflectable && this.attack?.parry && M.Query.collides(this.attack.body, [shot.body]).length) this._reflect(shot);
+      if (shot.team === 'player') {
+        let spent = false;
+        for (const target of [...this.targets.values()]) {
+          if (M.Query.collides(shot.body, [target.body]).length && target.onHit(shot.damage, { kind: 'reflected', x: shot.body.position.x, y: shot.body.position.y, attackId: shot.id, sourceId: shot.ownerId })) { spent = true; break; }
+        }
+        if (spent) { this._removeProjectile(shot); continue; }
+      } else if (M.Query.collides(shot.body, [playerShape]).length) {
+        this.damagePlayer({ damage: shot.damage, x: shot.body.position.x, y: shot.body.position.y, source: shot.ownerId || shot.kind });
+        this._removeProjectile(shot); continue;
+      }
+      if (shot.terrain && M.Query.collides(shot.body, this.world.collidables.filter(body => body.isStatic && !body.isSensor)).length) this._removeProjectile(shot);
+    }
+    if (this.attack?.active) for (const target of [...this.targets.values()]) {
+      if (this.attack.hits.has(target.id) || !M.Query.collides(this.attack.body, [target.body]).length || !this.world._grapplePathClear(this.world.player.position, target.body.position, target.body)) continue;
+      this.attack.hits.add(target.id);
+      const accepted = target.onHit(1, { kind: 'melee', x: this.attack.x, y: this.attack.y, attackId: this.attack.id, sourceId: 'player' });
+      this.world._emit(accepted ? 'meleeHit' : 'armorHit', { id: target.id, x: this.attack.x, y: this.attack.y, attackId: this.attack.id });
+    }
+  }
+
+  getState() {
+    const attack = this.attack;
+    return {
+      hp: this.hp, maxHp: this.maxHp, invulnerableFor: Math.max(0, this.invulnerableUntil - this.world.time), attackCooldown: this.attackCooldown,
+      attack: attack ? { id: attack.id, x: attack.x, y: attack.y, facing: attack.facing, range: attack.range, height: attack.height, active: attack.active, parry: attack.parry, progress: clamp(attack.age / attack.duration) } : null,
+      dash: { active: this.dashRemaining > 0, progress: this.dashRemaining > 0 ? 1 - this.dashRemaining / .18 : 0, cooldown: this.dashCooldown, ready: this.dashCooldown <= 0 && (this.world.grounded || !this.airDashUsed), direction: this.dashDirection },
+      projectiles: this.projectiles.map(({ body, ...shot }) => ({ ...shot, x: body.position.x, y: body.position.y, vx: body.velocity.x * 60, vy: body.velocity.y * 60, angle: shot.age * (shot.team === 'player' ? -14 : 10), remaining: Math.max(0, shot.ttl - shot.age) })),
+    };
+  }
+}

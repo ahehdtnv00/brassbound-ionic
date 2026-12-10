@@ -2,8 +2,8 @@
 // Playback gains match integrated loudness without rewriting the supplied MP3s.
 export const MUSIC_SCENES = {
   title: '처음 화면 · 입구 · 저울의 방',
-  explore: '진자의 회랑 · 운송로',
-  tension: '증기기관실 · 마지막 태엽',
+  explore: '진자의 회랑 · 운송로 · 주조소',
+  tension: '증기기관실 · 관측실 · 마지막 태엽',
   boss: '최종 보스전',
 };
 export const BUNDLED_TRACKS = {

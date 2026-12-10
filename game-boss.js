@@ -1,68 +1,69 @@
-// The engine encounter uses the soundtrack's onset clock for its score and
-// Matter bodies for the machinery. No attack follows the player after warning.
+// Two different machines share one continuous, audio-authored beat clock.
+// Telegraphs commit to a lane; impacts, projectiles and the released heart use
+// Matter bodies. All damage passes through the same player combat rules.
 const clamp = (value, low = 0, high = 1) => Math.max(low, Math.min(high, Number.isFinite(value) ? value : low));
-const finite = (value, fallback) => Number.isFinite(value) ? value : fallback;
+const finite = (value, fallback = 0) => Number.isFinite(value) ? value : fallback;
 const mod = (value, size) => ((value % size) + size) % size;
+const PATTERNS = {
+  slam: { name: '박자 낙하', hint: '낙하선을 피하고 충격파를 뛰어넘으세요.' },
+  sweep: { name: '수평 쓸기', hint: '낮게 훑는 팔을 점프하거나 대시로 피하세요.' },
+  volley: { name: '톱니탄 연사', hint: '다가오는 톱니탄을 렌치로 튕겨 돌려보내세요.' },
+  vent: { name: '압력 분출', hint: '끓는 배관에서 벗어난 뒤 열린 코어를 노리세요.' },
+  dive: { name: '초침의 돌진', hint: '표시된 돌진선을 벗어나 착지 뒤 반격하세요.' },
+  barrage: { name: '날개 탄막', hint: '탄 사이로 이동하거나 렌치로 반사하세요.' },
+  orbit: { name: '진자 횡단', hint: '날개를 접은 초침을 대시로 통과하세요.' },
+};
 
 export class BossEncounter {
   constructor(world, definition) {
-    this.world = world;
-    this.M = world.M;
-    this.definition = definition;
+    this.world = world; this.M = world.M; this.definition = definition;
     this.id = definition.id || 'clockwork-engine';
-    this.x = finite(definition.x, 900); this.y = finite(definition.y, 350);
-    this.w = finite(definition.w, 560); this.h = finite(definition.h, 540);
-    this.maxHp = Math.max(1, Math.round(finite(definition.maxHp, 6)));
-    this.hp = this.maxHp;
-    this.playerMaxHp = Math.max(1, Math.round(finite(definition.playerMaxHp, 3)));
-    this.playerHp = this.playerMaxHp;
-    this.phase = 1;
-    this.defeated = false;
-    this.invulnerableUntil = 0;
-    this.lastDamageCycle = -1;
-    this.pullSeconds = clamp(finite(definition.pullSeconds, .55), .45, .7);
-    this.pullTime = 0;
-    this.arena = { left: 400, right: 1400, floorY: 620, ...definition.arena };
-    this.core = { id: definition.core?.id || 'engine-core', x: finite(definition.core?.x, this.x), y: finite(definition.core?.y, this.y), r: finite(definition.core?.r, 44), open: false, pullProgress: 0 };
-    this.nodes = [0, 1].map(index => {
-      const node = { id: `${this.id}-node-${index ? 'right' : 'left'}`, x: this.x + (index ? 300 : -300), y: this.arena.floorY + 10, w: 148, h: 20, label: index ? 'Ⅱ' : 'Ⅰ', ...definition.overloadNodes?.[index] };
-      node.body = this.M.Bodies.rectangle(node.x, node.y, node.w, node.h, { isStatic: true, friction: .65, slop: .01 });
-      world._add(node.body, { id: node.id, kind: 'bossNode', w: node.w, h: node.h, magnetic: false });
-      return { ...node, charged: false, hitAt: -Infinity, compressed: 0 };
-    });
-    this.nodeOrder = []; this.nodeProgress = 0; this.nodeFailedUntil = 0;
-    this.nodeReady = false; this.pressure = 1;
-    this.staggerUntil = 0; this.staggered = false; this.steamSuppressedCycle = -1;
-    this._prepareNodes();
+    this.shellX = finite(definition.x, 900); this.shellY = finite(definition.y, 350);
+    this.shellW = finite(definition.w, 560); this.shellH = finite(definition.h, 540);
+    this.x = this.shellX; this.y = this.shellY; this.w = this.shellW; this.h = this.shellH;
+    this.shellMaxHp = Math.max(1, finite(definition.shellMaxHp, 6)); this.heartMaxHp = Math.max(1, finite(definition.heartMaxHp, 8));
+    this.shellHp = this.shellMaxHp; this.heartHp = this.heartMaxHp;
+    this.hp = this.shellHp; this.maxHp = this.shellMaxHp;
+    this.stage = 'shell'; this.phase = 1; this.defeated = false;
+    this.arena = { left: 100, right: (world.level.width || 1800) - 100, floorY: 620, ...definition.arena };
+    this.core = { id: definition.core?.id || 'engine-core', x: this.x, y: this.y, r: 44, open: false, pullProgress: 0 };
+    this.coreBody = this.M.Bodies.circle(this.x, this.y, this.core.r, { isStatic: true, isSensor: true });
+    this.M.Composite.add(world.world, this.coreBody);
+    world.combat.addTarget({ id: this.core.id, body: this.coreBody, onHit: (damage, hit) => this._receiveHit(damage, hit) });
+    this.heartBody = null; this.bodyAngle = 0;
+    this.pullTime = 0; this.damageUntil = 0; this.damageThisPattern = 0;
+    this.transitionProgress = 0; this.hatchStart = 0; this.hatchEnd = 0; this.hatchWorldStart = 0;
     this.bpm = clamp(finite(definition.bpm, 95.45), 30, 240);
     this.offset = Math.max(0, finite(definition.offset, .6086));
-    this.musicDuration = Math.max(0, finite(definition.musicDuration, 0));
+    this.musicDuration = Math.max(0, finite(definition.musicDuration));
     this.beatTimes = (definition.beatTimes || []).filter(time => Number.isFinite(time) && time >= 0 && (!this.musicDuration || time < this.musicDuration)).sort((a, b) => a - b).filter((time, i, values) => !i || time > values[i - 1] + .02);
+    this.musicTime = 0; this.beatIndex = -1; this.beatPhase = 0; this.cycleIndex = 0; this.cycleBeat = 0;
+    this.waiting = true; this.lastPosition = null; this.musicEnergy = .4; this.beatAccent = .5;
     this.firstWarningBeat = 4;
     while (this.firstWarningBeat < 15 && this.timeAtBeat(this.firstWarningBeat) < 3) this.firstWarningBeat++;
-    this.musicTime = 0; this.beatIndex = -1; this.beatPhase = 0; this.cycleIndex = 0; this.cycleBeat = 0;
-    this.waiting = true; this.lastPosition = null; this.lastMusicTime = null;
+    this.nextPatternBeat = this.firstWarningBeat; this.patternIndex = -1; this.pattern = 'slam'; this.patternBeat = this.firstWarningBeat;
+    this.attackState = 'waiting'; this.recoverUntil = 0; this.hurtFlash = 0;
+    this.telegraphs = []; this.steamJets = []; this.burstBeats = [];
+    this.heartMotion = null; this.heartTarget = { x: this.x, y: 330 };
     this.pistonGroup = this.M.Body.nextGroup(true);
     this.pistons = [0, 1].map(index => this._createPiston(index));
-    const middle = (this.arena.left + this.arena.right) / 2;
-    this.steamJets = [
-      { id: `${this.id}-steam-left`, x: this.arena.left + 150, y: this.arena.floorY - 75, w: 300, h: 150, direction: 'right' },
-      { id: `${this.id}-steam-right`, x: this.arena.right - 150, y: this.arena.floorY - 75, w: 300, h: 150, direction: 'left' },
-      { id: `${this.id}-steam-up`, x: middle, y: this.arena.floorY - 90, w: 140, h: 180, direction: 'up' },
-    ].map(jet => ({ ...jet, active: false, warmup: false, pressure: 0, strength: 0, phase: 0 }));
   }
+
+  get playerHp() { return this.world.combat.hp; }
+  get playerMaxHp() { return this.world.combat.maxHp; }
+  get invulnerableUntil() { return this.world.combat.invulnerableUntil; }
+  get name() { return this.stage === 'shell' || this.stage === 'hatching' ? '봉인기관' : '초침'; }
+  get subtitle() { return this.stage === 'shell' || this.stage === 'hatching' ? 'THE SEALING ENGINE' : 'THE SECOND HAND'; }
+  _emit(type, detail = {}) { this.world._emit(type, { id: this.id, ...detail }); }
 
   _createPiston(index) {
-    const x = this.x + (index ? 250 : -250), homeY = 95, w = 116, h = 70;
+    const x = this.shellX + (index ? 250 : -250), homeY = 95, w = 116, h = 70;
     const body = this.M.Bodies.rectangle(x, homeY, w, h, { friction: 0, frictionStatic: 0, frictionAir: 0, restitution: .035, slop: .01, collisionFilter: { group: this.pistonGroup } });
-    this.M.Body.setMass(body, 32);
-    this.M.Body.setInertia(body, Infinity);
-    this.M.Body.setStatic(body, true);
+    this.M.Body.setMass(body, 32); this.M.Body.setInertia(body, Infinity); this.M.Body.setStatic(body, true);
     const id = `${this.id}-piston-${index + 1}`;
     this.world._add(body, { id, kind: 'bossPiston', w, h, magnetic: false });
-    return { id, body, x, y: homeY, w, h, homeY, targetX: x, capturedX: x, state: 'idle', warningBeat: -Infinity, warningProgress: 0, impactY: this.arena.floorY, impactBeat: -1, impactTime: 0, dropAt: 0, holdUntil: 0, impactEmitted: false };
+    return { id, body, x, y: homeY, w, h, homeY, targetX: x, capturedX: x, state: 'idle', warningBeat: -Infinity, warningBeats: 2, warningProgress: 0, impactY: this.arena.floorY, impactBeat: -1, impactTime: 0, dropAt: 0, holdUntil: 0, impactEmitted: false };
   }
-
   clockAt(time) {
     const times = this.beatTimes, period = 60 / this.bpm;
     if (times.length > 1) {
@@ -92,6 +93,10 @@ export class BossEncounter {
   }
 
   timeAtBeat(beat) {
+    if (!Number.isInteger(beat)) {
+      const low = Math.floor(beat), amount = beat - low;
+      return this.timeAtBeat(low) * (1 - amount) + this.timeAtBeat(low + 1) * amount;
+    }
     const times = this.beatTimes, period = 60 / this.bpm;
     if (times.length > 1) {
       if (this.musicDuration) return Math.floor(beat / times.length) * this.musicDuration + times[mod(beat, times.length)];
@@ -101,278 +106,292 @@ export class BossEncounter {
     return this.offset + beat * period;
   }
 
-  _emit(type, detail = {}) { this.world._emit(type, { id: this.id, ...detail }); }
-
-  _prepareNodes() {
-    const first = (this.maxHp - this.hp) % this.nodes.length;
-    this.nodeOrder = this.phase < 3 ? [this.nodes[first].id] : [this.nodes[first].id, this.nodes[1 - first].id];
-    this.nodeProgress = 0; this.nodeFailedUntil = 0;
-    for (const node of this.nodes) { node.charged = false; node.compressed = 0; }
-    this._refreshNodes();
-  }
-
-  _refreshNodes() {
-    this.nodeReady = this.nodeProgress >= this.nodeOrder.length;
-    this.pressure = 1 - this.nodeProgress / Math.max(1, this.nodeOrder.length);
-    for (const node of this.nodes) {
-      const index = this.nodeOrder.indexOf(node.id);
-      node.required = index >= 0;
-      node.order = index + 1;
-      node.next = !this.defeated && index >= 0 && index === this.nodeProgress;
-    }
-  }
-
-  _nodeImpact(piston) {
-    if (this.defeated || this.nodeReady) return;
-    const bounds = piston.body.bounds;
-    const node = this.nodes.find(item => {
-      const overlap = Math.min(bounds.max.x, item.x + item.w / 2) - Math.max(bounds.min.x, item.x - item.w / 2);
-      return overlap >= piston.w * .55 && this.M.Query.collides(piston.body, [item.body]).length > 0;
-    });
-    if (!node) return;
-    node.hitAt = this.world.time;
-    if (node.id === this.nodeOrder[this.nodeProgress]) {
-      node.charged = true; node.compressed = 1;
-      this.nodeProgress++; this.nodeFailedUntil = 0;
-      this._refreshNodes();
-      this._emit('bossNodeCharge', { nodeId: node.id, progress: this.nodeProgress, total: this.nodeOrder.length, ready: this.nodeReady, x: node.x, y: this.arena.floorY });
-      if (this.nodeReady) {
-        this.staggerUntil = this.timeAtBeat(piston.impactBeat + 4);
-        this.staggered = true; this.steamSuppressedCycle = this.cycleIndex;
-        this.core.open = true; this.core.lockedReason = null;
-        for (const head of this.pistons) if (head.state !== 'idle') head.state = 'retracting';
-        for (const jet of this.steamJets) { jet.active = false; jet.warmup = false; jet.pressure = 0; }
-        this._emit('bossStagger', { x: this.x, y: this.y, duration: Math.max(0, this.staggerUntil - this.musicTime), untilMusicTime: this.staggerUntil });
-      }
-    } else {
-      this.nodeProgress = 0; this.nodeFailedUntil = this.world.time + .75;
-      for (const item of this.nodes) { item.charged = false; item.compressed = 0; }
-      this._refreshNodes();
-      this._emit('bossNodeWrong', { nodeId: node.id, progress: 0, total: this.nodeOrder.length, x: node.x, y: this.arena.floorY });
-    }
-  }
-
   _park(piston) {
     this.M.Body.setStatic(piston.body, true);
     this.M.Body.setPosition(piston.body, { x: piston.targetX, y: piston.homeY });
     this.M.Body.setVelocity(piston.body, { x: 0, y: 0 });
     piston.state = 'idle'; piston.warningProgress = 0; piston.impactEmitted = false;
   }
-
-  _warn(piston, beat) {
-    const capturedX = this.world.player.position.x;
-    piston.capturedX = capturedX;
-    // Both edges are attackable. The marked lane still commits only once, so
-    // moving away during the full warning is safe while standing still is not.
-    piston.targetX = clamp(capturedX, piston.w / 2 + 3, (this.world.level.width || 1800) - piston.w / 2 - 3);
-    this._park(piston);
-    piston.state = 'warning'; piston.warningBeat = beat; piston.warningProgress = 0;
-    piston.impactBeat = beat + 4;
-    piston.impactTime = this.timeAtBeat(piston.impactBeat);
-    piston.dropAt = piston.impactTime - .4;
-    this._emit('bossWarning', { x: piston.targetX, y: this.arena.floorY, pistonId: piston.id, warningBeats: 4, phase: this.phase });
+  _clearAttacks() {
+    this.telegraphs = []; this.steamJets = []; this.burstBeats = []; this.heartMotion = null;
+    for (const piston of this.pistons) this._park(piston);
+    this.world.combat.removeOwnerProjectiles(this.core.id);
+  }
+  _setOpen(open) {
+    this.core.open = open && this.damageThisPattern < 2 && !this.defeated && this.stage !== 'hatching';
+    if (!this.core.open && this.world.rope?.targetId === this.core.id) this.world.releaseGrapple();
+  }
+  _recover(untilBeat) {
+    this.attackState = 'recover'; this.recoverUntil = this.timeAtBeat(untilBeat);
+    this._setOpen(true);
+    if (this.stage === 'heart') this.heartTarget = { x: clamp(this.heartBody.position.x, 360, (this.world.level.width || 1800) - 360), y: this.arena.floorY - 125 };
+  }
+  _telegraph(kind, beat, durationBeats, geometry) {
+    const item = { id: `${this.id}-${kind}-${beat}`, kind, startBeat: beat, endBeat: beat + durationBeats, progress: 0, ...geometry };
+    this.telegraphs.push(item); return item;
+  }
+  _startPattern(beat) {
+    if (this.stage === 'hatching' || this.defeated) return;
+    const choices = this.stage === 'shell' ? ['slam', 'sweep', 'volley', 'vent'] : ['dive', 'barrage', 'orbit'];
+    this.patternIndex++; this.pattern = choices[this.patternIndex % choices.length];
+    this.patternBeat = beat; this.nextPatternBeat = beat + (this.stage === 'shell' ? 8 : 6);
+    this.damageThisPattern = 0; this.pullTime = 0; this.core.pullProgress = 0;
+    this.attackState = 'warning'; this._setOpen(false);
+    this.telegraphs = []; this.steamJets = []; this.burstBeats = [];
+    this.captured = { x: this.world.player.position.x, y: this.world.player.position.y };
+    this._emit('bossAttack', { pattern: this.pattern, attackName: PATTERNS[this.pattern].name, phase: this.phase, beat, x: this.x, y: this.y });
+    if (this.pattern === 'slam') {
+      const piston = this.pistons[this.captured.x > this.shellX ? 1 : 0];
+      piston.targetX = clamp(this.captured.x, 70, (this.world.level.width || 1800) - 70); this._park(piston);
+      piston.state = 'warning'; piston.warningBeat = beat; piston.warningBeats = 2; piston.impactBeat = beat + 2;
+      piston.impactTime = this.timeAtBeat(beat + 2); piston.dropAt = piston.impactTime - .34;
+      this._telegraph('slam', beat, 2, { x: piston.targetX, y: this.arena.floorY - 10, w: piston.w, h: 20 });
+      this._emit('bossWarning', { x: piston.targetX, y: this.arena.floorY, pistonId: piston.id, warningBeats: 2, phase: this.phase, pattern: this.pattern });
+    } else if (this.pattern === 'sweep') {
+      this.sweepDirection = this.captured.x < this.shellX ? 1 : -1;
+      this._telegraph('sweep', beat, 2, { x: this.shellX, y: this.arena.floorY - 45, w: (this.world.level.width || 1800) - 240, h: 70, direction: this.sweepDirection });
+    } else if (this.pattern === 'volley' || this.pattern === 'barrage') {
+      this._telegraph('volley', beat, 1, { x: this.x, y: this.y, w: 100, h: 100, toX: this.captured.x, toY: this.captured.y });
+      this.burstBeats = this.pattern === 'volley' ? [beat + 1, beat + 2, beat + 3] : [beat + 1, beat + 2];
+      if (this.musicEnergy > .65) this.burstBeats.push(beat + (this.pattern === 'volley' ? 4 : 3));
+    } else if (this.pattern === 'vent') {
+      const xs = [clamp(this.captured.x, 220, (this.world.level.width || 1800) - 220)];
+      const mirrored = 2 * this.shellX - xs[0]; if (Math.abs(xs[0] - mirrored) > 220) xs.push(mirrored);
+      this.steamJets = xs.map((x, index) => ({ id: `${this.id}-vent-${index}`, x, y: this.arena.floorY - 125, w: 170, h: 250, direction: 'up', strength: 3300, pressure: .65, warmup: true, active: false, phase: 0 }));
+      for (const jet of this.steamJets) this._telegraph('vent', beat, 2, { x: jet.x, y: jet.y, w: jet.w, h: jet.h });
+    } else if (this.pattern === 'dive') {
+      const from = { ...this.heartBody.position };
+      const to = { x: clamp(this.captured.x, 220, (this.world.level.width || 1800) - 220), y: this.arena.floorY - 112 };
+      this.pendingDive = { from, to };
+      this.heartTarget = { ...from };
+      this._telegraph('dive', beat, 2, { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2, w: 112, h: 220, fromX: from.x, fromY: from.y, toX: to.x, toY: to.y });
+    } else if (this.pattern === 'orbit') {
+      const direction = this.heartBody.position.x < this.shellX ? 1 : -1;
+      this.orbitDirection = direction;
+      this.heartTarget = { x: direction > 0 ? 260 : (this.world.level.width || 1800) - 260, y: 430 };
+      this._telegraph('orbit', beat, 2, { x: this.shellX, y: 460, w: (this.world.level.width || 1800) - 400, h: 220, direction });
+    }
   }
 
   _onBeat(beat) {
-    if (this.staggered) return;
-    const local = mod(beat, 16);
-    // The first warning follows the title card and time to enter the arena.
-    // Later phrases return to the regular, score-aligned 0 / 6 pattern.
-    const scheduled = beat < 16 ? beat === this.firstWarningBeat : local === 0 || local === 6 && this.phase >= 2;
-    if (!scheduled) return;
-    const preferred = this.world.player.position.x <= this.x ? 0 : 1;
-    const piston = this.pistons[preferred];
-    const occupied = ['warning', 'dropping', 'holding'].includes(piston.state);
-    this._warn(occupied ? this.pistons[1 - preferred] : piston, beat);
+    if (this.stage === 'hatching' || this.defeated) return;
+    if (beat >= this.nextPatternBeat) this._startPattern(beat);
+    const local = beat - this.patternBeat;
+    if (this.burstBeats.includes(beat)) { this.attackState = 'active'; this._fireBurst(); }
+    if (this.pattern === 'sweep' && local === 2) {
+      const piston = this.pistons[this.sweepDirection > 0 ? 0 : 1];
+      this.M.Body.setStatic(piston.body, false);
+      piston.state = 'sweeping'; piston.sweepFrom = this.sweepDirection > 0 ? 150 : (this.world.level.width || 1800) - 150;
+      piston.sweepTo = this.sweepDirection > 0 ? (this.world.level.width || 1800) - 150 : 150;
+      piston.sweepStart = this.musicTime; piston.sweepEnd = this.timeAtBeat(beat + 2.5);
+      if (!Number.isFinite(piston.sweepEnd)) piston.sweepEnd = this.musicTime + 1.6;
+      this.M.Body.setPosition(piston.body, { x: piston.sweepFrom, y: this.arena.floorY - 45 });
+      this.attackState = 'active';
+    }
+    if (this.stage === 'shell' && local === 4 && this.pattern !== 'sweep') this._recover(this.patternBeat + 8);
+    if (this.stage === 'heart') {
+      if (this.pattern === 'dive' && local === 2) {
+        this.attackState = 'active'; this.heartMotion = { from: { ...this.heartBody.position }, to: this.pendingDive.to, start: this.musicTime, end: this.timeAtBeat(beat + 1) };
+      }
+      if (this.pattern === 'orbit' && local === 2) {
+        this.attackState = 'active'; this.heartMotion = { from: { ...this.heartBody.position }, to: { x: this.orbitDirection > 0 ? (this.world.level.width || 1800) - 260 : 260, y: 460 }, start: this.musicTime, end: this.timeAtBeat(beat + 1) };
+      }
+      if (local === 3) this._recover(this.patternBeat + 6);
+    }
+  }
+
+  _fireBurst() {
+    const source = this.stage === 'heart' ? this.heartBody.position : { x: this.shellX, y: 365 };
+    const dx = this.captured.x - source.x, dy = this.captured.y - source.y, angle = Math.atan2(dy, dx);
+    const spread = this.pattern === 'barrage' ? (this.musicEnergy > .65 ? [-.32, -.16, 0, .16, .32] : [-.22, 0, .22]) : [0];
+    for (const offset of spread) this.world.combat.spawnProjectile({ ownerId: this.core.id, x: source.x, y: source.y, vx: Math.cos(angle + offset) * 345, vy: Math.sin(angle + offset) * 345, r: this.pattern === 'barrage' ? 8 : 11, kind: 'cog', reflectable: true, damage: 1, reflectedDamage: 2, ttl: 5 });
+  }
+
+  _musicDynamics() {
+    const localBeat = this.beatTimes.length ? mod(this.beatIndex, this.beatTimes.length) : this.beatIndex;
+    this.beatAccent = clamp(finite(this.definition.beatAccents?.[localBeat], .5));
+    const phrase = this.definition.phraseEnergy?.find(item => localBeat >= item.startBeat && localBeat < item.endBeat);
+    this.musicEnergy = clamp(finite(phrase?.energy, .4));
   }
 
   beforeStep(dt, musicTime) {
     this.musicTime = Math.max(0, Number.isFinite(musicTime) ? musicTime : this.world.time);
     const clock = this.clockAt(this.musicTime);
-    this.waiting = clock.waiting;
-    this.beatIndex = clock.index; this.beatPhase = clock.phase;
-    this.cycleIndex = clock.waiting ? 0 : Math.floor(clock.position / 16);
-    this.cycleBeat = clock.waiting ? 0 : mod(clock.position, 16);
-    this.staggered = !this.defeated && this.musicTime < this.staggerUntil;
-    const jump = this.lastPosition !== null && (clock.position < this.lastPosition - .1 || clock.position - this.lastPosition > 2);
-    if (jump) {
-      // A seek cannot manufacture an unannounced strike. Resume the score at
-      // its next warning, while the exposure window still follows the music.
-      for (const piston of this.pistons) this._park(piston);
-      this.pullTime = 0;
+    this.waiting = clock.waiting; this.beatIndex = clock.index; this.beatPhase = clock.phase;
+    this.cycleIndex = clock.waiting ? 0 : Math.floor(clock.position / 8); this.cycleBeat = clock.waiting ? 0 : mod(clock.position, 8);
+    this._musicDynamics();
+    const seek = this.lastPosition !== null && (clock.position < this.lastPosition - .1 || clock.position - this.lastPosition > 2);
+    if (seek && this.stage !== 'hatching') { this._clearAttacks(); this._setOpen(false); this.nextPatternBeat = clock.index + 2; this.attackState = 'waiting'; this.pullTime = 0; }
+    if (this.stage === 'hatching') {
+      this.transitionProgress = clamp((this.musicTime - this.hatchStart) / Math.max(2.4, this.hatchEnd - this.hatchStart));
+      if (this.musicTime >= this.hatchEnd && this.world.time - this.hatchWorldStart >= 2.4) this._releaseHeart(clock.index);
+    } else if (!this.defeated && !clock.waiting) {
+      if (this.lastPosition === null || seek || this.lastPosition < 0) { if (clock.index === this.firstWarningBeat) this._onBeat(clock.index); }
+      else for (let beat = Math.floor(this.lastPosition) + 1; beat <= clock.index; beat++) this._onBeat(beat);
     }
-    if (!this.defeated && !clock.waiting) {
-      if (this.lastPosition === null || jump || this.lastPosition < 0) {
-        if (this.cycleBeat < .15) this._onBeat(clock.index);
-      } else {
-        for (let beat = Math.floor(this.lastPosition) + 1; beat <= clock.index; beat++) this._onBeat(beat);
-      }
-    }
-    this.lastPosition = clock.position; this.lastMusicTime = this.musicTime;
-    this._refreshNodes();
-    const open = !this.defeated && !clock.waiting && this.nodeReady;
-    if (!open && this.core.open) {
-      if (this.world.rope?.targetId === this.core.id) this.world.releaseGrapple();
-      this.pullTime = 0;
-    }
-    this.core.open = open;
-    this.core.lockedReason = open ? null : this.defeated ? 'defeated' : 'overload';
+    this.lastPosition = clock.position;
+    for (const item of this.telegraphs) item.progress = clamp((clock.position - item.startBeat) / (item.endBeat - item.startBeat));
+    this.telegraphs = this.telegraphs.filter(item => clock.position < item.endBeat + .05);
     for (const piston of this.pistons) this._movePiston(piston, clock.position, dt);
-    this._updateSteam();
+    this._updateVents(clock.position, dt);
+    if (this.stage === 'heart') this._moveHeart(dt);
+    else if (this.stage === 'shell') {
+      this.core.x = this.shellX;
+      this.core.y += ((this.core.open ? this.arena.floorY - 100 : this.shellY) - this.core.y) * Math.min(1, dt * 12);
+      this.M.Body.setPosition(this.coreBody, { x: this.core.x, y: this.core.y });
+    }
+    if (this.defeated && this.heartBody) { this.M.Body.setVelocity(this.heartBody, { x: 0, y: 0 }); this.M.Body.applyForce(this.heartBody, this.heartBody.position, { x: 0, y: -this.heartBody.mass * .0015 }); }
   }
 
   _movePiston(piston, beat, dt) {
     const M = this.M, body = piston.body;
-    if (piston.state === 'warning' || piston.state === 'dropping') piston.warningProgress = clamp((beat - piston.warningBeat) / 4);
-    if (piston.state === 'warning') {
-      if (!this.defeated && this.musicTime >= piston.dropAt) {
-        M.Body.setStatic(body, false);
-        // Start falling just before the scored impact. Matter uses a discrete
-        // velocity-first step, so include its half-step acceleration term when
-        // solving the initial speed. Geometry and contacts remain dynamic.
-        const duration = Math.max(dt, piston.impactTime - this.musicTime + dt);
-        const acceleration = this.world.engine.gravity.y * this.world.engine.gravity.scale * 1e6 + 1200;
-        const distance = this.arena.floorY - piston.h / 2 - body.position.y;
-        const speed = (distance - .5 * acceleration * duration * (duration + dt)) / duration;
-        M.Body.setVelocity(body, { x: 0, y: clamp(speed / 60, 0, 34) });
-        piston.state = 'dropping';
-      }
+    if (piston.state === 'warning' || piston.state === 'dropping') piston.warningProgress = clamp((beat - piston.warningBeat) / piston.warningBeats);
+    if (piston.state === 'warning' && this.musicTime >= piston.dropAt) {
+      M.Body.setStatic(body, false);
+      const duration = Math.max(dt, piston.impactTime - this.musicTime + dt);
+      const acceleration = this.world.engine.gravity.y * this.world.engine.gravity.scale * 1e6 + 1200;
+      const distance = this.arena.floorY - piston.h / 2 - body.position.y;
+      M.Body.setVelocity(body, { x: 0, y: clamp((distance - .5 * acceleration * duration * (duration + dt)) / duration / 60, 0, 38) });
+      piston.state = 'dropping'; this.attackState = 'active';
     }
-    if ((this.defeated || this.staggered) && piston.state !== 'idle') piston.state = 'retracting';
     if (piston.state === 'holding' && this.world.time >= piston.holdUntil) piston.state = 'retracting';
-    if (this.cycleBeat >= 11.35 && (piston.state === 'holding' || piston.state === 'dropping')) piston.state = 'retracting';
     if (piston.state === 'dropping') {
       M.Body.setPosition(body, { x: piston.targetX, y: body.position.y });
-      M.Body.setVelocity(body, { x: 0, y: clamp(body.velocity.y, -1, 35) });
+      M.Body.setVelocity(body, { x: 0, y: clamp(body.velocity.y, -1, 40) });
       M.Body.applyForce(body, body.position, { x: 0, y: body.mass * .0012 });
+    } else if (piston.state === 'sweeping') {
+      const remaining = Math.max(dt, piston.sweepEnd - this.musicTime);
+      M.Body.setVelocity(body, { x: clamp((piston.sweepTo - body.position.x) / remaining / 60, -25, 25), y: 0 });
+      M.Body.applyForce(body, body.position, { x: 0, y: -body.mass * .0015 });
+      if (this.musicTime >= piston.sweepEnd) { piston.targetX = body.position.x; piston.state = 'retracting'; this._recover(this.patternBeat + 8); }
     } else if (piston.state === 'retracting') {
       if (body.isStatic) M.Body.setStatic(body, false);
       if (body.position.y <= piston.homeY + 3) this._park(piston);
-      else {
-        M.Body.setPosition(body, { x: piston.targetX, y: body.position.y });
-        M.Body.setVelocity(body, { x: 0, y: -18 });
-        M.Body.applyForce(body, body.position, { x: 0, y: -body.mass * .0015 });
+      else { M.Body.setVelocity(body, { x: 0, y: -22 }); M.Body.applyForce(body, body.position, { x: 0, y: -body.mass * .0015 }); }
+    }
+  }
+
+  _updateVents(beat, dt) {
+    for (const jet of this.steamJets) {
+      const local = beat - this.patternBeat;
+      jet.warmup = this.stage === 'shell' && local >= 0 && local < 2;
+      jet.active = this.stage === 'shell' && local >= 2 && local < 4;
+      jet.pressure = jet.active ? 1 : jet.warmup ? .65 + .35 * clamp(local / 2) : 0;
+      jet.phase = jet.active ? (local - 2) / 2 : 0;
+      if (!jet.active) continue;
+      for (const body of [this.world.player, ...this.world.props]) {
+        if (body.isStatic || Math.abs(body.position.x - jet.x) > jet.w / 2 + 12 || body.position.y < jet.y - jet.h / 2 || body.position.y > this.arena.floorY) continue;
+        this.M.Body.applyForce(body, body.position, { x: 0, y: -body.mass * jet.strength / 1e6 });
+        if (body === this.world.player) this.world.combat.damagePlayer({ x: jet.x, y: jet.y, source: 'steam', knockback: { x: (body.position.x < jet.x ? -1 : 1) * 5, y: -7.5 } });
       }
     }
   }
 
-  _updateSteam() {
-    const beat = this.cycleBeat, pair = this.cycleIndex % 2;
-    for (let index = 0; index < this.steamJets.length; index++) {
-      const jet = this.steamJets[index];
-      const enabled = !this.defeated && !this.waiting && !this.staggered && this.cycleIndex > this.steamSuppressedCycle && (this.phase === 3 || index === pair);
-      const begin = index === 2 ? 8 : 6, end = index === 2 ? 10.5 : 10;
-      jet.warmup = enabled && beat >= begin - 1.5 && beat < begin;
-      jet.active = enabled && beat >= begin && beat < end;
-      jet.pressure = jet.active ? 1 : jet.warmup ? .65 + .35 * clamp((beat - (begin - 1.5)) / 1.5) : 0;
-      jet.phase = jet.active ? (beat - begin) / (end - begin) : 0;
-      jet.strength = index === 2 ? 2600 : this.phase === 3 ? 2100 : this.phase === 2 ? 1800 : 1500;
-      if (!jet.active) continue;
-      const direction = jet.direction === 'up' ? { x: 0, y: -1 } : { x: jet.direction === 'right' ? 1 : -1, y: 0 };
-      for (const body of [this.world.player, ...this.world.props]) {
-        if (body.isStatic) continue;
-        const b = body.bounds;
-        const dx = Math.min(b.max.x, jet.x + jet.w / 2) - Math.max(b.min.x, jet.x - jet.w / 2);
-        const dy = Math.min(b.max.y, jet.y + jet.h / 2) - Math.max(b.min.y, jet.y - jet.h / 2);
-        if (dx <= 0 || dy <= 0) continue;
-        const exposure = clamp(dx * dy / Math.max(1, (b.max.x - b.min.x) * (b.max.y - b.min.y)));
-        const force = body.mass * jet.strength * exposure / 1e6;
-        this.M.Body.applyForce(body, body.position, { x: direction.x * force, y: direction.y * force });
-      }
+  _moveHeart(dt) {
+    const body = this.heartBody, M = this.M;
+    M.Body.applyForce(body, body.position, { x: 0, y: -body.mass * .0015 });
+    if (this.heartMotion) {
+      const motion = this.heartMotion, remain = Math.max(dt, motion.end - this.musicTime);
+      M.Body.setVelocity(body, { x: clamp((motion.to.x - body.position.x) / remain / 60, -24, 24), y: clamp((motion.to.y - body.position.y) / remain / 60, -16, 16) });
+      if (this.musicTime >= motion.end) { this.heartMotion = null; this.heartTarget = { ...motion.to }; M.Body.setVelocity(body, { x: 0, y: 0 }); }
+    } else {
+      const target = this.heartTarget;
+      const desired = { x: clamp((target.x - body.position.x) * 3.5 / 60, -7, 7), y: clamp((target.y - body.position.y) * 3.5 / 60, -7, 7) };
+      M.Body.applyForce(body, body.position, { x: (desired.x - body.velocity.x) * body.mass * .0016, y: (desired.y - body.velocity.y) * body.mass * .0016 });
     }
+    this.x = body.position.x; this.y = body.position.y;
+    this.core.x = this.x; this.core.y = this.y + 8;
+    this.bodyAngle = this.attackState === 'active' && this.pattern === 'dive' ? clamp(body.velocity.x / 35, -.25, .25) : Math.sin(this.world.time * 2.4) * .035;
+    M.Body.setAngle(body, this.bodyAngle);
   }
 
   _impact(piston) {
     if (piston.impactEmitted) return;
     piston.impactEmitted = true;
-    this._emit('bossImpact', { x: piston.targetX, y: this.arena.floorY, pistonId: piston.id, phase: this.phase, musicTime: this.musicTime, targetTime: piston.impactTime, beatIndex: piston.impactBeat });
+    this._emit('bossImpact', { x: piston.targetX, y: this.arena.floorY, contactY: Math.max(...piston.body.vertices.map(vertex => vertex.y)), pistonId: piston.id, phase: this.phase, musicTime: this.musicTime, targetTime: piston.impactTime, beatIndex: piston.impactBeat });
+    for (const direction of [-1, 1]) this.world.combat.spawnProjectile({ ownerId: this.core.id, x: piston.targetX + direction * 70, y: this.arena.floorY - 15, w: 46, h: 28, r: 14, vx: direction * 365, vy: 0, kind: 'shockwave', reflectable: false, damage: 1, ttl: 2.5 });
   }
 
-  hitPlayer(sourceX, source) {
-    if (this.defeated || this.world.dead || this.world.time < this.invulnerableUntil) return false;
-    this.playerHp = Math.max(0, this.playerHp - 1);
-    this.invulnerableUntil = this.world.time + 1.3;
-    const player = this.world.player, direction = player.position.x < sourceX ? -1 : 1;
-    this.world.releaseGrapple();
-    this.M.Body.setVelocity(player, { x: direction * 9.5, y: -6.4 });
-    this.world.grounded = false;
-    this.world.ignoreGroundUntil = this.world.time + .16;
-    this._emit('playerHit', { x: player.position.x, y: player.position.y, damage: 1, hp: this.playerHp, maxHp: this.playerMaxHp, source, invulnerableFor: 1.3 });
-    if (!this.playerHp) {
-      this.world.dead = true;
-      this.world._emit('death', { x: player.position.x, y: player.position.y, source: 'boss' });
+  hitPlayer(x, source) { return this.world.combat.damagePlayer({ x, source }); }
+  afterStep(dt, reelInput) {
+    if (this.stage === 'hatching' || this.defeated) return;
+    const playerShape = this.world.player.parts.find(part => part !== this.world.player && !part.isSensor) || this.world.player;
+    for (const piston of this.pistons) {
+      if (!['dropping', 'holding', 'sweeping'].includes(piston.state)) continue;
+      if (this.M.Query.collides(piston.body, [playerShape]).length) {
+        this.hitPlayer(piston.body.position.x, piston.id);
+        if (piston.state !== 'sweeping') piston.state = 'retracting';
+      } else if (piston.state === 'dropping' && Math.max(...piston.body.vertices.map(vertex => vertex.y)) >= this.arena.floorY - .5) {
+        this._impact(piston); piston.state = 'holding'; piston.holdUntil = this.world.time + .15;
+        this._recover(this.patternBeat + 8);
+      }
     }
+    if (this.stage === 'heart') {
+      this.x = this.heartBody.position.x; this.y = this.heartBody.position.y; this.core.x = this.x; this.core.y = this.y + 8;
+      if (this.attackState === 'active' && ['dive', 'orbit'].includes(this.pattern) && this.M.Query.collides(this.heartBody, [playerShape]).length) this.hitPlayer(this.x, this.core.id);
+    }
+    const pulling = this.core.open && this.world.rope?.targetId === this.core.id && reelInput > 0 && this.world.rope.tension > .02;
+    this.pullTime = pulling ? this.pullTime + dt : Math.max(0, this.pullTime - dt * 2.5);
+    this.core.pullProgress = clamp(this.pullTime / .34);
+    if (this.core.open && this.pullTime >= .34) this._receiveHit(1, { kind: 'grapple', x: this.core.x, y: this.core.y, sourceId: 'player' });
+  }
+
+  _receiveHit(damage, hit) {
+    if (this.defeated || this.stage === 'hatching' || this.world.time < this.damageUntil || this.damageThisPattern >= 2 || this.attackState === 'waiting') return false;
+    if (!this.core.open && hit.kind !== 'reflected') return false;
+    const amount = Math.min(Math.max(1, damage), 2 - this.damageThisPattern, this.hp);
+    this.damageThisPattern += amount; this.hp -= amount; this.damageUntil = this.world.time + .42;
+    this.pullTime = 0; this.core.pullProgress = 0; this.hurtFlash = this.world.time + .18;
+    if (this.stage === 'shell') this.shellHp = this.hp; else this.heartHp = this.hp;
+    this._emit('bossHit', { x: this.core.x, y: this.core.y, damage: amount, hp: this.hp, maxHp: this.maxHp, phase: this.phase, stage: this.stage, method: hit.kind });
+    if (!this.hp) {
+      if (this.stage === 'shell') this._hatch(); else this._defeat();
+    } else if (this.damageThisPattern >= 2) this._setOpen(false);
     return true;
   }
 
-  afterStep(dt, reelInput) {
-    const playerShape = this.world.player.parts.find(part => part !== this.world.player && !part.isSensor) || this.world.player;
-    for (const piston of this.pistons) {
-      const body = piston.body;
-      if (!this.defeated && (piston.state === 'dropping' || piston.state === 'holding')) {
-        const contact = this.M.Query.collides(body, [playerShape]).length > 0 && this.world.player.position.y > body.position.y;
-        if (contact) {
-          this.hitPlayer(body.position.x, piston.id);
-          this._impact(piston);
-          piston.state = 'retracting';
-        } else if (piston.state === 'dropping' && Math.max(...body.vertices.map(vertex => vertex.y)) >= this.arena.floorY - .5) {
-          this._impact(piston);
-          piston.state = 'holding'; piston.holdUntil = this.world.time + .22;
-          this._nodeImpact(piston);
-        }
-      }
-      piston.x = body.position.x; piston.y = body.position.y;
-    }
-    if (this.world.dead) return;
-    const rope = this.world.rope;
-    const pulling = this.core.open && rope?.targetId === this.core.id && reelInput > 0 && rope.tension > .02;
-    this.pullTime = pulling ? this.pullTime + dt : Math.max(0, this.pullTime - dt * 2.5);
-    this.core.pullProgress = clamp(this.pullTime / this.pullSeconds);
-    if (this.core.open && this.core.pullProgress >= 1) this._damage();
+  _hatch() {
+    this.stage = 'hatching'; this.attackState = 'transition'; this._setOpen(false); this._clearAttacks();
+    const next = Math.ceil(Math.max(0, this.beatIndex + this.beatPhase));
+    this.hatchStart = this.timeAtBeat(next); this.hatchEnd = Math.max(this.hatchStart + 2.4, this.timeAtBeat(next + 4)); this.hatchWorldStart = this.world.time;
+    this.transitionProgress = 0;
+    this.world.combat.heal(2, 'phase'); this.world.combat.grantInvulnerability(this.hatchEnd - this.musicTime + .45);
+    this._emit('bossHatch', { x: this.shellX, y: this.shellY, duration: this.hatchEnd - this.musicTime, nextName: '초침', nextSubtitle: 'THE SECOND HAND' });
   }
-
-  _damage() {
-    this.lastDamageCycle = this.cycleIndex;
-    this.hp = Math.max(0, this.hp - 1);
-    this.pullTime = 0; this.core.pullProgress = 0; this.core.open = false;
-    this.world.releaseGrapple();
-    this._emit('bossHit', { x: this.core.x, y: this.core.y, damage: 1, hp: this.hp, maxHp: this.maxHp, phase: this.phase });
-    if (!this.hp) {
-      this.defeated = true;
-      this._refreshNodes();
-      for (const jet of this.steamJets) { jet.active = false; jet.warmup = false; jet.pressure = 0; }
-      this._emit('bossDefeated', { x: this.x, y: this.y });
-      return;
-    }
-    const phase = this.hp / this.maxHp > 2 / 3 ? 1 : this.hp / this.maxHp > 1 / 3 ? 2 : 3;
-    if (phase !== this.phase) {
-      this.phase = phase;
-      this._emit('bossPhase', { x: this.x, y: this.y, phase });
-    }
-    // A fresh overload must be produced physically for every counterattack.
-    // Earned node progress otherwise survives as many cycles as the player needs.
-    this._prepareNodes();
+  _releaseHeart(beat) {
+    this.stage = 'heart'; this.phase = 2; this.hp = this.heartHp; this.maxHp = this.heartMaxHp; this.w = 112; this.h = 220;
+    this.transitionProgress = 1; this.patternIndex = -1; this.nextPatternBeat = beat + 1; this.damageThisPattern = 0; this.attackState = 'waiting';
+    this.M.Composite.remove(this.world.world, this.coreBody);
+    this.heartBody = this.M.Bodies.rectangle(this.shellX, this.shellY, this.w, this.h, { chamfer: { radius: 28 }, isSensor: true, frictionAir: .008 });
+    this.M.Body.setMass(this.heartBody, 18); this.M.Body.setInertia(this.heartBody, Infinity); this.M.Composite.add(this.world.world, this.heartBody);
+    this.coreBody = this.heartBody;
+    this.world.combat.addTarget({ id: this.core.id, body: this.heartBody, onHit: (damage, hit) => this._receiveHit(damage, hit) });
+    this.heartTarget = { x: this.shellX, y: 330 };
+    this._emit('bossPhase', { phase: 2, stage: 'heart', x: this.shellX, y: this.shellY, hp: this.hp, maxHp: this.maxHp, name: this.name, subtitle: this.subtitle });
   }
-
-  anchors() {
-    return this.core.open ? [{ id: this.core.id, x: this.core.x, y: this.core.y, r: this.core.r, aimRadius: 86, kind: 'bossCore', priority: 100 }] : [];
+  _defeat() {
+    this.defeated = true; this.stage = 'defeated'; this.attackState = 'defeated'; this._setOpen(false); this._clearAttacks();
+    this.world.combat.removeTarget(this.core.id); this.world.combat.grantInvulnerability(5);
+    this._emit('bossDefeated', { x: this.x, y: this.y, stage: 'heart' });
   }
-
+  anchorBody(id) { return id === this.core.id ? this.coreBody : null; }
+  anchors() { return this.core.open ? [{ id: this.core.id, x: this.core.x, y: this.core.y, r: this.core.r, aimRadius: 72, kind: 'bossCore', priority: 100 }] : []; }
   getState() {
-    const invulnerableFor = Math.max(0, this.invulnerableUntil - this.world.time);
+    const invulnerableFor = Math.max(0, this.world.combat.invulnerableUntil - this.world.time);
     return {
-      id: this.id, x: this.x, y: this.y, w: this.w, h: this.h, hp: this.hp, maxHp: this.maxHp,
-      phase: this.phase, phaseLabel: ['가동', '압력 상승', '과부하'][this.phase - 1],
-      playerHp: this.playerHp, playerMaxHp: this.playerMaxHp, invulnerable: invulnerableFor > 0, invulnerableFor,
-      defeated: this.defeated, waiting: this.waiting, musicTime: this.musicTime,
-      beatIndex: this.beatIndex, beatPhase: this.beatPhase, cycleIndex: this.cycleIndex, cycleBeat: this.cycleBeat,
-      core: { ...this.core },
-      nodes: this.nodes.map(({ body, hitAt, ...node }) => ({ ...node, hitFlash: clamp(1 - (this.world.time - hitAt) / .5) })),
-      nodeOrder: [...this.nodeOrder], nodeProgress: this.nodeProgress, nodeReady: this.nodeReady, nodeFailed: this.world.time < this.nodeFailedUntil,
-      pressure: this.pressure, staggered: this.staggered, staggerRemaining: Math.max(0, this.staggerUntil - this.musicTime),
-      valves: [], valveOrder: [], valveProgress: 0, valveReady: true, valveFailed: false,
+      id: this.id, x: this.x, y: this.y, w: this.w, h: this.h, visualW: this.stage === 'heart' || this.stage === 'defeated' ? 370 : this.shellW, visualH: this.stage === 'heart' || this.stage === 'defeated' ? 280 : this.shellH,
+      shellX: this.shellX, shellY: this.shellY, shellW: this.shellW, shellH: this.shellH, bodyAngle: this.bodyAngle,
+      name: this.name, subtitle: this.subtitle, stage: this.stage, phase: this.phase, phaseLabel: this.phase === 1 ? '외피' : '초침', hp: this.hp, maxHp: this.maxHp,
+      shellHp: this.shellHp, shellMaxHp: this.shellMaxHp, heartHp: this.heartHp, heartMaxHp: this.heartMaxHp,
+      playerHp: this.world.combat.hp, playerMaxHp: this.world.combat.maxHp, invulnerable: invulnerableFor > 0, invulnerableFor,
+      defeated: this.defeated, waiting: this.waiting, transitionProgress: this.transitionProgress,
+      musicTime: this.musicTime, beatIndex: this.beatIndex, beatPhase: this.beatPhase, cycleIndex: this.cycleIndex, cycleBeat: this.cycleBeat, beatAccent: this.beatAccent, musicEnergy: this.musicEnergy,
+      pattern: this.pattern, attackName: PATTERNS[this.pattern]?.name || '', attackState: this.attackState,
+      hint: this.stage === 'hatching' ? '봉인 안에서 무언가 깨어납니다.' : this.defeated ? '오른쪽 출구로 이동하세요.' : this.core.open ? '노출된 코어 · 렌치로 치거나 갈고리로 당기세요.' : PATTERNS[this.pattern]?.hint || '',
+      core: { ...this.core }, vulnerability: { open: this.core.open, remaining: Math.max(0, this.recoverUntil - this.musicTime), reason: this.core.open ? 'recovery' : 'armored' },
+      hurtFlash: clamp((this.hurtFlash - this.world.time) / .18), telegraphs: this.telegraphs.map(item => ({ ...item })),
       pistons: this.pistons.map(({ body, ...piston }) => ({ ...piston, x: body.position.x, y: body.position.y, angle: body.angle })),
-      steamJets: this.steamJets.map(jet => ({ ...jet })),
+      steamJets: this.steamJets.map(jet => ({ ...jet })), shockwaves: [], nodes: [], nodeOrder: [], nodeProgress: 0, nodeReady: false, nodeFailed: false, pressure: this.core.open ? 0 : 1, staggered: this.stage === 'hatching', staggerRemaining: this.stage === 'hatching' ? Math.max(0, this.hatchEnd - this.musicTime) : 0,
     };
   }
 }

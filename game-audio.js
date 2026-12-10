@@ -250,6 +250,66 @@ export class GameAudio {
     this.impact({ frequency: 1250, duration: .62, gain: .065, q: .42 });
   }
 
+  attack() {
+    if (!this.canPlay('attack', .15)) return;
+    this.impact({ frequency: 1900, duration: .105, gain: .047, q: .45 });
+    this.tone({ hz: 325, end: 110, duration: .115, gain: .029, type: 'triangle' });
+    this.impact({ frequency: 820, duration: .035, gain: .045, q: 2.3, delay: .04 });
+  }
+
+  dash() {
+    if (!this.canPlay('dash', .24)) return;
+    this.impact({ frequency: 2200, duration: .19, gain: .08, q: .45 });
+    this.impact({ frequency: 290, duration: .10, gain: .08, q: .8, type: 'lowpass' });
+    this.tone({ hz: 156, end: 64, duration: .15, gain: .035 });
+  }
+
+  parry() {
+    if (!this.canPlay('parry', .075)) return;
+    this.impact({ frequency: 1850, duration: .075, gain: .105, q: 2.8 });
+    this.tone({ hz: 1260, end: 1218, duration: .26, gain: .055, type: 'sine' });
+    this.tone({ hz: 1890, end: 1810, duration: .15, gain: .025, type: 'sine', delay: .012 });
+    this.impact({ frequency: 300, duration: .065, gain: .075, type: 'lowpass' });
+  }
+
+  metalHit() {
+    if (!this.canPlay('metal-hit', .065)) return;
+    this.impact({ frequency: 890, duration: .10, gain: .095, q: 2.5 });
+    this.tone({ hz: 438, end: 413, duration: .16, gain: .039, type: 'sine' });
+    this.tone({ hz: 697, end: 675, duration: .105, gain: .025, type: 'sine' });
+  }
+
+  enemyWarning() {
+    if (!this.canPlay('enemy-warning', .20)) return;
+    this.impact({ frequency: 920, duration: .12, gain: .038, q: 3 });
+    this.tone({ hz: 182, end: 248, duration: .14, gain: .026, type: 'sawtooth' });
+  }
+
+  shot() {
+    if (!this.canPlay('shot', .07)) return;
+    this.impact({ frequency: 1100, duration: .065, gain: .07, q: 1.7 });
+    this.tone({ hz: 138, end: 55, duration: .07, gain: .04 });
+  }
+
+  enemyBreak(miniboss = false) {
+    if (!this.canPlay('enemy-break', .14)) return;
+    this.impact({ frequency: 240, duration: miniboss ? .38 : .20, gain: miniboss ? .14 : .08, type: 'lowpass' });
+    this.tone({ hz: miniboss ? 98 : 144, end: 37, duration: .27, gain: .045 });
+    for (let i = 0; i < (miniboss ? 4 : 2); i++) {
+      this.impact({ frequency: 640 + i * 360, duration: .055, gain: .042 / (1 + i * .3), q: 2.5, delay: .06 + i * .095 });
+    }
+  }
+
+  hatch() {
+    if (!this.canPlay('hatch', 2)) return;
+    this.impact({ frequency: 260, duration: 1.9, gain: .075, q: 1.4 });
+    this.tone({ hz: 68, end: 138, duration: 1.8, gain: .045, type: 'sawtooth' });
+    for (let i = 0; i < 3; i++) {
+      this.impact({ frequency: 430 + i * 230, duration: .20, gain: .095, q: 2, delay: .16 + i * .56 });
+      this.tone({ hz: 145 + i * 58, end: 58, duration: .24, gain: .04, delay: .17 + i * .56 });
+    }
+  }
+
   bossImpact() {
     if (!this.canPlay('boss-impact', .12)) return;
     this.impact({ frequency: 160, duration: .29, gain: .18, q: .8, type: 'lowpass' });

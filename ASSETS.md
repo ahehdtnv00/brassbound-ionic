@@ -1,6 +1,6 @@
 # BRASSBOUND · 시각 재료와 라이선스
 
-이 게임은 **강서준/Joy K · Ionic Studio**의 시계탑 세계를 위해 별도로 제작한 픽셀 아트를 사용합니다. 아래 일곱 이미지는 내장 이미지 생성기로 제작한 결과물입니다. 실물 촬영 사진이나 다른 게임에서 추출한 리소스가 아닙니다.
+이 게임은 **강서준/Joy K · Ionic Studio**의 시계탑 세계를 위해 별도로 제작한 픽셀 아트를 사용합니다. 아래 아홉 이미지는 내장 이미지 생성기로 제작한 결과물입니다. 실물 촬영 사진이나 다른 게임에서 추출한 리소스가 아닙니다.
 
 ## 배포 이미지
 
@@ -12,9 +12,11 @@
 | `assets/repairer-atlas.png` | 1774×887, RGBA PNG | 같은 수리공의 여덟 동작, 4열×2행 |
 | `assets/objects-atlas.png` | 1448×1086, RGBA PNG | 열두 가지 장치·아이템, 4열×3행 |
 | `assets/mechanisms-atlas.png` | 1774×887, RGBA PNG | 새 기계 여덟 종류, 4열×2행 |
-| `assets/boss-atlas.png` | 1774×887, RGBA PNG | 태엽기관 보스의 여덟 부품, 4열×2행 |
+| `assets/boss-atlas.png` | 1774×887, RGBA PNG | 봉인기관 외피의 여덟 부품, 4열×2행 |
+| `assets/heart-atlas.png` | 1774×887, RGBA PNG | 초침의 네 자세·날개·진자·잔해·분리 판금, 4열×2행 |
+| `assets/enemies-atlas.png` | 1254×1254, RGBA PNG | 지상 경비·드론·포탑의 네 상태와 두 중간 보스의 자세, 4열×4행 |
 
-캐릭터와 사물 시트에는 실제 알파 채널이 있습니다. 프레임마다 잘라낼 영역과 불투명한 내용의 범위는 `assets/repairer-atlas.json` , `assets/objects-atlas.json`, `assets/mechanisms-atlas.json`에 기록했습니다. 이 자료는 각각의 프레임을 정렬하고 배경을 함께 잘라 그리지 않도록 사용합니다.
+캐릭터와 사물 시트에는 실제 알파 채널이 있습니다. 프레임마다 잘라낼 영역과 불투명한 내용의 범위는 `assets/repairer-atlas.json` , `assets/objects-atlas.json`, `assets/mechanisms-atlas.json`, `assets/boss-atlas.json`, `assets/heart-atlas.json`, `assets/enemies-atlas.json`에 기록했습니다. 이 자료는 각각의 프레임을 정렬하고 배경을 함께 잘라 그리지 않도록 사용합니다.
 
 ### 캐릭터 아틀라스
 
@@ -54,6 +56,14 @@
 
 본체, 닫힌 코어, 열린 코어, 피스톤 헤드, 샤프트, 장갑 셔터, 회전 기어, 파편을 따로 그렸습니다. 셔터는 개방 상태를 따라 이동하고, 피스톤의 타격 면은 실제 강체와 일치합니다. 프롬프트는 [source-assets/BOSS-PROMPTS.md](source-assets/BOSS-PROMPTS.md)에 보관했습니다.
 
+### v3 통제핵과 경비 기계
+
+초침은 외피와 구별되는 길쭉한 진자 실루엣, 접고 펴는 시계 눈금 날개, 노출 코어를 가집니다. 닫힘·전개·급강하·코어 노출 자세와 별도 날개·진자·잔해·외피 판금을 사용합니다. 하단의 분리 부품은 탈피와 격파 표현에 연결합니다.
+
+적 시트는 첫 세 행에 지상 경비, 드론, 포탑의 대기·공격·노출·정지 모습을 담았습니다. 마지막 행은 운송감독관의 두 자세와 관측관의 두 자세입니다. 각 프레임은 실제 상태에 따라 선택하고, 조준선·공격 범위·반사탄 궤적은 물리 상태를 그대로 읽어 코드로 그립니다.
+
+이 두 원본의 생성 지시와 저장 기록은 [source-assets/V3-COMBAT-PROMPTS.md](source-assets/V3-COMBAT-PROMPTS.md)에 있습니다. 원본 알파 채널을 보존했고, 메타데이터의 크롭 범위로 게임 안에 배치합니다.
+
 ## 보존한 생성 원본
 
 원본은 아래 경로에 보관합니다.
@@ -65,6 +75,8 @@
 - `source-assets/objects-atlas-original.png`
 - `source-assets/mechanisms-atlas-original.png`
 - `source-assets/boss-atlas-original.png`
+- `source-assets/heart-atlas-original.png`
+- `source-assets/enemies-atlas-original.png`
 
 캐릭터·사물의 최종 생성 프롬프트와 제작 조건은 [source-assets/ART-PROMPTS.md](source-assets/ART-PROMPTS.md), 타이틀 아트의 최종 프롬프트는 [source-assets/COVER-PROMPT.md](source-assets/COVER-PROMPT.md)에 기록했습니다. 전체 미술 방향은 [ART_DIRECTION.md](ART_DIRECTION.md)를 참고하세요.
 
@@ -74,7 +86,7 @@
 
 ## 실행 중 생성하는 표현
 
-자석 줄과 사슬의 위치, 강체의 회전, 압력판과 문의 움직임, 불꽃과 먼지, 카메라 이동은 코드로 처리합니다. `game-audio.js`에서 접촉·갈고리·코어·관문·승리 효과음을 합성합니다. 소리는 사용자 조작으로 오디오가 활성화된 뒤 재생됩니다.
+자석 줄과 사슬의 위치, 강체의 회전, 압력판과 문의 움직임, 불꽃과 먼지, 카메라 이동은 코드로 처리합니다. `game-audio.js`에서 접촉·갈고리·렌치·반사·대시·외피 파열·관문·승리 효과음을 합성합니다. 소리는 사용자 조작으로 오디오가 활성화된 뒤 재생됩니다.
 
 정식 배경음악 네 곡은 강서준/Joy K님이 Suno로 제작해 제공했습니다. 사용자 원본 MP3를 `music/`에 그대로 포함했으며, 파일 대응과 신호 분석은 [SOUNDTRACK.md](SOUNDTRACK.md)에 기록했습니다. 장면 전환·개인 음악·음악 시계는 `game-music.js`가 처리합니다. [SUNO-PROMPTS.md](SUNO-PROMPTS.md)는 추가 곡 제작을 위한 참고 지시서입니다.
 
