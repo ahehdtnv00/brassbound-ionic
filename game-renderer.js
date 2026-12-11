@@ -3,8 +3,8 @@
 // cable endpoints come directly from PhysicsWorld.getState().
 import { getPlayerPose, solveLimb, PLAYER_BOOT, PLAYER_SOLE_OFFSET } from './game-player-motion.js?v=5.2.0';
 import { sampleDoorTransit } from './game-transitions.js?v=5.3.1';
-import { getEndingFrame, renderEnding } from './game-ending.js?v=5.4.0';
-import { getEscapeShake, getEscapePrelude, renderEscapeBackdrop, renderEscapeHazards, renderEscapePrelude } from './game-escape-renderer.js?v=5.4.1';
+import { getEndingFrame, renderEnding } from './game-ending.js?v=5.5.0';
+import { getEscapeCameraTarget, getEscapeShake, getEscapePrelude, renderEscapeBackdrop, renderEscapeHazards, renderEscapePrelude, renderEscapeExit } from './game-escape-renderer.js?v=5.5.0';
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const TAU = Math.PI * 2;
 const GOLD = '#d7b778';
@@ -326,7 +326,7 @@ export class GameRenderer {
     this.camera.zoom = level?.escape ? Math.min(1, this.width / 780) : 1;
     const spawn = level?.spawn || { x: 130, y: 564 };
     this.camera.x = spawn.x - this.width / this.camera.zoom * (level?.escape ? .48 : .34);
-    this.camera.y = level?.boss ? 0 : spawn.y - 540;
+    this.camera.y = level?.escape ? 620 - this.height * .84 / this.camera.zoom : level?.boss ? 0 : spawn.y - 540;
     this._clampCamera();
   }
 
@@ -416,7 +416,7 @@ export class GameRenderer {
     this.runDistance += Math.abs(state.player.vx) * animationStep;
     this._bossEffects(state.boss, animationStep);
     this._combatEffects(state, animationStep);
-    if (doorTransit) this._followDoor(doorTransit); else this._follow(state.player, step);
+    if (doorTransit) this._followDoor(doorTransit); else this._follow(state.player, this.level.escape ? animationStep : step);
     const cinematic = this._stagedCinematic();
     const boss = this._cinematicBoss(state.boss);
     this.shakeAmount *= Math.exp(-18 * step);
@@ -447,7 +447,11 @@ export class GameRenderer {
     for (const joint of state.joints || []) this._chain(joint.a, joint.b, false);
     for (const anchor of state.anchors || []) {
       if (anchor.kind === 'bossCore' || anchor.kind === 'bossMechanism') continue;
-      this._chain({ x: anchor.x + 8, y: Math.max(0, this.camera.y - 12) }, { x: anchor.x + 8, y: anchor.y - 30 }, true);
+      if (this.level.escape && !this._visible(anchor.x, anchor.y - 70, 160, 230)) continue;
+      const fixedCrossing = (this.level.escape?.grappleCrossings || (this.level.escape?.finalCrossing ? [this.level.escape.finalCrossing] : [])).some(crossing => crossing.anchorIds?.includes(anchor.id));
+      const mountY = this.level.escape ? anchor.y - 122 : Math.max(0, this.camera.y - 12);
+      if (this.level.escape && !fixedCrossing) this._object(7, anchor.x + 8, mountY - 7, 118, 14);
+      this._chain({ x: anchor.x + 8, y: mountY }, { x: anchor.x + 8, y: anchor.y - 30 }, true);
     }
     for (const body of state.bodies || []) {
       if (body.isStatic && body.kind !== 'door' && body.kind !== 'plate' && body.kind !== 'pipe' && !body.id.startsWith('wall-')) this._body(body);
@@ -552,9 +556,11 @@ export class GameRenderer {
     const zoom = this.camera.zoom || 1;
     this.camera.x = clamp(this.camera.x, 0, Math.max(0, (this.level?.width || 2400) - this.width / zoom));
     if (this.level?.escape) {
-      // The authored guide rises with the upper catwalk but stays independent
-      // of jumping, so both its landing edge and the jump apex remain visible.
-      this.camera.y = (this.lastState?.escape?.floorY ?? 620) - this.height * .84 / zoom;
+      // Vertical rooms continue above and below the starting gallery. Clamp
+      // only the outside of the tower, never snap back to a changing floor.
+      const minY = Math.min(-420, -this.height * .9 / zoom);
+      const maxY = Math.max(minY, (this.level.height || 2500) + 150 - this.height / zoom);
+      this.camera.y = clamp(this.camera.y, minY, maxY);
       return;
     }
     // The portrait establishing shot can see above the authored room. The
@@ -566,9 +572,9 @@ export class GameRenderer {
   _cameraTarget(player) {
     const maxX = Math.max(0, this.level.width - this.width);
     if (this.level.escape) {
-      const zoom = Math.min(1, this.width / 780), visibleWidth = this.width / zoom;
-      return { x: clamp(player.x - visibleWidth * .48 + (player.vx || 0) * .04, 0, Math.max(0, this.level.width - visibleWidth)),
-        y: (this.lastState?.escape?.floorY ?? 620) - this.height * .84 / zoom, zoom };
+      const target = getEscapeCameraTarget(this.lastState?.escape, this.level.escape, player, this.width, this.height);
+      target.x = clamp(target.x, 0, Math.max(0, this.level.width - this.width / target.zoom));
+      return target;
     }
     if (this.level.boss) {
       const boss = this.lastState?.boss || this.level.boss;
@@ -602,7 +608,25 @@ export class GameRenderer {
 
   _follow(player, dt) {
     const target = this._cameraTarget(player);
-    if (this.level.escape) this.camera.zoom = target.zoom;
+    if (this.level.escape && !this.lastState?.cinematic) {
+      if (!(dt > 0)) return;
+      const previousZoom = this.camera.zoom || 1;
+      const centreX = this.camera.x + this.width / previousZoom / 2;
+      const centreY = this.camera.y + this.height / previousZoom / 2;
+      const easeX = 1 - Math.exp(-5.6 * dt);
+      const rate = target.vertical ? 7.8 : 4.5;
+      const easeY = 1 - Math.exp(-rate * dt), easeZoom = 1 - Math.exp(-2.7 * dt);
+      this.camera.zoom += (target.zoom - previousZoom) * easeZoom;
+      const zoom = this.camera.zoom;
+      this.camera.x = mix(centreX, target.x + this.width / target.zoom / 2, easeX) - this.width / zoom / 2;
+      this.camera.y = mix(centreY, target.y + this.height / target.zoom / 2, easeY) - this.height / zoom / 2;
+      // A physical launch can outrun ordinary camera easing. A generous soft
+      // containment band follows that travel without clipping the full rig.
+      const top = this.height * .12 / zoom + 72, bottom = this.height * .85 / zoom - 30;
+      this.camera.y = clamp(this.camera.y, player.y - bottom, player.y - top);
+      this._clampCamera();
+      return;
+    }
     const scene = this.lastState?.cinematic;
     if (scene) {
       if (this.cinematicShot?.id !== scene.id) {
@@ -708,9 +732,9 @@ export class GameRenderer {
       const scale = Math.max(this.width / iw, this.height / ih) * 1.2;
       const w = iw * scale, h = ih * scale;
       const maxTravel = Math.max(0, this.level.width - this.width) * .1;
-      const parallaxX = this.camera.x * .1 - maxTravel * .5;
+      const parallaxX = this.level.escape ? Math.sin(this.camera.x / 2450) * (w - this.width) * .43 : this.camera.x * .1 - maxTravel * .5;
       const x = clamp((this.width - w) / 2 - parallaxX, this.width - w, 0);
-      const y = clamp((this.height - h) * .4 - this.camera.y * .06, this.height - h, 0);
+      const y = clamp((this.height - h) * .4 - this.camera.y * (this.level.escape ? .14 : .06), this.height - h, 0);
       ctx.drawImage(image, Math.round(x), Math.round(y), Math.ceil(w), Math.ceil(h));
       if (roofBlend > 0 && ready(this.assets.roof) && image !== this.assets.roof) {
         const roof = this.assets.roof, rw = roof.naturalWidth || roof.width, rh = roof.naturalHeight || roof.height;
@@ -720,11 +744,14 @@ export class GameRenderer {
         ctx.save(); ctx.globalAlpha = roofBlend; ctx.drawImage(roof, Math.round(rx), Math.round(ry), Math.ceil(width), Math.ceil(height)); ctx.restore();
       }
       if (theme === 'escape' && ready(this.assets.roof)) {
-        const daylight = smooth(((this.lastState?.player?.x || 0) - ((this.level.exit?.x || this.level.width) - 1650)) / 1300);
+        const player = this.lastState?.player;
+        const crossing = this.level.escape.finalCrossing;
+        const outdoors = crossing ? smooth(((player?.x || 0) - crossing.from + 350) / 1000) * clamp((1000 - (player?.y || 0)) / 380, 0, 1) : 0;
+        const daylight = Math.max(outdoors, smooth(((player?.x || 0) - ((this.level.exit?.x || this.level.width) - 1650)) / 1300));
         if (daylight > 0) {
           const roof = this.assets.roof, rw = roof.naturalWidth || roof.width, rh = roof.naturalHeight || roof.height;
           const rs = Math.max(this.width / rw, this.height / rh) * 1.1, width = rw * rs, height = rh * rs;
-          ctx.save(); ctx.globalAlpha = daylight * .82;
+          ctx.save(); ctx.globalAlpha = daylight;
           ctx.drawImage(roof, Math.round((this.width - width) * .5), Math.round((this.height - height) * .5), Math.ceil(width), Math.ceil(height)); ctx.restore();
         }
       }
@@ -745,6 +772,10 @@ export class GameRenderer {
     // A quiet painted background allows the solid stage to remain legible.
     ctx.fillStyle = openSky ? 'rgba(7,20,28,.22)' : 'rgba(5,17,25,.24)';
     ctx.fillRect(0, 0, this.width, this.height);
+    if (this.level.escape) {
+      const depth = clamp(((this.lastState?.player?.y || 0) - 720) / 900, 0, 1);
+      ctx.fillStyle = `rgba(49,39,25,${depth * .12})`; ctx.fillRect(0, 0, this.width, this.height);
+    }
     const depth = ctx.createLinearGradient(0, this.height * .42, 0, this.height);
     depth.addColorStop(0, 'rgba(7,18,25,0)');
     depth.addColorStop(1, 'rgba(4,12,18,.60)');
@@ -2921,6 +2952,7 @@ export class GameRenderer {
     const ctx = this.ctx;
     for (let i = 0; i < (this.level.scenery || []).length; i++) {
       const piece = this.level.scenery[i];
+      if (this.level.escape?.finalCrossing && piece.x >= this.level.escape.finalCrossing.from) continue;
       if (!this._visible(piece.x, piece.y, (piece.r || 80) * 2, piece.h || (piece.r || 80) * 2)) continue;
       if (piece.kind === 'gear') {
         ctx.save();
@@ -3266,6 +3298,7 @@ export class GameRenderer {
 
   _exit(state) {
     const exit = this.level.exit;
+    if (this.level.escape) { renderEscapeExit(this, state); return; }
     if (!exit || !this._visible(exit.x, exit.y, 200, 230)) return;
     const locked = state.boss && !state.boss.defeated;
     this._presentationDoor(exit, locked ? 0 : this.doorTransit?.stage === 'enter' ? this.doorTransit.open : .28, false, locked);
@@ -3328,6 +3361,35 @@ export class GameRenderer {
       pushing, pushBlend: this.pushMotion?.contact ? this.pushMotion.blend : 1, pushDistance: this.pushMotion?.distance || 0,
       airborneBlend: this.reducedMotion ? 1 : this.playerMotion.flight,
       deathProgress: this.lastState?.dead ? clamp(this.deathClock / .48, 0, 1) : 0 });
+    const escape = this.lastState?.escape;
+    if (escape?.active && !player.grounded && !rope && !attack && !this.lastState?.dead && !player.pipeTransit) {
+      const falling = clamp(((player.vy || 0) - 230) / 650, 0, 1);
+      const rising = escape.routePhase === 'air' ? clamp((-(player.vy || 0) - 180) / 700, 0, 1) : 0;
+      const weight = Math.max(falling, rising);
+      if (weight > 0) {
+        // Free limbs react to the actual vertical speed: the fall opens into
+        // a brace, while the pump stretches the body upward with trailing
+        // boots and scarf. Constrained cable/strike joints stay untouched.
+        const lean = mix(pose.lean, rising > falling ? -.1 : .16, weight);
+        const chest = { x: pose.hip.x + Math.sin(lean) * 14 + 1, y: pose.hip.y - Math.cos(lean) * 14 };
+        pose.chest = chest; pose.neck = { x: chest.x + Math.sin(lean) * 5, y: chest.y - Math.cos(lean) * 5 };
+        pose.head = { x: pose.neck.x + 2, y: pose.neck.y - 8 }; pose.lean = lean;
+        pose.headAngle = mix(pose.headAngle || 0, falling > rising ? .15 : -.15, weight);
+        const hands = rising > falling ? [{ x: -16, y: -4 }, { x: 12, y: -10 }] : [{ x: -25, y: -32 }, { x: 24, y: -25 }];
+        for (let i = 0; i < 2; i++) {
+          const start = { x: chest.x + (i ? 4 : -4), y: chest.y + 1 }, old = pose.arms[i].end;
+          pose.arms[i] = solveLimb(start, { x: mix(old.x, hands[i].x, weight), y: mix(old.y, hands[i].y, weight) }, 15, 15, i ? 1 : -1);
+        }
+        const feet = rising > falling ? [{ x: -8, y: 17 }, { x: 7, y: 20 }] : [{ x: -12, y: 11 }, { x: 14, y: 6 }];
+        for (let i = 0; i < 2; i++) {
+          const old = pose.legs[i].end;
+          pose.legs[i] = solveLimb(pose.legs[i].start, { x: mix(old.x, feet[i].x, weight), y: mix(old.y, feet[i].y, weight) }, 16, 15, i ? 1 : -1);
+          pose.feet[i] = { point: pose.legs[i].end, angle: mix(pose.feet[i].angle, rising > falling ? .3 : -.18, weight) };
+        }
+        const flutter = this.reducedMotion ? 0 : Math.sin((escape.elapsed || 0) * 15) * .06;
+        pose.scarfAngle = mix(pose.scarfAngle, rising > falling ? 1.05 + flutter : -1.1 + flutter, weight);
+      }
+    }
     const scene = this.lastState?.cinematic;
     if (scene && !attack && !rope && player.grounded && !this.reducedMotion) {
       const weight = this.cinematicShot?.weight || 0;

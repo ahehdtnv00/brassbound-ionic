@@ -65,8 +65,8 @@ body[data-mode='paused'] .scene-dialogue{visibility:hidden}
 body[data-ending='true'] :is(.game-hud,.boss-hud,.control-strip,.touch-controls,.interact-button,.scene-dialogue,.field-notice,#run-time){display:none}
 body[data-mode='travel'] :is(.control-strip,.touch-controls,.interact-button,.field-notice){visibility:hidden}
 body[data-mode='collapse'] :is(.chapter-heading,.hud-right>:not(#pause-button),.journey-track,.boss-hud,.control-strip,.touch-controls,.interact-button,.field-notice){visibility:hidden}
-body[data-escape='true'] :is(#workshop-button,#pause-workshop-button,#core-counter){display:none}
-body[data-escape='true'] .control-strip>span:nth-child(3),body[data-escape='true'] .control-strip>span:nth-child(6),body[data-escape='true'] [data-touch='attack']{display:none}
+body[data-escape='true'] :is(#workshop-button,#pause-workshop-button,#core-counter,#dash-indicator,[data-ability='dash']){display:none}
+body[data-escape='true'] .control-strip>span:nth-child(3),body[data-escape='true'] .control-strip>span:nth-child(4),body[data-escape='true'] .control-strip>span:nth-child(6),body[data-escape='true'] [data-touch='attack'],body[data-escape='true'] [data-touch='dash']{display:none}
 @media(max-height:500px){
  .ending-screen[data-reduced-motion='true'] .ending-credits{padding:20px 24px 64px}
  .ending-screen[data-reduced-motion='true'] .ending-roll{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px 12px;width:min(680px,100%)}
@@ -191,4 +191,4 @@ body[data-side-room='true'] .journey-track{display:none}.mobile-help{display:non
 }
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
 
-@media (pointer:coarse){body[data-escape="true"] .touch-actions{grid-template-columns:repeat(2,52px);grid-template-rows:44px 54px}body[data-escape="true"] [data-touch="dash"]{grid-column:1;grid-row:1}body[data-escape="true"] [data-touch="reel"]{grid-column:2;grid-row:1}body[data-escape="true"] [data-touch="grapple"]{grid-column:1;grid-row:2}body[data-escape="true"] [data-touch="jump"]{grid-column:2;grid-row:2}}
+@media (pointer:coarse){body[data-escape="true"] .touch-actions{grid-template-columns:repeat(2,52px);grid-template-rows:44px 54px}body[data-escape="true"] [data-touch="reel"]{grid-column:1;grid-row:1}body[data-escape="true"] [data-touch="grapple"]{grid-column:1;grid-row:2}body[data-escape="true"] [data-touch="jump"]{grid-column:2;grid-row:2}}

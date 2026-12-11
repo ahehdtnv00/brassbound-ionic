@@ -1,17 +1,18 @@
-import { PhysicsWorld, PHYSICS } from './game-physics.js?v=5.4.1';
-import { GameRenderer } from './game-renderer.js?v=5.4.1';
-import { GameAudio } from './game-audio.js?v=5.4.1';
+import { PhysicsWorld, PHYSICS } from './game-physics.js?v=5.5.0';
+import { GameRenderer } from './game-renderer.js?v=5.5.0';
+import { GameAudio } from './game-audio.js?v=5.5.0';
 import { GameMusic } from './game-music.js?v=5.1.0';
 import { LEVELS } from './levels.js?v=5.3.1';
 import { BONUS_ROOMS } from './bonus-rooms.js?v=5.3.1';
 import { normaliseRunState } from './game-run.js?v=5.1.0';
 import { normaliseDifficulty } from './game-difficulty.js?v=5.1.0';
 import { sampleDoorTransit } from './game-transitions.js?v=5.3.1';
-import { getEndingFrame, ENDING_CREDITS_START, ENDING_DURATION, ENDING_REPAIR_CUES } from './game-ending.js?v=5.4.0';
-import { createEscapeLevel } from './game-escape.js?v=5.4.1';
+import { getEndingFrame, ENDING_CREDITS_START, ENDING_DURATION, ENDING_REPAIR_START, ENDING_REPAIR_CUES, ENDING_EXTERIOR_CUES } from './game-ending.js?v=5.5.0';
+import { createEscapeLevel } from './game-escape.js?v=5.5.0';
 
 const $ = id => document.getElementById(id);
 const canvas = $('game');
+const ordinaryCanvasInstructions = canvas.getAttribute('aria-label');
 const storageKey = 'brassbound.records.v5';
 const LAST_CHAPTER = LEVELS.length - 1;
 let reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -106,7 +107,7 @@ function setMode(next) {
 
 function syncMusic() {
   const inEnding = mode === 'ending' || (mode === 'paused' && pausedMode === 'ending');
-  const scene = mode === 'title' ? 'title' : inEnding ? 'ending' : collapsePrelude || world?.level.escape ? 'tension' : state?.boss?.defeated ? 'ending' : LEVELS[chapterIndex].music || 'explore';
+  const scene = mode === 'title' ? 'title' : inEnding ? (endingElapsed < ENDING_EXTERIOR_CUES.depart ? 'tension' : 'ending') : collapsePrelude || world?.level.escape ? 'tension' : state?.boss?.defeated ? 'ending' : LEVELS[chapterIndex].music || 'explore';
   music.setScene(scene);
   music.setPaused(document.hidden || mode === 'paused' || mode === 'loading');
 }
@@ -549,6 +550,7 @@ function finishChapter() {
   persist();
   clearInputs();
   clearNotice();
+  if (world.level.escape) { ending({ afterEscape: true }); return; }
   doorTransit = sampleDoorTransit({ stage: 'enter', elapsed: 0, door: { ...world.level.exit }, fromX: state.player.x, fromY: state.player.y, facing: state.player.facing });
   setMode('travel');
 }
@@ -586,11 +588,14 @@ function ending({ afterEscape = false } = {}) {
   clearInputs(); clearNotice();
   doorTransit = null;
   collapsePrelude = null;
-  endingElapsed = afterEscape ? 4 : 0; endingScene = '';
+  endingElapsed = 0; endingScene = '';
   endingFrame = getEndingFrame(endingElapsed, { reducedMotion });
   audio.setPaused(false);
   audio.unlock();
+  // Prepare the later epilogue from its beginning while the escape track
+  // carries through the exterior jump and collapse without restarting.
   music.restart('title');
+  if (!afterEscape) music.restart('tension');
   music.unlock();
   setMode('ending');
   updateEnding();
@@ -612,8 +617,8 @@ function updateEnding() {
   if (endingScene !== endingFrame.scene) {
     endingScene = endingFrame.scene;
     const descriptions = {
-      tower: '시계탑의 기관이 멈춥니다.',
-      dawn: '수리공이 새벽 거리로 나옵니다.',
+      exterior: '수리공이 무너지는 시계탑에서 뛰어내려 착지합니다.',
+      dawn: '수리공이 새벽 거리를 걸어갑니다.',
       repair: '수리공이 작업대에서 작은 시계를 고칩니다.',
       city: '시계를 고친 수리공이 거리로 걸어갑니다.',
       credits: 'Ionic Studio에서 제작. 강서준/Joy K 제작.',
@@ -628,13 +633,22 @@ function advanceEnding(dt) {
   if (mode !== 'ending' || document.hidden || endingFrame?.complete) return;
   const before = endingElapsed;
   endingElapsed = Math.min(ENDING_DURATION, endingElapsed + Math.max(0, dt));
+  audio.setEmitter(null);
+  for (const key of ['launch', 'landing', 'collapse']) {
+    const at = ENDING_EXTERIOR_CUES[key];
+    if (before < at && endingElapsed >= at) {
+      if (key === 'landing') audio.landing(1.3);
+      else audio.bossOverload({ action: 'collapse' });
+    }
+  }
+  if (before < ENDING_EXTERIOR_CUES.depart && endingElapsed >= ENDING_EXTERIOR_CUES.depart) syncMusic();
   // These cues follow the same clock as the repairer's wrench and the repaired
   // clock. Skipping a scene never plays all of its sounds at once.
   for (const turn of ENDING_REPAIR_CUES.turns) {
-    const at = 11 + turn;
+    const at = ENDING_REPAIR_START + turn;
     if (before < at && endingElapsed >= at) audio.metalHit();
   }
-  const restart = 11 + ENDING_REPAIR_CUES.restart;
+  const restart = ENDING_REPAIR_START + ENDING_REPAIR_CUES.restart;
   if (before < restart && endingElapsed >= restart) audio.checkpoint();
   updateEnding();
 }
@@ -642,6 +656,7 @@ function advanceEnding(dt) {
 function skipEnding() {
   if (mode !== 'ending' || endingFrame?.complete) return;
   endingElapsed = endingElapsed < ENDING_CREDITS_START ? ENDING_CREDITS_START : ENDING_DURATION;
+  syncMusic();
   updateEnding();
 }
 
@@ -687,11 +702,18 @@ function openChapters() {
 }
 
 function tryAutoGrapple() {
-  if (!world || mode !== 'playing' || state.rope) return;
+  if (!world || mode !== 'playing') return;
   const player = state.player;
   const horizontalIntent = Number(keys.has('KeyD') || keys.has('ArrowRight') || touchDown('right')) -
     Number(keys.has('KeyA') || keys.has('ArrowLeft') || touchDown('left'));
   const facing = horizontalIntent || player.facing;
+  const attached = world.rope;
+  const handover = !!(attached && world.level.escape && grappleSource === 'auto' && horizontalIntent && !attached.targetBody);
+  if (attached && !handover) return;
+  if (handover) {
+    const current = state.anchors.find(anchor => anchor.id === attached.targetId);
+    if (!current || (player.x - current.x) * facing < 30) return;
+  }
   // A jump toward a travel ring should not hook the crate just pushed through
   // a doorway. Ordinary grounded hauling keeps its nearby-cargo preference.
   const jumpingForward = horizontalIntent && (jumpQueued || keys.has('Space') || touchDown('jump'));
@@ -704,6 +726,10 @@ function tryAutoGrapple() {
     return { target, distance, behind, score: distance + (behind ? 330 : 0) + (target.anchor ? 0 : 150) };
   }).filter(item => {
     if (item.distance >= PHYSICS.grappleRange + 6) return false;
+    // The unsupported escape span can be crossed with one held grapple input.
+    // Transfer only after swinging past this ring, and only to an actually
+    // reachable forward ring. Steering and cable length remain player input.
+    if (handover && (!item.target.anchor || item.target.id === attached.targetId || (item.target.x - player.x) * facing <= 15)) return false;
     const attachment = world.findGrappleTarget(item.target.x, item.target.y);
     item.travelRing = !!(attachment && item.target.anchor && !attachment.body && !item.behind);
     // While travelling, wait for the next ring to enter reach instead of
@@ -786,6 +812,9 @@ function updateHud() {
   if (!state) return;
   updateCinematic();
   const level = world.level;
+  hudAttribute('game', 'aria-label', state.escape
+    ? '무너지는 시계탑 탈출. A와 D 또는 방향키로 이동, Space로 점프, E를 누르거나 고리를 오른쪽 마우스로 눌러 매달리기, W와 S로 줄 길이 조절, Esc로 일시정지.'
+    : ordinaryCanvasInstructions);
   const label = `${state.collected.length} / ${level.collectibles.length}`;
   const time = formatTime(elapsed);
   const signature = `${label}:${time}`;
@@ -839,12 +868,17 @@ function updateHud() {
   hudText('shield-count', inventory.capacitors);
   hudAttribute('shield-counter', 'aria-label', `방호판 ${inventory.capacitors}개 · 공격 피해 1회 방어`);
   const dash = combat?.dash;
-  const dashReady = dash?.ready ?? true;
+  const dashEnabled = !state.escape;
+  const dashReady = dashEnabled && (dash?.ready ?? true);
+  hudHidden('dash-indicator', !dashEnabled);
   const charge = dashReady ? 1 : bound(1 - (dash?.cooldown || 0) / (world.difficulty?.dashCooldown || .72), 0, 1);
   hudTransform('dash-ready-fill', `scaleX(${Number(charge.toFixed(3))})`);
   hudClass($('dash-indicator'), 'ready', dashReady);
   hudAttribute('dash-indicator', 'aria-label', dashReady ? '회피 준비됨' : '회피 충전 중');
-  hudClass(document.querySelector('[data-touch="dash"]'), 'cooling', !dashReady);
+  const dashButton = document.querySelector('[data-touch="dash"]');
+  if (dashButton.hidden !== !dashEnabled) dashButton.hidden = !dashEnabled;
+  if (dashButton.disabled !== !dashEnabled) dashButton.disabled = !dashEnabled;
+  hudClass(dashButton, 'cooling', !dashReady);
   const guardian = (state.enemies || []).filter(enemy => enemy.miniboss && !enemy.defeated && Math.hypot(enemy.x - state.player.x, enemy.y - state.player.y) < 700)
     .sort((a, b) => Math.abs(a.x - state.player.x) - Math.abs(b.x - state.player.x))[0];
   const threat = state.boss || guardian;
@@ -870,7 +904,9 @@ function updateHud() {
   const readout = {
     level: level.id, campaignChapter: LEVELS[chapterIndex].id, sideRoom: !!roomParent, practice: practiceMode,
     playerX: Math.round(state.player.x), playerY: Math.round(state.player.y),
+    playerVx: Math.round(state.player.vx || 0), playerVy: Math.round(state.player.vy || 0),
     grounded: state.player.grounded, rope: !!state.rope,
+    ropeTarget: state.rope?.targetId || '', ropeLength: state.rope ? Math.round(state.rope.length) : '',
     pushing: state.player.pushing?.bodyId || '',
     collected: state.collected.length, collectedIds: state.collected.join(','), checkpoint: state.checkpoint?.id || '',
     plateActive: state.plates.some(plate => plate.active),
@@ -885,7 +921,7 @@ function updateHud() {
     fragileBroken: (state.fragiles || []).some(beam => beam.broken),
     steamActive: (state.steamJets || []).some(jet => jet.active),
     bossHp: state.boss?.hp ?? '', bossPhase: state.boss?.phase ?? '',
-    playerHp, playerMaxHp, attackActive: combat?.attack?.active ?? false, dashActive: dash?.active ?? false, dashReady,
+    playerHp, playerMaxHp, attackActive: combat?.attack?.active ?? false, dashActive: dash?.active ?? false, dashReady, dashEnabled,
     enemyAlive: (state.enemies || []).filter(enemy => !enemy.defeated).length,
     enemies: (state.enemies || []).map(enemy => `${enemy.id}:${enemy.hp}`).join(','),
     cargoDrops: (state.enemies || []).filter(enemy => enemy.cargoDrop).map(enemy => `${enemy.cargoDrop.id}:${enemy.cargoDrop.phase}`).join(','),
@@ -916,6 +952,10 @@ function updateHud() {
     doorStage: doorTransit?.stage || '', doorProgress: doorTransit ? Number(doorTransit.progress.toFixed(3)) : '',
     pipeReady: (state.portals || []).find(portal => portal.inRange)?.id || '',
     escapeStage: state.escape?.stage || '', escapeElapsed: state.escape ? Number(state.escape.elapsed.toFixed(3)) : '',
+    escapePhase: state.escape?.routePhase || '', escapeRoom: state.escape?.roomId || '',
+    escapeCaveIn: state.escape?.caveInId || '', escapeAirColumn: state.escape?.airColumnId || '',
+    escapeCaveIns: (state.escape?.caveIns || []).map(cave => `${cave.id}:${cave.state}`).join(','),
+    escapePumps: (state.escape?.airColumns || []).map(pump => `${pump.id}:${pump.phase}`).join(','),
     escapeIntensity: state.escape ? Number((state.escape.intensity || 0).toFixed(3)) : '',
     escapeSurge: state.escape ? Number((state.escape.surge || 0).toFixed(3)) : '',
     escapeFront: state.escape ? Math.round(state.escape.frontX) : '', escapeRemaining: state.escape ? Number(state.escape.remaining.toFixed(2)) : '',
@@ -1058,6 +1098,25 @@ function processEvents(now) {
       case 'bossDefeated': audio.win(true); beginCollapse(); break;
       case 'escapeWarning': if (close) audio.bossDebris({ ...event, action: 'warning' }); break;
       case 'escapeDrop': if (close) audio.bossDebris({ ...event, action: 'drop' }); break;
+      case 'escapeCaveWarning':
+        if (close) audio.bossOverload({ ...event, action: 'charged' });
+        break;
+      case 'escapeCaveBreak':
+        audio.bossOverload({ ...event, action: 'collapse' }); music.duck(.3);
+        if (!reducedMotion) renderer.shake(3.5);
+        break;
+      case 'escapeAirCharge':
+        if (close) audio.steam();
+        break;
+      case 'escapeAirBurst':
+        if (close) {
+          audio.bossOverload({ ...event, action: 'discharge' }); audio.steam();
+          if (!reducedMotion) renderer.shake(3);
+        }
+        break;
+      case 'escapeAirLaunch':
+        audio.steam();
+        break;
       case 'escapeRumble':
         audio.bossOverload({ ...event, action: 'collapse' }); music.duck(.22);
         if (!reducedMotion) renderer.shake(2.2);
@@ -1092,7 +1151,7 @@ function frame(now) {
   previousFrame = now;
   if (document.hidden && ['playing', 'dying', 'travel', 'passage', 'collapse', 'ending'].includes(mode)) pause();
   if (mode === 'playing' && world) {
-    if ((keys.has('KeyE') || touchDown('grapple')) && !world.rope && !state.combat?.dash?.active && !dashQueued && now > nextAutoAim) {
+    if ((keys.has('KeyE') || touchDown('grapple')) && (!world.rope || world.level.escape) && !state.combat?.dash?.active && (!dashQueued || world.level.escape) && now > nextAutoAim) {
       tryAutoGrapple(); nextAutoAim = now + 120;
     }
     const input = {
@@ -1104,8 +1163,8 @@ function frame(now) {
       attack: attackPointer !== null || keys.has('KeyJ') || keys.has('KeyZ') || touchDown('attack'),
       attackPressed: attackQueued,
       attackFacing: attackPointer !== null && pointer ? Math.sign(pointer.x - state.player.x) || state.player.facing : queuedAttackFacing ?? undefined,
-      dash: keys.has('ShiftLeft') || keys.has('ShiftRight') || keys.has('KeyK') || touchDown('dash'),
-      dashPressed: dashQueued,
+      dash: !world.level.escape && (keys.has('ShiftLeft') || keys.has('ShiftRight') || keys.has('KeyK') || touchDown('dash')),
+      dashPressed: !world.level.escape && dashQueued,
       repairPressed: repairQueued,
       reel: Number(keys.has('KeyW') || keys.has('ArrowUp') || touchDown('reel')) - Number(keys.has('KeyS') || keys.has('ArrowDown')),
     };
@@ -1205,7 +1264,7 @@ addEventListener('keydown', event => {
   if (event.code === 'KeyF' && !event.repeat) interactQueued = true;
   if (['KeyS', 'ArrowDown'].includes(event.code) && !event.repeat && !world?.rope) pipeQueued = true;
   if (['KeyJ', 'KeyZ'].includes(event.code) && !event.repeat) { attackQueued = true; queuedAttackFacing = null; touchQueueOwners.delete('attack'); }
-  if (['ShiftLeft', 'ShiftRight', 'KeyK'].includes(event.code) && !event.repeat) { dashQueued = true; touchQueueOwners.delete('dash'); }
+  if (['ShiftLeft', 'ShiftRight', 'KeyK'].includes(event.code) && !event.repeat && !world.level.escape) { dashQueued = true; touchQueueOwners.delete('dash'); }
   if (event.code === 'KeyH' && !event.repeat) repairQueued = true;
   if (event.code === 'KeyR' && !event.repeat) checkpointReset();
   if (event.code === 'KeyE' && !event.repeat) tryAutoGrapple();
@@ -1287,6 +1346,7 @@ canvas.addEventListener('wheel', event => {
 document.querySelectorAll('[data-touch]').forEach(button => {
   button.addEventListener('pointerdown', event => {
     if (mode !== 'playing' || state.inputLocked) return;
+    if (button.dataset.touch === 'dash' && world.level.escape) return;
     event.preventDefault();
     button.setPointerCapture(event.pointerId);
     touchPointers.set(event.pointerId, button.dataset.touch);
