@@ -288,22 +288,19 @@ const freight = {
   width: 5000, height: 900, spawn: { x: 130, y: 564 }, parTime: 190,
   sections: [section('화물의 목적지', 0, 1730, '방향 레버로 화살표를 오른쪽으로 돌리세요. 화물이 저울 위에 남아야 관문이 열립니다.'), section('상층 하역장', 1730, 3350, '승강기 위에서 F. 위층 레버를 켠 뒤 하역장 아래로 내려갑니다.'), section('역방향 운송로', 3350, 5000, '역방향 벨트와 바닥 없는 다리를 이어서 통과하세요. 마지막 고리는 탈출용입니다.')],
   solids: [
-    ...bounds(5000), floor('fr-start', 0, 500), floor('fr-belt-under-a', 500, 1060, 660), floor('fr-launch', 1060, 1410), lockedHead('fr-delivery-gate-head', 1330), floor('fr-lift-approach', 1730, 2290),
-    // A visible loading stop parks the delivered crate on the scale. Its
-    // 72px height remains reachable by the repairer's ordinary jump.
-    step('fr-delivery-stop', 1270, 40, 548),
+    ...bounds(5000), floor('fr-start', 0, 500), floor('fr-belt-under-a', 500, 1060, 660), floor('fr-launch', 1060, 1490), lockedHead('fr-delivery-gate-head', 1330), floor('fr-lift-approach', 1730, 2290),
     floor('fr-lift-bottom', 2290, 2470, 720), floor('fr-upper-floor', 2470, 2990, 390), lintel('fr-upper-lintel', 2910, 390), floor('fr-stair-a', 2990, 3170, 470),
     floor('fr-stair-b', 3170, 3330, 550), floor('fr-belt-approach', 3330, 3450), floor('fr-belt-under-b', 3450, 4010, 660), floor('fr-bridge-approach', 4010, 4160),
     floor('fr-last-launch', 4460, 4620), floor('fr-last-floor', 4870, 5000),
   ],
   props: [{ id: 'fr-cargo-a', kind: 'crate', x: 850, y: 586, w: 64, h: 68, mass: 6, magnetic: true, label: '6' }],
-  anchors: [anchor('fr-anchor-a', 1570, 290), anchor('fr-anchor-b', 4745, 290)],
+  anchors: [anchor('fr-anchor-a', 1610, 290), anchor('fr-anchor-b', 4745, 290)],
   conveyors: [{ ...belt('fr-outbound-belt', 500, 1060, 130), leverId: 'fr-direction-lever', offSpeed: -110 }, belt('fr-return-belt', 3450, 4010, -85)], lifts: [lift('fr-cargo-lift', 2380, 'fr-lift-lever', -230, 7.2)],
   levers: [{ ...lever('fr-direction-lever', 400), label: '화물 운송 방향', glyph: '↔' }, lever('fr-lift-lever', 2310, 620, 125), lever('fr-gate-lever', 2760, 390)],
   doors: [{ id: 'fr-delivery-gate', x: 1330, y: 518, w: 48, h: 204, plateId: 'fr-delivery-plate', leverId: 'fr-direction-lever', conditionMode: 'all' }, gate('fr-upper-gate', 2910, 390, 'fr-gate-lever')],
-  plates: [{ id: 'fr-delivery-plate', x: 1180, y: 625, w: 240, h: 10, minMass: 4, requiredCount: 1, doorId: 'fr-delivery-gate' }],
+  plates: [{ id: 'fr-delivery-plate', x: 1245, y: 625, w: 430, h: 10, minMass: 4, requiredCount: 1, doorId: 'fr-delivery-gate' }],
   puzzleClues: [{ id: 'fr-direction-clue', kind: 'direction', x: 400, y: 465, leverId: 'fr-direction-lever', text: '화물을 오른쪽 저울로' }],
-  fragiles: bridge('fr-fragile', 4160, 4460, 620, .7), steamJets: [], hazards: [pit('fr-pit-a', 1410, 1730), pit('fr-bridge-pit', 4160, 4460), pit('fr-pit-b', 4620, 4870)],
+  fragiles: bridge('fr-fragile', 4160, 4460, 620, .7), steamJets: [], hazards: [pit('fr-pit-a', 1490, 1730), pit('fr-bridge-pit', 4160, 4460), pit('fr-pit-b', 4620, 4870)],
   collectibles: [core('fr-core-a', 820, 465), core('fr-core-b', 1570, 440), core('fr-core-c', 2560, 300), core('fr-core-d', 2820, 290), core('fr-core-e', 3970, 480), core('fr-core-f', 4745, 430)],
   checkpoints: [checkpoint('fr-check-b', 1810), checkpoint('fr-check-e', 3370)],
   exit: { id: 'fr-exit', x: 4930, y: 545, w: 90, h: 150 },
@@ -340,7 +337,7 @@ const boiler = {
   ],
   hazards: [pit('bo-pit-a', 1250, 1590), pit('bo-bridge-pit', 1960, 2320), pit('bo-pit-b', 4630, 4940)],
   collectibles: [core('bo-core-a', 540, 400), core('bo-core-b', 1420, 430), core('bo-core-c', 2140, 450), core('bo-core-d', 3140, 475), core('bo-core-e', 4050, 300), core('bo-core-f', 4785, 410)],
-  checkpoints: [checkpoint('bo-check-b', 1700), checkpoint('bo-check-e', 3520), checkpoint('bo-check-g', 4560)],
+  checkpoints: [checkpoint('bo-check-b', 1700), checkpoint('bo-check-e', 3340), checkpoint('bo-check-g', 4560)],
   exit: { id: 'bo-exit', x: 5080, y: 545, w: 94, h: 150 },
   tutorials: [{ x: 370, y: 460, text: '증기의 힘을 빌리거나, 잠시 기다리세요', kind: 'steam' }, { x: 1810, y: 470, text: '다리 위에서는 멈추지 마세요', kind: 'fragile' }, { x: 3520, y: 465, text: '승강기에 올라 F', kind: 'lift' }],
   scenery: [{ kind: 'pipe', x: 420, y: 280, h: 350 }, { kind: 'gear', x: 1170, y: 225, r: 155 }, { kind: 'pipe', x: 2440, y: 280, h: 350 }, { kind: 'gear', x: 3510, y: 215, r: 160 }, { kind: 'pipe', x: 5000, y: 280, h: 350 }],
@@ -586,11 +583,11 @@ Object.assign(room('engine'), {
 // A solid, open-topped pipe sits on each optional service deck. A clear side
 // landing splits the 90px deck + 58px pipe climb into two ordinary jumps.
 const pipeEntrances = [
-  { levelId: 'gatehouse', roomId: 'service-weight', x: 1770, floorY: 530, fromX: 1690, toX: 1940, supportId: 'g1-service-deck', landingX: 1875, approachX: 2000, approachFloorY: 620, fixture: 'storage', label: '추 작업실', connectedMachineId: 'g1-gate', pipePath: [{ x: 1770, y: 475 }, { x: 1850, y: 475 }, { x: 1850, y: 430 }, { x: 1660, y: 430 }, { x: 1660, y: 518 }] },
-  { levelId: 'counterweight', roomId: 'service-sequence', x: 3070, floorY: 335, fromX: 2930, toX: 3140, supportId: 'g2-upper-bonus', landingX: 2970, approachX: 2870, approachFloorY: 420, fixture: 'switchboard', label: '신호 정비실', connectedMachineId: 'g2-workshop-lift', pipePath: [{ x: 3070, y: 280 }, { x: 3140, y: 280 }, { x: 3140, y: 385 }, { x: 2780, y: 385 }, { x: 2780, y: 580 }] },
-  { levelId: 'pendulums', roomId: 'service-belt', x: 3340, floorY: 530, fromX: 3210, toX: 3430, supportId: 'g3-service-deck', landingX: 3250, approachX: 3190, approachFloorY: 620, fixture: 'storage', label: '배송 정비실', connectedMachineId: 'g3-ferry', pipePath: [{ x: 3340, y: 475 }, { x: 3430, y: 475 }, { x: 3430, y: 520 }, { x: 3185, y: 520 }, { x: 3185, y: 632 }] },
-  { levelId: 'freight', roomId: 'service-hoist', x: 2580, floorY: 300, fromX: 2500, toX: 2730, supportId: 'fr-service-deck', landingX: 2680, approachX: 2780, approachFloorY: 390, fixture: 'hoist', label: '화물 보관소', connectedMachineId: 'fr-cargo-lift', pipePath: [{ x: 2580, y: 245 }, { x: 2500, y: 245 }, { x: 2430, y: 245 }, { x: 2430, y: 580 }] },
-  { levelId: 'foundry', roomId: 'service-dual-load', x: 1880, floorY: 380, fromX: 1770, toX: 1970, supportId: 'fo-service-deck', landingX: 1800, approachX: 1745, approachFloorY: 470, fixture: 'storage', label: '두 회로 작업실', connectedMachineId: 'fo-cargo-gate', pipePath: [{ x: 1880, y: 325 }, { x: 1970, y: 325 }, { x: 1970, y: 270 }, { x: 1635, y: 270 }, { x: 1635, y: 350 }] },
+  { levelId: 'gatehouse', roomId: 'service-weight', x: 1960, floorY: 530, fromX: 1810, toX: 2040, supportId: 'g1-service-deck', landingX: 1855, approachX: 1750, approachFloorY: 620, fixture: 'storage', label: '추 작업실', connectedMachineId: 'g1-gate', pipePath: [{ x: 1960, y: 475 }, { x: 2040, y: 475 }, { x: 2040, y: 430 }, { x: 1660, y: 430 }, { x: 1660, y: 518 }] },
+  { levelId: 'counterweight', roomId: 'service-sequence', x: 3090, floorY: 335, fromX: 2950, toX: 3160, supportId: 'g2-upper-bonus', landingX: 2990, approachX: 2910, approachFloorY: 420, fixture: 'switchboard', label: '신호 정비실', connectedMachineId: 'g2-workshop-lift', pipePath: [{ x: 3090, y: 280 }, { x: 3160, y: 280 }, { x: 3160, y: 385 }, { x: 2780, y: 385 }, { x: 2780, y: 580 }] },
+  { levelId: 'pendulums', roomId: 'service-belt', x: 3340, floorY: 530, fromX: 3220, toX: 3430, supportId: 'g3-service-deck', landingX: 3260, approachX: 3178, approachFloorY: 620, fixture: 'storage', label: '배송 정비실', connectedMachineId: 'g3-ferry', pipePath: [{ x: 3340, y: 475 }, { x: 3430, y: 475 }, { x: 3430, y: 520 }, { x: 3185, y: 520 }, { x: 3185, y: 632 }] },
+  { levelId: 'freight', roomId: 'service-hoist', x: 2720, floorY: 300, fromX: 2580, toX: 2790, supportId: 'fr-service-deck', landingX: 2620, approachX: 2510, approachFloorY: 390, fixture: 'hoist', label: '화물 보관소', connectedMachineId: 'fr-cargo-lift', pipePath: [{ x: 2720, y: 245 }, { x: 2790, y: 245 }, { x: 2790, y: 205 }, { x: 2430, y: 205 }, { x: 2430, y: 580 }] },
+  { levelId: 'foundry', roomId: 'service-dual-load', x: 1880, floorY: 380, fromX: 1770, toX: 1970, supportId: 'fo-service-deck', landingX: 1800, approachX: 1715, approachFloorY: 470, fixture: 'storage', label: '두 회로 작업실', connectedMachineId: 'fo-cargo-gate', pipePath: [{ x: 1880, y: 325 }, { x: 1970, y: 325 }, { x: 1970, y: 270 }, { x: 1635, y: 270 }, { x: 1635, y: 350 }] },
   { levelId: 'boiler', roomId: 'service-balance', x: 3510, floorY: 530, fromX: 3390, toX: 3590, supportId: 'bo-service-deck', landingX: 3420, approachX: 3360, approachFloorY: 620, fixture: 'balance', label: '균형 작업실', connectedMachineId: 'bo-pressure-lift', pipePath: [{ x: 3510, y: 475 }, { x: 3590, y: 475 }, { x: 3590, y: 430 }, { x: 3695, y: 430 }, { x: 3695, y: 580 }] },
 ];
 for (const entrance of pipeEntrances) {
@@ -617,7 +614,7 @@ room('gatehouse').tutorials = [
   { x: 600, y: 405, text: 'E 고리 · W 감기', kind: 'grapple' },
   { x: 1110, y: 430, text: '탄이 닿기 직전, 클릭', kind: 'parry' },
   { x: 1420, y: 465, text: 'F 장치', kind: 'lever' },
-  { x: 1875, y: 420, text: '토관 위에서 ↓ · 선택 정비실', kind: 'portal' },
+  { x: 1855, y: 420, text: '앞 발판에서 점프 · 토관 위에서 ↓', kind: 'portal' },
   { x: 1940, y: 430, text: 'SHIFT · K 회피', kind: 'dash' },
   { x: 2290, y: 470, text: '금이 간 다리 · 멈추지 않기', kind: 'fragile' },
   { x: 3440, y: 385, text: '출구 →', kind: 'exit' },
@@ -723,7 +720,7 @@ Object.assign(room('boiler'), {
     section('압력을 다루는 손', 1960, 3520, '계기를 보며 압력을 40~70으로 맞추세요. 배기를 닫고 동력 밸브를 열면 관문이 움직입니다.'),
     section('돌아온 온기', 3520, 4680, '승강기를 타고 올라가 역풍을 건너세요. 계단 아래가 출구입니다.'),
   ],
-  checkpoints: [checkpoint('bo-check-b', 1700), checkpoint('bo-check-e', 3520), checkpoint('bo-check-g', 4400, 560)],
+  checkpoints: [checkpoint('bo-check-b', 1700), checkpoint('bo-check-e', 3340), checkpoint('bo-check-g', 4400, 560)],
 });
 Object.assign(room('boiler').collectibles[5], { x: 4550, y: 530 });
 for (const [id, label, role, x] of [['bo-valve-i', '유입', 'inlet', 2420], ['bo-valve-ii', '배기', 'exhaust', 2540], ['bo-valve-iii', '동력', 'power', 2660]]) {
@@ -830,3 +827,22 @@ room('engine').cinematics = {
   ] },
 };
 export default LEVELS;
+
+// Forward approaches keep the full collectible sprite (including its 31px glow
+// and 3px bob) clear of walls, service decks, pipe bodies and closed gate frames.
+// Exit rewards sit before the automatic transition and at walking pickup height.
+const clearCollectiblePositions = {
+  'g1-core-d': [2110, 520],
+  'g2-core-d': [3090, 225], 'g2-core-e': [3215, 370], 'g2-core-f': [3285, 455],
+  'g3-core-e': [3190, 580], 'g3-core-f': [3305, 585],
+  'fr-core-b': [1610, 440], 'fr-core-c': [2620, 245], 'fr-core-d': [2835, 290], 'fr-core-e': [3035, 385], 'fr-core-f': [3115, 425],
+  'fo-core-f': [2965, 575], 'bo-core-f': [4450, 515],
+  'g4-core-c': [2780, 285],
+  'ob-core-d': [3255, 575], 'ob-core-e': [1790, 575], 'ob-core-f': [3330, 575],
+};
+for (const level of LEVELS) {
+  for (const collectible of level.collectibles) {
+    const position = clearCollectiblePositions[collectible.id];
+    if (position) [collectible.x, collectible.y] = position;
+  }
+}

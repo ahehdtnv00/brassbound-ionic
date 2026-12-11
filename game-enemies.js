@@ -3,6 +3,7 @@
 const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
 const finite = (v, fallback) => Number.isFinite(v) ? v : fallback;
 const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+const CARGO_RELEASE_DELAY = .24;
 const materialBounds = body => {
   const shapes = body.parts.length > 1 ? body.parts.slice(1).filter(part => !part.isSensor) : [body];
   const bounds = { min: { x: Infinity, y: Infinity }, max: { x: -Infinity, y: -Infinity } };
@@ -42,7 +43,7 @@ export class EnemyDirector {
       facing: definition.facing === -1 ? -1 : 1, state: 'idle', stateTime: 0, stateDuration: .7,
       active: false, defeated: false, hitUntil: 0, immuneUntil: 0, lastAttackId: null,
       action: 0, target: { x: definition.x, y: definition.y }, warning: null,
-      cargoHits: new Map(), beforeVelocity: { x: 0, y: 0 }, dropCreated: false,
+      cargoHits: new Map(), beforeVelocity: { x: 0, y: 0 }, dropCreated: false, cargoDrop: null,
       introduced: false, introDuration: finite(definition.introDuration, 1.45), jammedUntil: 0, shieldCharges: type === 'observer' ? 2 : 0,
       blockedUntil: 0,
       hitStunUntil: 0, impulseUntil: 0, impactKind: null, impactFacing: 1,
@@ -52,10 +53,27 @@ export class EnemyDirector {
     unit.stompable = definition.stompable ?? !['spikes', 'blade'].includes(unit.topArmor);
     unit.miniboss = type === 'warden' || type === 'observer';
     unit.flying = type === 'drone' || type === 'observer';
-    unit.body = this.M.Bodies.rectangle(unit.home.x, unit.home.y, unit.w, unit.h, {
+    const bodyOptions = {
       isStatic: type === 'turret', chamfer: { radius: type === 'turret' ? 3 : 7 },
       friction: type === 'turret' ? .28 : 0, frictionStatic: 0, frictionAir: .018, restitution: .02, slop: .02,
-    });
+    };
+    if (unit.dropCargo) {
+      unit.dropCargo = { kind: 'crate', w: 64, h: 68, mass: 6, magnetic: true, label: '6', ...unit.dropCargo, id: unit.dropCargo.id || `${unit.id}-cargo` };
+      const cargo = unit.dropCargo;
+      unit.chassis = { w: unit.w, h: unit.h };
+      unit.chassisBody = this.M.Bodies.rectangle(unit.home.x, unit.home.y, unit.w, unit.h, { ...bodyOptions, isStatic: false });
+      // The carried weight is already real material. Its top is the stomp
+      // surface, and the same dimensions/position become the loose prop.
+      unit.cargoPart = this.M.Bodies.rectangle(unit.home.x, unit.home.y - unit.h / 2 - cargo.h / 2 + 4, cargo.w, cargo.h, { chamfer: { radius: 3 }, friction: .22, restitution: .02 });
+      this.M.Body.setMass(unit.chassisBody, unit.mass);
+      this.M.Body.setMass(unit.cargoPart, cargo.mass);
+      unit.body = this.M.Body.create({ ...bodyOptions, parts: [unit.chassisBody, unit.cargoPart] });
+      const bounds = materialBounds(unit.body);
+      this.M.Body.setCentre(unit.body, { x: (bounds.min.x + bounds.max.x) / 2, y: (bounds.min.y + bounds.max.y) / 2 });
+      unit.w = bounds.max.x - bounds.min.x; unit.h = bounds.max.y - bounds.min.y;
+      unit.mass += cargo.mass;
+      unit.home = { ...unit.body.position };
+    } else unit.body = this.M.Bodies.rectangle(unit.home.x, unit.home.y, unit.w, unit.h, bodyOptions);
     if (!unit.body.isStatic) {
       this.M.Body.setMass(unit.body, unit.mass);
       this.M.Body.setInertia(unit.body, Infinity);
@@ -285,7 +303,12 @@ export class EnemyDirector {
     this.playerBefore = { bounds: materialBounds(this.world.player), vy: this.world.player.velocity.y * 60 };
     if (!this.world.grounded && this.playerBefore.vy >= 55) this.lastAirborneFall = this.world.time;
     for (const unit of this.units) {
-      if (unit.defeated) { unit.stateTime += dt; continue; }
+      if (unit.defeated) {
+        unit.stateTime += dt;
+        if (unit.dropCargo && !unit.dropCreated && unit.stateTime >= CARGO_RELEASE_DELAY) this._releaseCargo(unit);
+        if (unit.cargoDrop?.phase === 'airborne') unit.cargoDrop.fallingSpeed = (this.world.bodyById.get(unit.dropCargo.id)?.velocity.y || 0) * 60;
+        continue;
+      }
       unit.beforeVelocity = { x: unit.body.velocity.x * 60, y: unit.body.velocity.y * 60 };
       unit.beforeBounds = materialBounds(unit.body);
       if ((!this.inputLocked || unit.state === 'intro') && this.world.time >= unit.hitStunUntil) this._advance(unit, dt);
@@ -304,7 +327,7 @@ export class EnemyDirector {
       else if (b === this.world.player) physicalContacts.add(a);
     }
     for (const unit of this.units) {
-      if (unit.defeated) continue;
+      if (unit.defeated) { this._landCargo(unit); continue; }
       if (unit.state === 'arrivalPending') continue;
       const p = unit.body.position;
       if (p.y > (this.world.level.height || 900) + 60) { this._defeat(unit, 'fall'); continue; }
@@ -418,20 +441,93 @@ export class EnemyDirector {
     return cue('read', observer ? '차폐 작동 중' : '장갑 작동 중', observer ? '급강하를 유도하거나 탄을 반사하세요' : '화물 뒤에서 돌진을 유도하세요', observer ? `차폐 ${unit.shieldCharges}개 · 열린 핵에 반격` : '윗판을 밟아도 잠시 열립니다.');
   }
 
-  _defeat(unit, cause, silent = false) {
-    if (unit.defeated) return;
-    unit.hp = 0; unit.defeated = true;
-    this._transition(unit, 'offline', .7);
-    this.world.combat.removeTarget(unit.id);
+  _removeUnitBody(unit) {
+    if (unit.bodyRemoved) return;
+    unit.bodyRemoved = true;
     this.M.Composite.remove(this.world.world, unit.body);
     this.world.bodies = this.world.bodies.filter(body => body !== unit.body);
     this.world.collidables = this.world.collidables.filter(body => body !== unit.body);
     this.world.bodyById.delete(unit.id);
+  }
+
+  _releaseCargo(unit, saved = null, silent = false) {
+    if (!unit.dropCargo || unit.dropCreated) return;
+    const definition = unit.dropCargo;
+    const origin = unit.cargoPart?.position || unit.body.position;
+    const direction = Math.sign(unit.impactFacing) || Math.sign(origin.x - this.world.player.position.x) || 1;
+    const velocity = saved ? { x: finite(saved.vx, 0) / 60, y: finite(saved.vy, 0) / 60 } : {
+      x: clamp(unit.body.velocity.x * .35, -1.2, 1.2) + direction * .65,
+      y: clamp(unit.body.velocity.y - 1.7, -5, 6),
+    };
+    this._removeUnitBody(unit);
+    // Stable authored IDs make restore idempotent, even if an older snapshot
+    // already contains the prop or is applied twice in one session.
+    const body = this.world.bodyById.get(definition.id) || this.world._makeProp({
+      ...definition, x: finite(saved?.x, origin.x), y: finite(saved?.y, origin.y),
+      angle: finite(saved?.angle, unit.cargoPart?.angle || 0), velocity,
+      angularVelocity: saved ? finite(saved.angularVelocity, 0) : direction * .012,
+      dropSourceId: unit.id,
+    }, this.world.props.length);
+    unit.dropCreated = true;
+    unit.cargoDrop = {
+      phase: saved?.phase === 'landed' ? 'landed' : 'airborne',
+      releasedAt: this.world.time - (saved ? Math.max(0, finite(saved.releasedAgo, unit.stateTime - CARGO_RELEASE_DELAY)) : 0),
+      landedAt: saved?.phase === 'landed' ? this.world.time - Math.max(0, finite(saved.landedAgo, .2)) : null,
+      fallingSpeed: body.velocity.y * 60,
+    };
+    if (!silent) this.world._emit('enemyCargoRelease', { id: definition.id, sourceId: unit.id, x: body.position.x, y: body.position.y, strength: .35 });
+  }
+
+  _landCargo(unit) {
+    if (unit.cargoDrop?.phase !== 'airborne') return;
+    const body = this.world.bodyById.get(unit.dropCargo.id);
+    if (!body) return;
+    const bounds = materialBounds(body);
+    const supported = this.world.engine.pairs.list.some(pair => {
+      if (!pair.isActive || pair.isSensor || pair.bodyA.isSensor || pair.bodyB.isSensor || Math.abs(pair.collision.normal.y) < .45) return false;
+      const a = pair.bodyA.parent, b = pair.bodyB.parent;
+      const other = a === body ? b : b === body ? a : null;
+      if (!other || other === this.world.player || other.plugin.brassbound?.kind === 'enemy' || !this.world.collidables.includes(other)) return false;
+      return bounds.max.y <= materialBounds(other).min.y + 10 && body.position.y < other.position.y;
+    });
+    if (!supported) return;
+    unit.cargoDrop.phase = 'landed'; unit.cargoDrop.landedAt = this.world.time;
+    const speed = Math.max(0, unit.cargoDrop.fallingSpeed || 0);
+    this.world._emit('enemyCargoLand', { id: unit.dropCargo.id, sourceId: unit.id, x: body.position.x, y: bounds.max.y, speed, strength: clamp(speed / 650, .1, 1) });
+  }
+
+  _cargoState(unit) {
+    if (!unit.dropCargo) return null;
+    const cargo = unit.dropCargo, body = unit.dropCreated ? this.world.bodyById.get(cargo.id) : unit.cargoPart;
+    const phase = unit.defeated ? unit.cargoDrop?.phase || 'separating' : 'carried';
+    const age = unit.defeated ? unit.stateTime : 0;
+    const progress = phase === 'separating' ? clamp(age / CARGO_RELEASE_DELAY, 0, 1) : phase === 'landed' ? clamp((this.world.time - unit.cargoDrop.landedAt) / .2, 0, 1) : phase === 'airborne' ? clamp((this.world.time - unit.cargoDrop.releasedAt) / .6, 0, 1) : 0;
+    return {
+      id: cargo.id, bodyId: cargo.id, phase, progress, age, releaseDelay: CARGO_RELEASE_DELAY,
+      x: body?.position.x ?? unit.body.position.x, y: body?.position.y ?? unit.body.position.y,
+      w: cargo.w, h: cargo.h, mass: cargo.mass, label: cargo.label, angle: body?.angle || 0,
+      source: { x: unit.chassisBody?.position.x ?? unit.body.position.x, y: unit.chassisBody?.position.y ?? unit.body.position.y },
+    };
+  }
+
+  _defeat(unit, cause, silent = false, savedDrop = null) {
+    if (unit.defeated) return;
+    unit.hp = 0; unit.defeated = true;
+    this._transition(unit, 'offline', .7);
+    this.world.combat.removeTarget(unit.id);
     if (unit.dropCargo && !unit.dropCreated) {
-      const drop = unit.dropCargo;
-      this.world._makeProp({ kind: 'crate', w: 64, h: 68, mass: 6, magnetic: true, label: '6', ...drop, x: unit.body.position.x, y: unit.floorY - (drop.h || 68) / 2 }, this.world.props.length);
-      unit.dropCreated = true;
-    }
+      unit.cargoDrop = { phase: 'separating', releasedAt: null, landedAt: null, fallingSpeed: 0 };
+      if (silent) {
+        unit.stateTime = Math.max(0, finite(savedDrop?.age, 1));
+        if (savedDrop && Number.isFinite(savedDrop.carrierX) && Number.isFinite(savedDrop.carrierY)) {
+          this.M.Body.setPosition(unit.body, { x: savedDrop.carrierX, y: savedDrop.carrierY });
+          this.M.Body.setVelocity(unit.body, { x: finite(savedDrop.carrierVx, 0) / 60, y: finite(savedDrop.carrierVy, 0) / 60 });
+        }
+        if (savedDrop?.phase !== 'separating') this._releaseCargo(unit, savedDrop || { phase: 'landed', x: unit.home.x, y: unit.floorY - unit.dropCargo.h / 2, vx: 0, vy: 0, angle: 0, angularVelocity: 0 }, true);
+      }
+      // Keep the loaded compound in contact during the brief separation. The
+      // loose body replaces its actual cargo part only when the latch releases.
+    } else this._removeUnitBody(unit);
     if (!silent) this.world._emit('enemyDefeated', { id: unit.id, groupId: unit.groupId, miniboss: unit.miniboss, cause, x: unit.body.position.x, y: unit.body.position.y });
     if (unit.groupId && this.isGroupDefeated(unit.groupId) && !this.clearedGroups.has(unit.groupId)) {
       this.clearedGroups.add(unit.groupId);
@@ -444,13 +540,27 @@ export class EnemyDirector {
     return members.length > 0 && members.every(unit => unit.defeated);
   }
 
-  exportState() { return { defeated: this.units.filter(unit => unit.defeated).map(unit => unit.id), introduced: this.units.filter(unit => unit.introduced).map(unit => unit.id) }; }
+  exportState() {
+    return {
+      defeated: this.units.filter(unit => unit.defeated).map(unit => unit.id),
+      introduced: this.units.filter(unit => unit.introduced).map(unit => unit.id),
+      cargoDrops: this.units.filter(unit => unit.defeated && unit.dropCargo).map(unit => {
+        const drop = this._cargoState(unit), body = unit.dropCreated ? this.world.bodyById.get(unit.dropCargo.id) : unit.cargoPart;
+        return { enemyId: unit.id, phase: drop.phase, age: drop.age, x: drop.x, y: drop.y, angle: drop.angle,
+          vx: (body?.velocity.x || 0) * 60, vy: (body?.velocity.y || 0) * 60, angularVelocity: body?.angularVelocity || 0,
+          releasedAgo: unit.cargoDrop.releasedAt == null ? null : this.world.time - unit.cargoDrop.releasedAt,
+          landedAgo: unit.cargoDrop.landedAt == null ? null : this.world.time - unit.cargoDrop.landedAt,
+          carrierX: unit.body.position.x, carrierY: unit.body.position.y, carrierVx: unit.body.velocity.x * 60, carrierVy: unit.body.velocity.y * 60 };
+      }),
+    };
+  }
 
   restoreState(saved = {}) {
     const defeated = new Set(saved.defeated || []);
     const introduced = new Set(saved.introduced || []);
     for (const unit of this.units) if (introduced.has(unit.id)) unit.introduced = true;
-    for (const unit of this.units) if (defeated.has(unit.id)) this._defeat(unit, 'checkpoint', true);
+    const drops = new Map((saved.cargoDrops || []).map(drop => [drop.enemyId, drop]));
+    for (const unit of this.units) if (defeated.has(unit.id)) this._defeat(unit, 'checkpoint', true, drops.get(unit.id));
   }
 
   getState() {
@@ -458,6 +568,8 @@ export class EnemyDirector {
       id: unit.id, kind: unit.kind, type: unit.kind, groupId: unit.groupId,
       name: unit.label, label: unit.label, miniboss: unit.miniboss,
       x: unit.body.position.x, y: unit.body.position.y, w: unit.w, h: unit.h, angle: unit.body.angle, facing: unit.facing,
+      chassis: unit.chassis ? { x: unit.chassisBody.position.x, y: unit.chassisBody.position.y, w: unit.chassis.w, h: unit.chassis.h, angle: unit.chassisBody.angle } : null,
+      cargoDrop: this._cargoState(unit),
       vx: unit.body.velocity.x * 60, vy: unit.body.velocity.y * 60,
       hp: unit.hp, maxHp: unit.maxHp, active: unit.active, defeated: unit.defeated, dead: unit.defeated,
       state: unit.state, attackKind: unit.attackKind || null, stateProgress: clamp(unit.stateTime / unit.stateDuration, 0, 1), offlineTime: unit.defeated ? unit.stateTime : 0,

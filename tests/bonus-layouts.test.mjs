@@ -154,6 +154,7 @@ test('six optional pipes lead to distinct real puzzle annexes without adding req
     assert.ok(Math.abs(entrance.branch.landingX - support.x) + 18 <= support.w / 2, 'the deck has a clear body-width landing beside the pipe');
     assert.ok(Math.abs(entrance.branch.landingX - entrance.x) >= entrance.pipe.width / 2 + 18, 'the first landing is outside the pipe wall');
     assert.ok(entrance.branch.approachFloorY - entrance.branch.floorY <= 90, 'the first climb fits the normal jump');
+    assert.ok(entrance.branch.approachX < entrance.branch.fromX && entrance.branch.landingX < entrance.x, 'all main-room approaches and first landings are left of the pipe');
     assert.ok(entrance.branch.approachFloorY - (support.y + support.h / 2) >= 50, 'the repairer can continue along the main floor beneath the optional pipe deck');
     assert.ok([...main.doors, ...main.lifts].some(device => device.id === entrance.connectedMachineId), 'the branch serves an actual nearby machine');
     assert.equal(room.connection.levelId, main.id);

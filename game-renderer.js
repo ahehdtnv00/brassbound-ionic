@@ -1,7 +1,7 @@
 // BRASSBOUND — a canvas stage built from the project's generated pixel atlases.
 // The renderer never modifies physics state. All object centres, angles and
 // cable endpoints come directly from PhysicsWorld.getState().
-import { getPlayerPose, solveLimb, PLAYER_BOOT, PLAYER_SOLE_OFFSET } from './game-player-motion.js?v=5.1.0';
+import { getPlayerPose, solveLimb, PLAYER_BOOT, PLAYER_SOLE_OFFSET } from './game-player-motion.js?v=5.2.0';
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const TAU = Math.PI * 2;
 const GOLD = '#d7b778';
@@ -60,6 +60,9 @@ export function getCinematicFraming(state, width, height, level = {}) {
 // surface, feet and projectile origin stay fixed while its own painted parts
 // change pose; no extra cap, spikes or orbit rings are pasted over the sprite.
 export function getDefenderPose(enemy, motion = {}, atlas = {}) {
+  // A loaded carrier has a real compound hull. Draw its original chassis at
+  // that part's coordinates; its carried crate is a separate visible part.
+  if (enemy.chassis) enemy = { ...enemy, ...enemy.chassis };
   const kind = enemy.kind || enemy.type, unit = atlas.units?.[kind] || {};
   const defaults = { walker: [48, 42], drone: [58, 38], turret: [52, 58], observer: [124, 76] };
   const [defaultW, defaultH] = defaults[kind] || [48, 42];
@@ -252,6 +255,7 @@ export class GameRenderer {
     this.victoryTime = 0;
     this.deathClock = 0;
     this.playerMotion = { land: 0, recoil: 0, lean: 0 };
+    this.pushMotion = { blend: 0, distance: 0, contact: null, origin: null };
     this.guidanceByLevel = new Map();
     this.guidance = null;
     this.guidanceCue = null;
@@ -296,6 +300,7 @@ export class GameRenderer {
     this.combatSeenAt = -1;
     this.victoryTime = 0;
     this.playerMotion = { land: 0, recoil: 0, lean: 0 };
+    this.pushMotion = { blend: 0, distance: 0, contact: null, origin: null };
     const guidanceKey = level?.id || 'stage';
     if (!this.guidanceByLevel.has(guidanceKey)) this.guidanceByLevel.set(guidanceKey, this._newGuidance());
     this.guidance = this.guidanceByLevel.get(guidanceKey);
@@ -758,7 +763,41 @@ export class GameRenderer {
     ctx.restore();
   }
 
+  _updatePushMotion(state, dt) {
+    const player = state.player, motion = this.pushMotion;
+    if (!player || !motion) return;
+    const constrained = state.dead || !player.grounded || state.rope || state.combat?.attack
+      || state.combat?.dash?.active || state.inputLocked || state.cinematic || player.pipeTransit;
+    if (constrained) {
+      motion.blend = 0; motion.distance = 0; motion.contact = null;
+      motion.origin = { x: player.x, y: player.y };
+      return;
+    }
+    const pushing = player.pushing;
+    const dx = player.x - (motion.origin?.x ?? player.x), dy = player.y - (motion.origin?.y ?? player.y);
+    if (pushing) {
+      if (motion.contact?.bodyId !== pushing.bodyId || motion.contact?.direction !== pushing.direction) {
+        motion.blend = 0; motion.distance = 0;
+      } else if (Math.abs(dx) < 80) motion.distance += Math.abs(dx);
+      motion.contact = { ...pushing, contact: { ...pushing.contact },
+        upperContact: { ...pushing.upperContact }, lowerContact: { ...pushing.lowerContact } };
+    } else if (motion.contact) {
+      // Once released, the hands withdraw with the repairer. Keeping their
+      // old world targets would stretch an arm behind a retreating player.
+      for (const key of ['contact', 'upperContact', 'lowerContact']) {
+        motion.contact[key].x += dx; motion.contact[key].y += dy;
+      }
+      motion.contact.speed = 0;
+    }
+    motion.origin = { x: player.x, y: player.y };
+    // The pose eases this short phase itself. A fixed handoff prevents a
+    // first-frame exponential lurch and finishes the release cleanly.
+    motion.blend = pushing ? Math.min(1, motion.blend + dt / .14) : Math.max(0, motion.blend - dt / .16);
+    if (!pushing && motion.blend === 0) { motion.contact = null; motion.distance = 0; }
+  }
+
   _combatEffects(state, dt) {
+    this._updatePushMotion(state, dt);
     this.playerMotion.land *= Math.exp(-15 * dt);
     this.playerMotion.recoil *= Math.exp(-18 * dt);
     this.playerMotion.flight = state.player?.grounded ? 0 : Math.min(1, (this.playerMotion.flight || 0) + dt / .11);
@@ -842,12 +881,14 @@ export class GameRenderer {
 
   _enemy(enemy) {
     if (!this._visible(enemy.x, enemy.y, enemy.w + 80, enemy.h + 100)) return;
+    this._enemyCargo(enemy);
     const ctx = this.ctx, kind = enemy.kind || enemy.type;
     if (kind === 'warden') { this._warden(enemy); return; }
     const memory = this.enemyMemory.get(enemy.id);
     const key = kind === 'walker' || kind === 'turret' ? 'groundDefenders' : 'airDefenders';
     const meta = this.assets[`${key}Meta`], image = this.assets[key];
-    let floorY = enemy.y + enemy.h / 2;
+    const chassis = enemy.chassis || enemy;
+    let floorY = chassis.y + chassis.h / 2;
     if (enemy.defeated && (kind === 'drone' || kind === 'observer')) {
       const below = (this.level.solids || []).filter(body => enemy.x >= body.x - body.w / 2 && enemy.x <= body.x + body.w / 2 && body.y - body.h / 2 >= enemy.y + enemy.h / 2 - 2).sort((a, b) => a.y - a.h / 2 - (b.y - b.h / 2))[0];
       const floor = below ? below.y - below.h / 2 : this.level.height + 100;
@@ -871,6 +912,29 @@ export class GameRenderer {
         ctx.save(); ctx.translate(x, y); ctx.rotate(angle); ctx.globalAlpha = pose.flash;
         ctx.fillStyle = '#f5d99b'; ctx.beginPath(); ctx.moveTo(-2, -2); ctx.lineTo(6, -4); ctx.lineTo(13, 0); ctx.lineTo(6, 4); ctx.lineTo(-2, 2); ctx.closePath(); ctx.fill(); ctx.restore();
       }
+    }
+    ctx.restore();
+  }
+
+  _enemyCargo(enemy) {
+    const cargo = enemy.cargoDrop;
+    if (!cargo || !['carried', 'separating'].includes(cargo.phase)) return;
+    // At release the Matter prop owns both position and drawing. Never leave
+    // a second crate attached to the wreck for even one display frame.
+    if ((this.lastState?.bodies || []).some(body => body.id === (cargo.bodyId || cargo.id))) return;
+    this._body({ ...cargo, kind: 'crate', isStatic: false });
+    const opening = cargo.phase === 'separating' ? smooth(cargo.progress || 0) : 0;
+    const ctx = this.ctx, half = cargo.w * .37, bottom = cargo.h / 2;
+    ctx.save(); ctx.translate(cargo.x, cargo.y); ctx.rotate(cargo.angle || 0);
+    for (const side of [-1, 1]) {
+      const x = side * half, outer = x + side * opening * 8;
+      ctx.lineCap = 'square'; ctx.strokeStyle = '#142127'; ctx.lineWidth = 6;
+      ctx.beginPath(); ctx.moveTo(x, bottom - 8); ctx.lineTo(outer, bottom + 7);
+      ctx.lineTo(outer - side * (7 - opening * 4), bottom + 7 + opening * 3); ctx.stroke();
+      ctx.strokeStyle = '#b09b68'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(x, bottom - 8); ctx.lineTo(outer, bottom + 7);
+      ctx.lineTo(outer - side * (7 - opening * 4), bottom + 7 + opening * 3); ctx.stroke();
+      ctx.fillStyle = '#d5bd82'; ctx.fillRect(x - 2, bottom - 10, 4, 4);
     }
     ctx.restore();
   }
@@ -3116,7 +3180,7 @@ export class GameRenderer {
   _repairerPart(name, start, end = null, options = {}) {
     const part = this.assets.repairerRigMeta?.parts?.[name], image = this.assets.repairerRig;
     if (!part || !ready(image)) return;
-    const ctx = this.ctx, [sx, sy, sw, sh] = part.rect;
+    const ctx = this.ctx, [sx, sy, sw, sh] = options.sourceRect || part.rect;
     const pivot = part.pivot || [sw / 2, sh / 2], tip = part.tip || [pivot[0], sh];
     const sourceLength = Math.hypot(tip[0] - pivot[0], tip[1] - pivot[1]) || sh;
     const scale = end ? Math.hypot(end.x - start.x, end.y - start.y) / sourceLength : (options.height || sh) / sh;
@@ -3128,9 +3192,12 @@ export class GameRenderer {
     ctx.restore();
   }
 
-  _playerJointPose(player, rope, attack = this.lastState?.combat?.attack) {
+  _playerJointPose(player, rope, attack = this.lastState?.combat?.attack, allowPush = true) {
+    const pushing = allowPush && !player.pipeTransit && !this.lastState?.cinematic
+      ? this.pushMotion?.contact || player.pushing : null;
     const pose = getPlayerPose(player, { rope, attack, dash: this.lastState?.combat?.dash, time: this.clock,
       distance: this.runDistance, land: this.reducedMotion ? 0 : this.playerMotion.land, recoil: this.reducedMotion ? 0 : this.playerMotion.recoil,
+      pushing, pushBlend: this.pushMotion?.contact ? this.pushMotion.blend : 1, pushDistance: this.pushMotion?.distance || 0,
       airborneBlend: this.reducedMotion ? 1 : this.playerMotion.flight,
       deathProgress: this.lastState?.dead ? clamp(this.deathClock / .48, 0, 1) : 0 });
     const scene = this.lastState?.cinematic;
@@ -3177,7 +3244,7 @@ export class GameRenderer {
 
   _articulatedPlayer(player, rope, dead, opacity = 1, poseOverride = null) {
     const ctx = this.ctx, attack = opacity === 1 ? this.lastState?.combat?.attack : null;
-    const pose = this._playerJointPose(player, rope, attack);
+    const pose = this._playerJointPose(player, rope, attack, opacity === 1);
     const groundedDeath = dead && player.grounded && !['pit', 'fall'].includes(this.lastState?.death?.source);
     const corpseLift = groundedDeath ? Math.max(0, this._repairerMeshBottom(pose) - PLAYER_SOLE_OFFSET) : 0;
     const foot = player.y + (groundedDeath ? PLAYER_SOLE_OFFSET : player.h / 2);
@@ -3193,8 +3260,20 @@ export class GameRenderer {
       this._repairerPart('boot', limb.end, null, { height: PLAYER_BOOT.height, angle: pose.feet[rear ? 0 : 1].angle, alpha: rear ? .86 : 1 });
     };
     const arm = (limb, rear) => {
-      this._repairerPart('upperArm', limb.start, limb.joint, { alpha: rear ? .85 : 1 });
-      this._repairerPart('forearm', limb.joint, limb.end, { alpha: rear ? .85 : 1 });
+      const alpha = rear ? .85 : 1, pressing = pose.pushing?.weight || 0;
+      this._repairerPart('upperArm', limb.start, limb.joint, { alpha });
+      this._repairerPart('forearm', limb.joint, limb.end, { alpha: alpha * (1 - pressing) });
+      if (pressing > 0) {
+        const forearm = this.assets.repairerRigMeta.parts.forearm;
+        const [sx, sy, sw, sh] = forearm.rect, [px, py] = forearm.pivot, [tx, ty] = forearm.tip;
+        const [wx, wy] = forearm.attachments.wrist;
+        const scale = Math.hypot(limb.end.x - limb.joint.x, limb.end.y - limb.joint.y) / Math.hypot(tx - px, ty - py);
+        const angle = Math.atan2(limb.end.y - limb.joint.y, limb.end.x - limb.joint.x) - Math.atan2(ty - py, tx - px);
+        const wrist = { x: limb.joint.x + ((wx - px) * Math.cos(angle) - (wy - py) * Math.sin(angle)) * scale,
+          y: limb.joint.y + ((wx - px) * Math.sin(angle) + (wy - py) * Math.cos(angle)) * scale };
+        this._repairerPart('forearm', limb.joint, limb.end, { alpha: alpha * pressing, sourceRect: [sx, sy, Math.min(sw, wx + 16), sh] });
+        this._repairerPart('openHand', wrist, limb.end, { alpha: alpha * pressing });
+      }
     };
     const scarfEnd = { x: pose.neck.x - 23 * Math.cos(pose.scarfAngle), y: pose.neck.y + 23 * Math.sin(pose.scarfAngle) };
     this._repairerPart('scarf', pose.neck, scarfEnd);
@@ -3213,7 +3292,9 @@ export class GameRenderer {
       }
     } else if (!attack && !dead) {
       const hand = pose.arms[1].end;
-      this._repairerPart('wrench', hand, { x: hand.x + 7, y: hand.y + 19 });
+      const stowed = pose.pushing?.weight || 0;
+      const grip = { x: mix(hand.x, pose.hip.x - 8, stowed), y: mix(hand.y, pose.hip.y + 4, stowed) };
+      this._repairerPart('wrench', grip, { x: grip.x + mix(7, -3, stowed), y: grip.y + 19 });
     }
     ctx.restore();
   }
@@ -3437,6 +3518,7 @@ export class GameRenderer {
     this.playerAfterimages.length = 0;
     this.heartAfterimages.length = 0;
     this.enemyMemory.clear();
+    this.pushMotion = { blend: 0, distance: 0, contact: null, origin: null };
     this.shellSnapshot = null;
     this.cinematicShot = null;
     this.camera.zoom = 1;

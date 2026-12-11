@@ -1,8 +1,8 @@
-import { PhysicsWorld, PHYSICS } from './game-physics.js?v=5.1.2';
-import { GameRenderer } from './game-renderer.js?v=5.1.1';
+import { PhysicsWorld, PHYSICS } from './game-physics.js?v=5.2.0';
+import { GameRenderer } from './game-renderer.js?v=5.2.0';
 import { GameAudio } from './game-audio.js?v=5.1.0';
 import { GameMusic } from './game-music.js?v=5.1.0';
-import { LEVELS } from './levels.js?v=5.1.3';
+import { LEVELS } from './levels.js?v=5.2.0';
 import { BONUS_ROOMS } from './bonus-rooms.js?v=5.1.0';
 import { normaliseRunState } from './game-run.js?v=5.1.0';
 import { normaliseDifficulty } from './game-difficulty.js?v=5.1.0';
@@ -133,6 +133,13 @@ function showNotice(message, duration = 2600) {
   $('field-notice').classList.add('visible');
   noticeUntil = performance.now() + duration;
   announce(message);
+}
+
+function clearNotice() {
+  noticeUntil = 0;
+  $('field-notice').textContent = '';
+  $('field-notice').classList.remove('visible');
+  $('game-toast').textContent = '';
 }
 
 // Keep resources and the reached boss phase durable without inventing a new
@@ -434,7 +441,7 @@ function checkpointReset() {
   setMode('playing');
   canvas.focus({ preventScroll: true });
   storeJourney();
-  showNotice(died ? (state.boss?.phase > 1 ? `${state.boss.phase}단계부터 다시 시작` : '구간 입구로 돌아왔습니다') : state.checkpoint ? '랜턴으로 돌아왔습니다' : '입구로 돌아왔습니다', 1800);
+  clearNotice();
   updateHud();
 }
 
@@ -498,6 +505,9 @@ function tryAutoGrapple() {
   const horizontalIntent = Number(keys.has('KeyD') || keys.has('ArrowRight') || touchDown('right')) -
     Number(keys.has('KeyA') || keys.has('ArrowLeft') || touchDown('left'));
   const facing = horizontalIntent || player.facing;
+  // A jump toward a travel ring should not hook the crate just pushed through
+  // a doorway. Ordinary grounded hauling keeps its nearby-cargo preference.
+  const jumpingForward = horizontalIntent && (jumpQueued || keys.has('Space') || touchDown('jump'));
   const candidates = [
     ...state.anchors.map(anchor => ({ ...anchor, anchor: true })),
     ...state.bodies.filter(body => body.magnetic && !body.isStatic),
@@ -508,12 +518,13 @@ function tryAutoGrapple() {
   }).filter(item => {
     if (item.distance >= PHYSICS.grappleRange + 6) return false;
     const attachment = world.findGrappleTarget(item.target.x, item.target.y);
+    item.travelRing = !!(attachment && item.target.anchor && !attachment.body && !item.behind);
     // While travelling, wait for the next ring to enter reach instead of
     // catching the one behind. Cargo and body-backed boss weights can still
     // be pulled while walking away from them.
     return attachment && !(horizontalIntent && item.behind && item.target.anchor && !attachment.body);
   })
-    .sort((a, b) => a.score - b.score);
+    .sort((a, b) => (jumpingForward ? Number(b.travelRing) - Number(a.travelRing) : 0) || a.score - b.score);
   const target = candidates[0]?.target;
   if (target && world.setGrapple(target.x, target.y)) {
     grappleSource = 'auto';
@@ -666,7 +677,8 @@ function updateHud() {
     level: level.id, campaignChapter: LEVELS[chapterIndex].id, sideRoom: !!roomParent, practice: practiceMode, phase: mode,
     playerX: Math.round(state.player.x), playerY: Math.round(state.player.y),
     grounded: state.player.grounded, rope: !!state.rope,
-    collected: state.collected.length, checkpoint: state.checkpoint?.id || '',
+    pushing: state.player.pushing?.bodyId || '',
+    collected: state.collected.length, collectedIds: state.collected.join(','), checkpoint: state.checkpoint?.id || '',
     plateActive: state.plates.some(plate => plate.active),
     doorOpen: state.doors.some(door => door.open),
     section: String(sectionIndex + 1),
@@ -682,6 +694,7 @@ function updateHud() {
     playerHp, playerMaxHp, attackActive: combat?.attack?.active ?? false, dashActive: dash?.active ?? false, dashReady,
     enemyAlive: (state.enemies || []).filter(enemy => !enemy.defeated).length,
     enemies: (state.enemies || []).map(enemy => `${enemy.id}:${enemy.hp}`).join(','),
+    cargoDrops: (state.enemies || []).filter(enemy => enemy.cargoDrop).map(enemy => `${enemy.cargoDrop.id}:${enemy.cargoDrop.phase}`).join(','),
     guardianHp: guardian?.hp ?? '',
     bossForm: state.boss?.stage || '', bossPattern: state.boss?.pattern || '', bossAttackState: state.boss?.attackState || '',
     bossOpen: state.boss?.core?.open ?? false,
@@ -713,6 +726,7 @@ function updateHud() {
 function entryDifficulty() { return world?.entryRunState?.difficulty || save.difficulty; }
 
 function processEvents(now) {
+  const cargoLandings = new Set(state.events.filter(event => event.seq > lastEvent && event.type === 'enemyCargoLand').map(event => event.id));
   for (const event of state.events) {
     if (event.seq <= lastEvent) continue;
     lastEvent = event.seq;
@@ -726,6 +740,7 @@ function processEvents(now) {
         if (!reducedMotion && event.strength > .62) renderer.shake(2.2);
         break;
       case 'impact':
+        if (event.cargoId && cargoLandings.has(event.cargoId)) break;
         if (close) audio.materialImpact(event);
         if (event.strength > .55) renderer.burst(event.x, event.y, '#b99a66', 5, .6);
         break;
@@ -789,6 +804,15 @@ function processEvents(now) {
       case 'enemyDefeated':
         if (close) { audio.enemyBreak(!!event.miniboss); renderer.burst(event.x, event.y, '#c89b57', event.miniboss ? 20 : 10, .75); }
         break;
+      case 'enemyCargoRelease':
+        if (close) audio.release();
+        break;
+      case 'enemyCargoLand':
+        if (close) {
+          audio.materialImpact({ ...event, material: 'metal' });
+          renderer.burst(event.x, event.y, '#a29579', 4 + Math.round(event.strength * 5), .45);
+        }
+        break;
       case 'bossWarning': audio.bossWarning(event); break;
       case 'bossMotion':
         audio.bossMotion(event);
@@ -836,7 +860,7 @@ function processEvents(now) {
         renderer.burst(event.x, event.y, '#c9ac78', 14, .8);
         $('death-flash').classList.add('show'); respawnAt = now + 1150;
         storeJourney({ afterDeath: true });
-        showNotice(`${state.boss?.phase > 1 ? `보스 ${state.boss.phase}단계` : '구역 입구'}에서 체력 50%로 다시 시작합니다.`, 3000);
+        clearNotice();
         break;
       case 'win': if (!state.boss) audio.checkpoint(); finishChapter(); break;
     }
