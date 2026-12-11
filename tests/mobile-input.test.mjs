@@ -7,6 +7,7 @@ import vm from 'node:vm';
 import Matter from 'matter-js';
 import { PhysicsWorld, PHYSICS } from '../game-physics.js';
 import { LEVELS } from '../levels.js';
+import { createEscapeLevel } from '../game-escape.js';
 
 const source = readFileSync(new URL('../game.js', import.meta.url), 'utf8');
 function section(start, end, after = 0) {
@@ -29,8 +30,8 @@ const handlers = [
 const inputSource = section('    const input = {', '    if (world.level.boss');
 const consumeSource = section('    state = world.update(dt, input);', '    elapsed += dt;');
 
-function fixture({ cinematic = false } = {}) {
-  const world = new PhysicsWorld(Matter, {
+function fixture({ cinematic = false, escape = false } = {}) {
+  const world = new PhysicsWorld(Matter, escape ? createEscapeLevel() : {
     id: 'mobile-input', width: 1600, height: 1000, spawn: { x: 200, y: 550 },
     solids: [{ id: 'floor', x: 800, y: 670, w: 1600, h: 100 }],
     anchors: [{ id: 'ring', x: 200, y: 300 }],
@@ -126,6 +127,34 @@ test('independent fingers can move, jump, strike, grapple and reel without steal
     c.touch('right', 'pointerup', 1); c.touch('attack', 'pointerup', 3); c.touch('reel', 'pointerup', 5);
     assert.equal(c.touchPointers.size, 0);
   } finally { c.destroy(); }
+});
+
+test('the escape ignores keyboard and touch dash without taking away movement or jump', () => {
+  const c = fixture({ escape: true });
+  try {
+    const x = c.state.player.x;
+    c.touch('right', 'pointerdown', 1);
+    c.touch('dash', 'pointerdown', 2);
+    for (const code of ['ShiftLeft', 'ShiftRight', 'KeyK']) c.key('keydown', code);
+    c.dashQueued = true; // A queued action carried from the prior room is filtered too.
+    let input = c.readInput();
+    assert.equal(input.move, 1);
+    assert.equal(input.dash, false);
+    assert.equal(input.dashPressed, false);
+    assert.equal(c.touchPointers.has(2), false, 'an unavailable touch action captures no finger');
+    c.touch('jump', 'pointerdown', 3);
+    const events = c.advance(.35);
+    assert.equal(events.some(event => event.type === 'playerDash'), false);
+    assert.ok(events.some(event => event.type === 'jump'));
+    assert.ok(c.state.player.x > x);
+    assert.equal(c.state.combat.dash.active, false);
+  } finally { c.destroy(); }
+  const normal = fixture();
+  try {
+    normal.key('keydown', 'ShiftLeft');
+    assert.equal(normal.readInput().dash, true);
+    assert.ok(normal.advance(.05).some(event => event.type === 'playerDash'));
+  } finally { normal.destroy(); }
 });
 
 test('a completed quick touch fires once, while cancellation before a frame fires nothing', () => {
