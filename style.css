@@ -51,9 +51,21 @@ input[type='range']{display:block;width:100%;height:22px;margin:0;accent-color:#
 body[data-cinematic='true'][data-mode='playing'] :is(.chapter-heading,.hud-right>:not(#pause-button),.journey-track,.boss-hud,.control-strip,.touch-controls,.interact-button,.field-notice){visibility:hidden}
 body[data-cinematic='true'] .game-hud{background:none;z-index:24}body[data-cinematic='true'] #pause-button{opacity:.65}
 body[data-mode='paused'] .scene-dialogue{visibility:hidden}
-.ending-screen{position:fixed;inset:0;z-index:25;display:flex;align-items:flex-end;padding:40px;pointer-events:none;background:transparent}.ending-copy{width:min(360px,100%);padding:24px;background:linear-gradient(90deg,#09131de8,#09131d9e);pointer-events:auto}#ending-title{margin:0 0 12px;font:24px/1.5 var(--serif)}.ending-copy>p{font-size:14px;line-height:1.9;color:#bac9be}.ending-record{display:flex;gap:15px;align-items:baseline;margin:22px 0}.ending-record strong{font-size:23px;color:#b7cdb5}.ending-record span{font-size:12px;color:#8da29c}.ending-actions{display:flex;gap:24px}.text-button{min-height:44px;padding:8px 0;font-size:14px;color:#c9d0c0}.text-button:hover{color:#f1e5c9}.ending-credit{font-size:11px!important;margin:22px 0 0;color:#879894!important}
-body[data-mode='ending'] :is(.game-hud,.boss-hud,.control-strip,.touch-controls,.interact-button){display:none}body[data-mode='travel'] #game{animation:doorway .8s ease-in forwards}
-@keyframes doorway{0%,35%{opacity:1}100%{opacity:.1}}@keyframes arrive{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:translateY(0)}}@keyframes clock-turn{to{transform:rotate(360deg)}}
+.ending-screen{position:fixed;inset:0;z-index:25;overflow:hidden;pointer-events:none;background:transparent}
+.ending-credits{position:absolute;inset:0;overflow:hidden;background:linear-gradient(#041019c9,#0410199c 48%,#041019d9)}
+.ending-roll{position:absolute;top:100%;left:8%;right:8%;text-align:center;will-change:transform;color:#ede9d9;text-shadow:0 2px 6px #0009}
+.ending-wordmark{margin:0;font:400 clamp(28px,5vw,56px)/1.1 Georgia,serif;letter-spacing:.045em;color:#f0e5cc}
+.ending-credit-group{margin-top:clamp(42px,8vh,88px);font-size:clamp(18px,2.2vw,27px);line-height:1.8;word-break:keep-all}
+.ending-credit-group p{margin:5px 0}.ending-credit-small{font-size:clamp(13px,1.4vw,17px)}.ending-credit-small h3{margin:0 0 9px;font-size:12px;font-weight:400;color:#b1bdb6;letter-spacing:.08em}.ending-credit-group:last-child{padding-bottom:18vh}
+.ending-controls{position:absolute;right:max(5%,24px);bottom:max(4%,env(safe-area-inset-bottom));display:flex;gap:26px;pointer-events:auto}
+.ending-controls button,.text-button{min-height:44px;padding:10px 6px;color:#e0e5d6;font-size:13px;text-shadow:0 2px 4px #061017}.ending-controls button:hover,.text-button:hover{color:#fff2cf}.ending-controls kbd{border:0;background:none;margin-left:7px;color:#9baca4;font-size:10px}
+.ending-card{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:26px;text-align:center;background:linear-gradient(#04101982,#041019d9)}
+.ending-card .ending-wordmark{margin-bottom:30px}.ending-card>p{margin:5px 0;color:#cdd4c5;font-size:clamp(14px,2vw,19px)}.ending-actions{display:flex;gap:32px;justify-content:center;margin-top:40px;pointer-events:auto}
+.ending-screen[data-reduced-motion='true'] .ending-credits{display:flex;align-items:center;justify-content:center;padding:62px 20px}.ending-screen[data-reduced-motion='true'] .ending-roll{position:relative;top:auto;left:auto;right:auto;will-change:auto}.ending-screen[data-reduced-motion='true'] .ending-credit-group{margin-top:24px}.ending-screen[data-reduced-motion='true'] .ending-credit-group:last-child{padding-bottom:0}
+body[data-ending='true'] :is(.game-hud,.boss-hud,.control-strip,.touch-controls,.interact-button,.scene-dialogue,.field-notice,#run-time){display:none}
+body[data-mode='travel'] :is(.control-strip,.touch-controls,.interact-button,.field-notice){visibility:hidden}
+@media(max-height:500px){.ending-screen[data-reduced-motion='true'] .ending-credit-group{margin-top:10px;font-size:15px}.ending-screen[data-reduced-motion='true'] .ending-credit-small{font-size:11px}.ending-screen[data-reduced-motion='true'] .ending-credit-small h3{margin-bottom:2px;font-size:10px}.ending-screen[data-reduced-motion='true'] .ending-wordmark{font-size:26px}.ending-controls{bottom:8px}.ending-card .ending-wordmark{margin-bottom:18px}.ending-actions{margin-top:24px}}
+@keyframes arrive{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:translateY(0)}}@keyframes clock-turn{to{transform:rotate(360deg)}}
 .play-screen { position: fixed; inset: 0; display: grid; place-items: center; background: #050b11; overflow: hidden; }
 .game-frame {
   position: relative;

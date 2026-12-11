@@ -1,6 +1,6 @@
 // BRASSBOUND physics. Matter handles contact, mass, friction and hinges;
 // the controller supplies a limited walking force and a unilateral cable.
-import { BossEncounter } from './game-boss.js?v=5.1.2';
+import { BossEncounter } from './game-boss.js?v=5.3.0';
 import { CombatSystem } from './game-combat.js?v=5.2.0';
 import { EnemyDirector } from './game-enemies.js?v=5.2.0';
 import { normaliseRunState } from './game-run.js?v=5.1.0';
@@ -559,6 +559,29 @@ export class PhysicsWorld {
     this.ridingLift = null;
     this.accumulator = 0;
     return this.getState();
+  }
+
+  arriveAtEntrance() {
+    if (!this.player || !this.engine) return null;
+    const body = this.player, feet = materialBounds(body);
+    // Chapter spawns intentionally start a little above the floor. Settle an
+    // arrival on its actual support before drawing a door at that support;
+    // neither the door nor the exiting character should float above the room.
+    const support = this.collidables.filter(item => item.isStatic && !item.isSensor
+      && item.bounds.min.x <= feet.min.x && item.bounds.max.x >= feet.max.x
+      && item.bounds.min.y >= feet.max.y - 2 && item.bounds.min.y <= feet.max.y + 100)
+      .sort((a, b) => a.bounds.min.y - b.bounds.min.y)[0];
+    if (!support) return null;
+    const floorY = support.bounds.min.y, feetOffset = feet.max.y - body.position.y;
+    this.clearInputState();
+    this.M.Body.setPosition(body, { x: body.position.x, y: floorY - feetOffset });
+    this.M.Body.setVelocity(body, { x: 0, y: 0 });
+    this.M.Body.setAngularVelocity(body, 0);
+    body.force.x = 0; body.force.y = 0; body.torque = 0;
+    this.grounded = true; this.coyote = PHYSICS.coyoteSeconds;
+    this.ignoreGroundUntil = 0; this.facing = 1; this.pushing = null;
+    this.accumulator = 0;
+    return { id: `${this.level.id}-entrance`, x: body.position.x - 48, y: floorY - 75, w: 94, h: 150 };
   }
 
   _tryInteract() {
