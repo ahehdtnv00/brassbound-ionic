@@ -22,7 +22,9 @@ function controls(w,s,memory={}){
   const lock=b.mechanisms.find(m=>m.kind==='feedLock'&&!m.charged),head=b.pistons.find(m=>['warning','dropping'].includes(m.state));
   goal=lock?.x??835;
   if(head)goal=head.targetX+(head.targetX<900?180:-180);
-  if(b.core.open){goal=b.core.x+(p.x<b.core.x?-65:65);attack=true;}
+  // This pilot deliberately takes the machinery route. The separate combat
+  // pilot below proves the new recovery route without operating machinery.
+  if(b.core.open&&(b.vulnerability.reason==='mechanism'||b.mechanisms.filter(m=>m.kind==='feedLock').every(m=>m.charged))){goal=b.core.x+(p.x<b.core.x?-65:65);attack=true;}
   if(b.pattern==='sweep'&&b.pistons.some(q=>q.state==='sweeping'&&Math.abs(p.x-q.x)<230)&&p.grounded)jump=true;
   if(b.pattern==='vent'&&b.attackState!=='recover'){
    const safe=[250,450,650,850,1050,1250,1450].filter(x=>b.steamJets.every(j=>Math.abs(j.x-x)>j.w/2+60));goal=safe.sort((a,c)=>Math.abs(a-p.x)-Math.abs(c-p.x))[0]??900;
@@ -63,7 +65,8 @@ function controls(w,s,memory={}){
  const incoming=s.combat.projectiles.some(q=>q.team==='enemy'&&q.reflectable&&Math.abs(q.x-p.x)<125&&Math.abs(q.y-p.y)<80&&(q.x-p.x)*q.vx<0);
  const shot=s.combat.projectiles.find(q=>q.team==='enemy'&&q.reflectable&&Math.abs(q.x-p.x)<190&&Math.abs(q.y-p.y)<110&&(q.x-p.x)*q.vx<0);
  move=Math.abs(goal-p.x)>12?Math.sign(goal-p.x):.001*Math.sign((shot?.x??b.core.x)-p.x);
- const parry=incoming&&s.combat.attackCooldown<.03;
+ const machineryReady=b.stage==='shell'?b.mechanisms.filter(m=>m.kind==='feedLock').every(m=>m.charged):b.stage==='heart'?b.mechanisms.some(m=>m.kind==='counterweight'&&m.latched):true;
+ const parry=incoming&&s.combat.attackCooldown<.03&&machineryReady;
  if(shot&&Math.abs(goal-p.x)<15)move=.001*Math.sign(shot.x-p.x);
  return {move,jump,dashPressed:dash,attack,attackPressed:parry,reel,interactPressed};
 }
@@ -135,7 +138,13 @@ test('a massive falling piston commits its warning lane and only materially stru
    impact=s.events.find(e=>e.type==='bossImpact');
   }
   close(head.targetX,target);assert.ok(moving);assert.ok(impact);assert.ok(impact.contactY>=619.5);
-  assert.deepEqual(world.boss.feedLocks.map(lock=>lock.charged),[true,false]);assert.equal(world.boss.core.open,false);assert.equal(world.boss.hp,6);
+  assert.deepEqual(world.boss.feedLocks.map(lock=>lock.charged),[true,false]);assert.equal(world.boss.core.open,true);assert.equal(world.boss.hp,6);
+  assert.equal(s.boss.vulnerability.reason,'mechanism');assert.equal(s.boss.vulnerability.budget,3);
+  assert.equal(s.boss.attackState,'recover');assert.equal(s.combat.projectiles.length,0,'breaking a real lock interrupts its shockwaves');
+  assert.equal(head.state,'retracting');assert.equal(head.body.isSensor,true);
+  close(head.body.bounds.max.y,impact.contactY,.1);
+  const contactCenter=head.body.position.y;advance(world,.08);
+  assert.ok(head.body.position.y<contactCenter&&head.body.position.y>head.homeY+200,'the interrupted head visibly retracts instead of teleporting to its parked position');
  }finally{world.destroy();}
 });
 
@@ -156,13 +165,14 @@ test('material floor impacts remain within 50ms of the score at 30/60/120Hz and 
  t.diagnostic(`Maximum physical impact error: ${(Math.max(...errors)*1000).toFixed(2)} ms.`);
 });
 
-test('melee, reflected cogs and E/W cannot bypass the two intact hydraulic feed locks',()=>{
+test('holding melee and E/W cannot damage closed armour before an attack recovery',()=>{
  for(const spawnX of [150,620,900,1180,1650]){
   const world=new PhysicsWorld(Matter,arena({spawn:{x:spawnX,y:564}}));try{
    world.interactNear();
-   for(let frame=0;frame<35*60&&!world.dead;frame++){
+   for(let frame=0;frame<60&&!world.dead;frame++){
     const s=world.getState();world.setGrapple(s.boss.core.x,s.boss.core.y);
-    world.update(1/60,{attack:true,attackPressed:frame%24===0,reel:1,dashPressed:frame===0,musicTime:world.time+1/60});
+    const after=world.update(1/60,{attack:true,attackPressed:frame%24===0,reel:1,dashPressed:frame===0,musicTime:world.time+1/60});
+    assert.equal(after.boss.core.open,false);assert.equal(after.rope,null);
    }
    assert.equal(world.boss.shellHp,6);assert.equal(world.boss.phase,1);assert.equal(world.boss.defeated,false);
   }finally{world.destroy();}
@@ -267,14 +277,14 @@ for(const difficulty of ['easy','normal'])test(`${difficulty}: a half-health pha
   assert.equal(world.boss.counterweight.latched,false,'the short vertical rope cannot complete this sideways pull');
   assert.ok(world.boss.counterweight.progress<.6);
   assert.equal(state.combat.hp,hp,'the reading position is reachable before taking a hit');
-  assert.match(state.boss.objective,/옆으로/);
+  assert.ok(state.anchors.some(anchor=>anchor.id===world.boss.counterweight.id),'the real movable conductor stays targetable without a tutorial sentence');
   for(let frame=0;frame<2*60&&!state.dead&&!world.boss.counterweight.latched;frame++){
    const weight=state.boss.mechanisms.find(item=>item.kind==='counterweight');
    if(!state.rope)world.setGrapple(weight.x,weight.y);
    state=world.update(1/60,{move:Math.abs(state.player.x-1000)>7?Math.sign(1000-state.player.x):0,reel:1,musicTime:world.time+1/60});
   }
   assert.equal(state.dead,false);
-  assert.equal(world.boss.counterweight.latched,true,'following the lateral instruction makes real tension reach the latch');
+  assert.equal(world.boss.counterweight.latched,true,'moving sideways makes real tension reach the latch');
   close(world.boss.counterweight.body.position.y,400,.1);
   assert.equal(world.boss.hp,8,'the pull operates the circuit, not boss HP');
   assert.equal(world.boss.relay.charged,false);
@@ -303,21 +313,29 @@ test('the relay rejects wrench blows and only a physically reflected cog complet
   // The rising held attack can parry briefly, but the isolated relay shot has
   // not launched yet. Subsequent held swings do not renew the reflection window.
   const blows=advance(world,.65,{attack:true,move:-.001,musicTime:undefined});
-  assert.equal(world.boss.relay.charged,false);assert.equal(world.boss.hp,8);
+  assert.equal(world.boss.relay.charged,false);
+  assert.ok(blows.some(event=>event.type==='armorHit'&&event.id===world.boss.relay.id),'real wrench contact is rejected by the relay itself');
+  const hpBeforeRelay=world.boss.hp;
   const result=play(world,s=>s.boss.mechanisms.some(m=>m.kind==='relay'&&m.charged));
   assert.equal(result.state.boss.mechanisms.find(m=>m.kind==='relay').charged,true);
   assert.ok(result.events.some(e=>e.type==='parry'));assert.ok(result.events.some(e=>e.type==='bossMechanism'&&e.kind==='relay'));
-  assert.equal(world.boss.hp,8);assert.equal(world.boss.core.open,true);
+  assert.equal(world.boss.hp,hpBeforeRelay,'charging the relay itself does not remove boss HP');assert.equal(world.boss.core.open,true);
  }finally{world.destroy();}
 });
 
-test('ascending carries the survivor onto a physically higher arena without phase healing',()=>{
+test('ascending brings the survivor onto the physically higher deck without phase healing',()=>{
  const world=new PhysicsWorld(Matter,arena({cinematics:LEVELS.find(level=>level.id==='engine').cinematics}));try{
-  const before=reach(world,'ascending'),hp=before.state.combat.hp,y=before.state.player.y;
+  const before=reach(world,'ascending'),hp=before.state.combat.hp,x=before.state.player.x,deckTop=world.boss.centralDeck.body.bounds.min.y;
   assert.equal(world.boss.arenaMode,'rooftop');assert.equal(world.inputLocked,true);
   const after=play(world,s=>s.boss.stage==='crown');
   assert.equal(after.state.combat.hp,hp);assert.equal(after.events.some(e=>e.type==='heal'),false);
-  close(world.boss.centralDeck.body.bounds.min.y,390,.1);assert.ok(y-after.state.player.y>120&&y-after.state.player.y<140);
+  close(world.boss.centralDeck.body.bounds.min.y,390,.1);close(deckTop-world.boss.centralDeck.body.bounds.min.y,130,.1);
+  // A legal last hit may now be a jumping counterattack. Check the final
+  // material sole and unchanged horizontal location, rather than assuming
+  // the player started this ascent standing exactly on the old deck.
+  const shape=world.player.parts.find(part=>part!==world.player&&!part.isSensor);
+  close(shape.bounds.max.y,world.boss.centralDeck.body.bounds.min.y,.2);close(after.state.player.x,x,.1);
+  assert.equal(world._standsOn(world.player,world.boss.centralDeck.body),true);
   assert.equal(after.state.player.grounded,true);assert.equal(after.state.boss.hp,6);assert.equal(after.state.boss.mechanisms.filter(m=>m.kind==='conductor').length,2);
  }finally{world.destroy();}
 });
