@@ -266,7 +266,7 @@ Object.assign(LEVELS[3], {
   levers: [{ ...lever('g4-lift-lever', 2510, 620, 125), label: '승강기 · 관문 동력', parentLiftId: 'g4-heart-lift', localOffset: { x: -70, y: -52 } }],
   plates: [{ id: 'g4-plate-a', x: 2820, y: 395, w: 140, h: 10, minMass: 4, requiredCount: 1 }, { id: 'g4-plate-b', x: 3020, y: 395, w: 140, h: 10, minMass: 4, requiredCount: 1 }],
   doors: [{ ...gate('g4-upper-gate', 3150, 390, 'g4-lift-lever'), plateIds: ['g4-plate-a', 'g4-plate-b'], requireAll: true, conditionMode: 'all' }],
-  puzzleClues: [{ id: 'g4-balance-clue', kind: 'weight', x: 2810, y: 225, plateIds: ['g4-plate-a', 'g4-plate-b'], requiredCount: 2, text: '두 저울에 하나씩' }],
+  puzzleClues: [{ id: 'g4-balance-clue', kind: 'weight', x: 2810, y: 225, plateIds: ['g4-plate-a', 'g4-plate-b'], requiredCount: 2 }],
   fragiles: bridge('g4-fragile', 3740, 4080, 620, .6),
   steamJets: [
     { id: 'g4-upper-steam', x: 3340, y: 410, w: 140, h: 120, period: 4.8, onFor: 1.3, phase: .2, direction: 'right', strength: 1400 },
@@ -299,7 +299,7 @@ const freight = {
   levers: [{ ...lever('fr-direction-lever', 400), label: '화물 운송 방향', glyph: '↔' }, lever('fr-lift-lever', 2310, 620, 125), lever('fr-gate-lever', 2760, 390)],
   doors: [{ id: 'fr-delivery-gate', x: 1330, y: 518, w: 48, h: 204, plateId: 'fr-delivery-plate', leverId: 'fr-direction-lever', conditionMode: 'all' }, gate('fr-upper-gate', 2910, 390, 'fr-gate-lever')],
   plates: [{ id: 'fr-delivery-plate', x: 1245, y: 625, w: 430, h: 10, minMass: 4, requiredCount: 1, doorId: 'fr-delivery-gate' }],
-  puzzleClues: [{ id: 'fr-direction-clue', kind: 'direction', x: 400, y: 465, leverId: 'fr-direction-lever', text: '화물을 오른쪽 저울로' }],
+  puzzleClues: [{ id: 'fr-direction-clue', kind: 'direction', x: 400, y: 465, leverId: 'fr-direction-lever' }],
   fragiles: bridge('fr-fragile', 4160, 4460, 620, .7), steamJets: [], hazards: [pit('fr-pit-a', 1490, 1730), pit('fr-bridge-pit', 4160, 4460), pit('fr-pit-b', 4620, 4870)],
   collectibles: [core('fr-core-a', 820, 465), core('fr-core-b', 1570, 440), core('fr-core-c', 2560, 300), core('fr-core-d', 2820, 290), core('fr-core-e', 3970, 480), core('fr-core-f', 4745, 430)],
   checkpoints: [checkpoint('fr-check-b', 1810), checkpoint('fr-check-e', 3370)],
@@ -399,7 +399,7 @@ const foundry = {
   hazards: [pit('fo-bridge-pit', 2400, 2800), pit('fo-cross-pit', 3120, 3460)],
   collectibles: [core('fo-core-a', 650, 480), core('fo-core-b', 1300, 300), core('fo-core-c', 2580, 450), core('fo-core-d', 3290, 435), core('fo-core-e', 4300, 315), core('fo-core-f', 4820, 490)],
   checkpoints: [checkpoint('fo-check-a', 1810, 470), checkpoint('fo-check-b', 3560)],
-  puzzleClues: [{ id: 'fo-loading-clue', kind: 'weight', x: 760, y: 430, plateId: 'fo-cargo-plate', requiredCount: 1, text: '주물을 상층 저울로' }],
+  puzzleClues: [{ id: 'fo-loading-clue', kind: 'weight', x: 760, y: 430, plateId: 'fo-cargo-plate', requiredCount: 1 }],
   exit: { id: 'fo-exit', x: 4880, y: 505, w: 94, h: 150 },
   tutorials: [{ x: 840, y: 465, text: '주물을 싣고 함께 올라가세요', kind: 'cargo' }, { x: 2260, y: 465, text: '증기가 멎을 때 진입 · 다리 위에서 멈추지 않기', kind: 'steam' }],
   scenery: [{ kind: 'gear', x: 310, y: 240, r: 175 }, { kind: 'pipe', x: 1780, y: 250, h: 350 }, { kind: 'pipe', x: 2390, y: 270, h: 360 }, { kind: 'gear', x: 3520, y: 235, r: 155 }, { kind: 'pipe', x: 4690, y: 265, h: 330 }],
@@ -425,7 +425,7 @@ const observatory = {
   hazards: [pit('ob-balance-pit', 660, 1080), pit('ob-ferry-pit', 1900, 2520), pit('ob-bridge-pit', 3520, 3860), pit('ob-pit-a', 4140, 4520), pit('ob-pit-b', 4750, 5100)],
   collectibles: [core('ob-core-a', 870, 420), core('ob-core-b', 1390, 490), core('ob-core-c', 2410, 450), core('ob-core-d', 3280, 510), core('ob-core-e', 4330, 435), core('ob-core-f', 4925, 425)],
   checkpoints: [checkpoint('ob-check-a', 1670), checkpoint('ob-check-b', 3330)],
-  puzzleClues: [{ id: 'ob-balance-clue', kind: 'weight', x: 870, y: 385, plateId: 'ob-balance-pad', requiredCount: 1, text: '추를 왼쪽에 남겨 균형 고정' }, { id: 'ob-cargo-clue', kind: 'direction', x: 1830, y: 460, text: '화물도 함께 건너갑니다' }],
+  puzzleClues: [{ id: 'ob-balance-clue', kind: 'weight', x: 870, y: 385, plateId: 'ob-balance-pad', requiredCount: 1 }],
   exit: { id: 'ob-exit', x: 5290, y: 545, w: 94, h: 150 },
   tutorials: [{ x: 510, y: 465, text: '추의 반대편으로 넘어가 왼쪽으로 미세요', kind: 'balance' }, { x: 2670, y: 465, text: '화물을 벨트 위로 끌어내리세요', kind: 'cargo' }],
   scenery: [{ kind: 'gear', x: 330, y: 220, r: 180 }, { kind: 'gear', x: 1590, y: 230, r: 160 }, { kind: 'pipe', x: 2720, y: 250, h: 350 }, { kind: 'gear', x: 4010, y: 190, r: 175 }, { kind: 'gear', x: 5220, y: 220, r: 185 }],
@@ -456,7 +456,7 @@ const defender = (id, kind, x, floorY = 620, extra = {}) => {
   return { id, kind, x, y: floorY - (kind === 'drone' || kind === 'observer' ? 125 : h / 2), floorY, ...top, ...extra };
 };
 const room = id => LEVELS.find(level => level.id === id);
-const plaque = (id, x, y, text, kind = 'combat') => ({ id, kind, x, y, text });
+const plaque = (id, x, y, kind = 'combat') => ({ id, kind, x, y });
 
 Object.assign(room('gatehouse'), {
   parTime: 155,
@@ -470,7 +470,7 @@ Object.assign(room('gatehouse'), {
 room('gatehouse').sections[0].hint = '왼쪽 클릭으로 가까운 방어기계를 해제하세요. 예고 뒤 돌진은 점프로 넘을 수 있습니다.';
 room('gatehouse').sections[1].hint = '주황 탄이 가까워질 때 클릭으로 되받아치세요. 레버는 가까이에서 F입니다.';
 room('gatehouse').tutorials.unshift({ x: 240, y: 448, text: 'J · Z 렌치     SHIFT · K 회피', kind: 'combat' });
-room('gatehouse').puzzleClues = [plaque('g1-protection-order', 180, 365, '보호명령: 모든 움직임을 금지한다.', 'story'), plaque('g1-reflect-clue', 1110, 430, '탄이 닿기 직전, 클릭')];
+room('gatehouse').puzzleClues = [];
 
 Object.assign(room('counterweight'), {
   parTime: 225,
@@ -485,7 +485,7 @@ Object.assign(room('counterweight'), {
 room('counterweight').props = room('counterweight').props.filter(prop => prop.id !== 'g2-weight-b');
 room('counterweight').sections[0].hint = '경비기계를 해제하면 추가 떨어집니다. 두 질량6 상자를 저울에 모아 목표10을 넘기세요.';
 room('counterweight').tutorials[0].text = '기계를 해제해 추를 되찾기 · 6 + 6 → 10';
-room('counterweight').puzzleClues = [{ ...plaque('g2-cargo-release-clue', 500, 425, '해제하면 추를 놓습니다. 무게는 직접 옮기세요.'), groupId: 'g2-weight-release', glyph: 'power' }];
+room('counterweight').puzzleClues = [{ ...plaque('g2-cargo-release-clue', 500, 425), groupId: 'g2-weight-release', glyph: 'power' }];
 
 Object.assign(room('pendulums'), {
   parTime: 235,
@@ -495,7 +495,7 @@ Object.assign(room('pendulums'), {
     defender('g3-bridge-turret', 'turret', 3730, 620, { activationX: 3630 }),
   ],
 });
-room('pendulums').puzzleClues = [plaque('g3-dive-clue', 260, 400, '조준선에서 비키고, 내려온 드론을 타격하세요.')];
+room('pendulums').puzzleClues = [];
 
 Object.assign(room('freight'), {
   parTime: 275,
@@ -517,7 +517,7 @@ Object.assign(room('freight').doors.find(door => door.id === 'fr-upper-gate'), {
 room('freight').sections[1].hint = '화물로 돌진을 막거나 탄을 되돌리면 장갑이 열립니다. 낮은 충격파는 점프로 넘으세요. 해제 뒤 승강기에 타면 출발합니다.';
 room('freight').tutorials.find(item => item.kind === 'lift').text = '운송반장 해제 → 자동 승강기';
 room('freight').powerLinks = [{ id: 'fr-motor-circuit', fromEnemyId: 'fr-warden', toDeviceId: 'fr-cargo-lift', groupId: 'fr-control-network', emblem: 'freight' }];
-room('freight').puzzleClues.push({ ...plaque('fr-control-clue', 1870, 405, '운송반장 해제 → 승강기 동력'), groupId: 'fr-control-network', glyph: 'power' }, plaque('fr-ram-clue', 2010, 455, '무거운 화물도 무기입니다.'));
+room('freight').puzzleClues.push({ ...plaque('fr-control-clue', 1870, 405), groupId: 'fr-control-network', glyph: 'power' });
 
 Object.assign(room('foundry'), {
   parTime: 295,
@@ -548,7 +548,7 @@ Object.assign(room('observatory'), {
 });
 Object.assign(room('observatory').doors.find(door => door.id === 'ob-cargo-gate'), { enemyGroupId: 'ob-control-network', conditionMode: 'all' });
 room('observatory').sections[1].hint = '화물을 저울에 남기고 감시기를 해제하세요. 반사탄으로 두 차폐 장치를 끄거나, 급강하 뒤 열린 핵을 타격합니다.';
-room('observatory').puzzleClues.push({ ...plaque('ob-observer-clue', 2820, 395, '화물의 무게 + 감시기 해제 → 관문'), groupId: 'ob-control-network', glyph: 'signal' }, plaque('ob-shared-core', 3320, 405, '모든 방어기계는 하나의 초침에 묶여 있다.', 'story'));
+room('observatory').puzzleClues.push({ ...plaque('ob-observer-clue', 2820, 395), groupId: 'ob-control-network', glyph: 'signal' });
 
 Object.assign(room('heart'), {
   parTime: 300,
@@ -560,7 +560,6 @@ Object.assign(room('heart'), {
     defender('g4-last-turret', 'turret', 4290, 620, { activationX: 4230 }),
   ],
 });
-room('heart').puzzleClues.push(plaque('g4-last-command', 4160, 420, '봉인을 벗기면, 명령을 내리는 초침이 남는다.', 'story'));
 
 Object.assign(room('engine'), {
   description: '유압 봉인을 파괴하고, 물리 도체추와 반사 중계기로 통제망을 끊으세요. 상부 접지판에서 최종명령을 멈춘 뒤 중앙 차단기를 내리면 도시의 시간이 다시 흐릅니다.',
@@ -683,7 +682,6 @@ Object.assign(room('freight'), {
 });
 Object.assign(room('freight').collectibles[4], { x: 3000, y: 385 });
 Object.assign(room('freight').collectibles[5], { x: 3210, y: 470 });
-room('freight').puzzleClues.find(item => item.id === 'fr-ram-clue').text = '상자 뒤에서 돌진을 막으세요.';
 
 finishChapter('foundry', 3750, 3650);
 Object.assign(room('foundry'), {
@@ -702,7 +700,7 @@ Object.assign(room('foundry'), {
 Object.assign(room('foundry').solids.find(item => item.id === 'fo-upper-workshop'), floor('fo-upper-workshop', 1080, 1300, 390));
 room('foundry').solids.push(floor('fo-cooling-tray', 1300, 1440, 480), floor('fo-workshop-right', 1440, 1700, 390));
 Object.assign(room('foundry').plates.find(item => item.id === 'fo-cargo-plate'), { x: 1370, y: 485, w: 140, label: '냉각틀' });
-Object.assign(room('foundry').puzzleClues.find(item => item.id === 'fo-loading-clue'), { x: 1370, y: 285, text: '주물은 아래 냉각틀로' });
+Object.assign(room('foundry').puzzleClues.find(item => item.id === 'fo-loading-clue'), { x: 1370, y: 285 });
 room('foundry').tutorials.find(item => item.kind === 'cargo').text = '주물을 싣고 위층으로';
 Object.assign(room('foundry').collectibles[4], { x: 3510, y: 500 });
 Object.assign(room('foundry').collectibles[5], { x: 3690, y: 515 });
@@ -734,7 +732,6 @@ delete boilerGate.sequenceLockId;
 boilerGate.pressureCircuitId = 'bo-pressure';
 Object.assign(room('boiler').puzzleClues.find(item => item.id === 'bo-valve-clue'), {
   kind: 'pressure', x: 2540, y: 400, pressureId: 'bo-pressure',
-  prompt: '유입은 채우고, 배기는 뺍니다. 안전 구간에서 배기를 닫고 동력을 보내세요.',
 });
 delete room('boiler').puzzleClues.find(item => item.id === 'bo-valve-clue').sequenceId;
 
@@ -750,7 +747,6 @@ Object.assign(room('observatory'), {
 });
 Object.assign(room('observatory').collectibles[4], { x: 3330, y: 470 });
 Object.assign(room('observatory').collectibles[5], { x: 3450, y: 470 });
-room('observatory').puzzleClues.find(item => item.id === 'ob-observer-clue').text = '급강하 회피 → 내려온 핵 타격';
 
 // The final allocation asks the player to divide three finite weights between
 // two circuits. One crate per scale is insufficient; 6 + 6 / 4 and 6 + 4 / 6
@@ -769,7 +765,7 @@ Object.assign(room('heart').plates[0], { x: 2850, w: 190, minMass: 10, requiredC
 Object.assign(room('heart').plates[1], { x: 3030, w: 130, minMass: 4, requiredCount: 1, label: '제어 회로 · 목표 4' });
 room('heart').props[2].y = 390 - room('heart').props[2].h / 2;
 Object.assign(room('heart').puzzleClues.find(item => item.id === 'g4-balance-clue'), {
-  x: 2925, y: 205, text: '필요한 무게를 두 회로에 남기세요.', requirements: ['10', '4'], requiredCount: 3,
+  x: 2925, y: 205, requirements: ['10', '4'], requiredCount: 3,
 });
 room('heart').sections[1] = section('남겨 둘 무게', 1970, 3740, '가진 추는 6·6·4, 목표는 10과 4입니다. 두 회로가 함께 이어지도록 배분하세요.');
 room('heart').tutorials.find(item => item.kind === 'lift').text = '세 추 · 두 회로 · 목표 10과 4';
@@ -790,43 +786,34 @@ for (const [id, [focus, signature, optional]] of Object.entries(chapterRoles)) {
   room(id).collectiblePurpose = '부품은 작업대에서 수리 키트·방호판·장갑 보강으로 교환합니다.';
 }
 
-// Conversations begin with the work in front of the characters. The foreman
-// follows orders, the observer watches the tool, and the core refuses repair.
+// Each exchange answers the immediate encounter: passage denied, damaged
+// guards, then the source of the order. The exposed hand has little left to say.
 // Combat instructions remain on the machinery and in its warning movements.
 room('freight').cinematics = {
   warden: { id: 'freight-intro', lines: [
-    { speaker: '운송반장', text: '거기 서. 승강기 안 돌아간다.' },
-    { speaker: '수리공', text: '어디가 고장인데?' },
-    { speaker: '운송반장', text: '멀쩡해. 내가 꺼 놨어.' },
-    { speaker: '수리공', text: '그럼 좀 켜 줘.' },
-    { speaker: '운송반장', text: '다시 켜란 말은 못 들었어.' },
-    { speaker: '수리공', text: '내가 올라가서 물어볼게.' },
-    { speaker: '운송반장', text: '물어볼 필요 없어. 돌아가.' },
+    { speaker: '운송반장', text: '승강기 꺼 놨어. 위로는 못 가.' },
+    { speaker: '수리공', text: '확인만 하고 내려올게.' },
+    { speaker: '운송반장', text: '아무도 올려보내지 말랬어. 돌아가.' },
   ] },
 };
 room('observatory').cinematics = {
   observer: { id: 'observatory-intro', lines: [
-    { speaker: '감시기', text: '여기까지 렌치를 들고 왔네.' },
-    { speaker: '수리공', text: '일하러 왔으니까.' },
-    { speaker: '감시기', text: '여기선 쓸 생각 마.' },
-    { speaker: '수리공', text: '그럼 저 문은 네가 열어 줘.' },
+    { speaker: '감시기', text: '아래 경비기들, 네가 부쉈지? 렌치 내려놔.' },
+    { speaker: '수리공', text: '먼저 덤빈 건 저쪽이야.' },
   ] },
 };
 room('engine').cinematics = {
   bossIntro: { id: 'engine-intro', lines: [
-    { speaker: '중앙기관', text: '수리공. 작업을 중지해라.' },
-    { speaker: '수리공', text: '여긴 아직 손도 안 댔어.' },
-    { speaker: '중앙기관', text: '아래층에서 한 일은 전부 보고받았다.' },
-    { speaker: '수리공', text: '그럼 문이 다 잠긴 것도 알겠네.' },
-    { speaker: '중앙기관', text: '내가 잠갔다. 열 생각은 없다.' },
-    { speaker: '수리공', text: '알았어. 내가 열게.' },
+    { speaker: '중앙기관', text: '운송반장과 감시기가 응답하지 않는다.' },
+    { speaker: '수리공', text: '올라오지 말라고 시킨 게 너야?' },
+    { speaker: '중앙기관', text: '통행을 막으라고 했다.' },
+    { speaker: '중앙기관', text: '돌아가라는 말도 들었을 텐데.' },
   ] },
   bossPhase2: { id: 'engine-phase-2', lines: [
-    { speaker: '초침', text: '그만! 거긴 건드리지 마.' },
-    { speaker: '수리공', text: '안에 네가 있었네.' },
+    { speaker: '초침', text: '잠깐. 거긴 건드리지 마!' },
   ] },
   bossPhase3: { id: 'engine-phase-3', lines: [
-    { speaker: '초침', text: '가까이 오지 마.' },
+    { speaker: '초침', text: '멈춰. 오지 마.' },
   ] },
 };
 export default LEVELS;

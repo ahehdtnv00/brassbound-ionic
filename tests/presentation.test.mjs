@@ -9,14 +9,16 @@ function stage() {
   return {r,calls};
 }
 
-test('a concealed sequence displays the supplied inference rule without printing the answer',()=>{
+test('a concealed sequence shows its two diagrammatic constraints without floating prose',()=>{
   const {r,calls}=stage(), glyphs=[];
-  const clue={kind:'sequence',x:300,y:450,sequenceId:'lock',order:['III','I','II'],concealOrder:true,prompt:'I보다 III가 먼저 · II는 마지막'};
+  const clue={kind:'sequence',x:300,y:450,sequenceId:'lock',order:['III','I','II'],concealOrder:true,orderingHints:{before:['III','I'],last:'II'},prompt:'I보다 III가 먼저 · II는 마지막'};
   r.setLevel({id:'rule',width:1600,height:900,spawn:{x:300,y:570},puzzleClues:[clue]});
   r._glyph=(...args)=>glyphs.push(args);
   r._puzzleClues({player:{x:300,y:570},sequenceLocks:[{id:'lock',progress:1,complete:false}],levers:[]});
-  assert.equal(glyphs.length,0,'the answer must not leak through the old order glyphs');
-  assert.ok(calls.some(call=>call[0]==='fillText'&&call[1]===clue.prompt),'a real readable rule accompanies the progress lights');
+  assert.deepEqual(glyphs.map(call=>call[0]),['III','right','I','II'],'the board shows a relative-order clue and the final slot, not a complete answer row');
+  assert.notEqual(glyphs[0][2],glyphs[3][2],'the last slot belongs to a separate row');
+  assert.ok(calls.filter(call=>call[0]==='strokeRect').length>=3,'empty slots make the last-item rule visible');
+  assert.equal(calls.some(call=>call[0]==='fillText'&&call[1]===clue.prompt),false,'the explanation no longer floats over the stage');
 });
 
 test('arrival cards appear once per area and revisiting a side room does not replay them',()=>{

@@ -2,6 +2,8 @@
 // The renderer never modifies physics state. All object centres, angles and
 // cable endpoints come directly from PhysicsWorld.getState().
 import { getPlayerPose, solveLimb, PLAYER_BOOT, PLAYER_SOLE_OFFSET } from './game-player-motion.js?v=5.2.0';
+import { sampleDoorTransit } from './game-transitions.js?v=5.3.0';
+import { getEndingFrame, renderEnding } from './game-ending.js?v=5.3.0';
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const TAU = Math.PI * 2;
 const GOLD = '#d7b778';
@@ -265,6 +267,9 @@ export class GameRenderer {
     this.arrivalSeen = new Set();
     this.arrival = null;
     this.cinematicShot = null;
+    this.doorShot = null;
+    this.doorTransit = null;
+    this.arrivalDoor = null;
     this.resize();
   }
 
@@ -314,6 +319,9 @@ export class GameRenderer {
     this.arrivalSeen.add(guidanceKey);
     this.arrival = firstArrival && !level?.boss ? { age: 0, name: level.name || '', objective: level.arrival || level.objective || '' } : null;
     this.cinematicShot = null;
+    this.doorShot = null;
+    this.doorTransit = null;
+    this.arrivalDoor = null;
     this.camera.zoom = 1;
     const spawn = level?.spawn || { x: 130, y: 564 };
     this.camera.x = spawn.x - this.width * .34;
@@ -381,11 +389,22 @@ export class GameRenderer {
   }
 
   draw(state, dt = 0, options = {}) {
+    if (options.ending) {
+      this.lastState = state;
+      this.reducedMotion = !!options.reducedMotion;
+      const ending = options.ending.scene ? options.ending : getEndingFrame(options.ending.elapsed || 0, { reducedMotion: this.reducedMotion });
+      renderEnding(this, ending);
+      return;
+    }
     if (!state?.player || !this.level) return;
     this.lastState = state;
     this.reducedMotion = !!options.reducedMotion;
     const playing = (options.mode || 'playing') === 'playing';
     const pipeTransit = this._pipeTransitPose(state, options.pipeTransit);
+    const doorTransit = sampleDoorTransit(options.doorTransit);
+    this.doorTransit = doorTransit;
+    if (doorTransit?.stage === 'exit') this.arrivalDoor = { ...doorTransit.door };
+    if (!doorTransit) this.doorShot = null;
     const step = clamp(Number.isFinite(dt) ? dt : 0, 0, .08);
     const animationStep = playing || options.mode === 'dying' ? step : 0;
     this.deathClock = state.dead ? this.deathClock + step : 0;
@@ -395,11 +414,11 @@ export class GameRenderer {
     this.runDistance += Math.abs(state.player.vx) * animationStep;
     this._bossEffects(state.boss, animationStep);
     this._combatEffects(state, animationStep);
-    this._follow(state.player, step);
+    if (doorTransit) this._followDoor(doorTransit); else this._follow(state.player, step);
     const cinematic = this._stagedCinematic();
     const boss = this._cinematicBoss(state.boss);
     this.shakeAmount *= Math.exp(-18 * step);
-    const shaken = this.reducedMotion || cinematic ? 0 : this.shakeAmount;
+    const shaken = this.reducedMotion || cinematic || doorTransit ? 0 : this.shakeAmount;
     const shakeX = Math.sin(this.clock * 93) * shaken;
     const shakeY = Math.cos(this.clock * 71) * shaken * .55;
     const ctx = this.ctx;
@@ -437,6 +456,7 @@ export class GameRenderer {
     this._conveyorWiring(state);
     this._powerWiring(state);
     for (const door of state.doors || []) this._door(door);
+    if (this.arrivalDoor) this._presentationDoor(this.arrivalDoor, doorTransit?.stage === 'exit' ? doorTransit.open : 1);
     this._exit(state);
     for (const checkpoint of this.level.checkpoints || []) this._checkpoint(checkpoint, state);
     for (const plate of state.plates || []) this._plate(plate);
@@ -447,13 +467,15 @@ export class GameRenderer {
     for (const enemy of state.enemies || []) this._enemy(getCinematicActor(enemy, cinematic, state.player, this.reducedMotion));
     for (const portal of state.portals || []) this._portal(portal, playing);
     for (const reward of state.rewardPickups || []) this._reward(reward);
-    if (!cinematic) this._puzzleClues(state);
+    if (!cinematic && !doorTransit) this._puzzleClues(state);
     for (const lever of state.levers || []) if (lever.kind !== 'bossValve') this._lever(lever, state.player, playing && !cinematic, state);
     this._bossNodes(boss);
     for (const jet of steamJets) this._steamJet(jet, animationStep);
     for (const anchor of state.anchors || []) if (anchor.kind !== 'bossCore' && anchor.kind !== 'bossMechanism') this._anchor(anchor, state);
     for (const core of state.collectibles || []) if (!core.collected) this._core(core);
-    if (pipeTransit) {
+    if (doorTransit) {
+      this._doorTraveller(doorTransit);
+    } else if (pipeTransit) {
       this._pipeTraveller(pipeTransit);
     } else {
       this._rope(state.rope);
@@ -466,20 +488,54 @@ export class GameRenderer {
       if (!state.dead && !cinematic) this._wrench(state.player, state.combat?.attack);
     }
     this._projectiles(state.combat?.projectiles || []);
-    if (!cinematic) {
+    if (!cinematic && !doorTransit) {
       this._enemyWarnings(state.enemies || []);
       this._enemyWeakPoints(state.enemies || []);
       this._bossWarnings(state.boss);
       this._guidedHints(state, playing);
     }
     this._particles(animationStep);
-    if (playing && !cinematic && options.pointer) this._aim(options.pointer, state, options.aimTarget);
+    if (playing && !cinematic && !doorTransit && options.pointer) this._aim(options.pointer, state, options.aimTarget);
     ctx.restore();
     this._atmosphere();
-    this._chapterArrival(state);
-    this._encounterName(state);
-    this._cinematicFrame();
+    if (!doorTransit) {
+      this._chapterArrival(state);
+      this._encounterName(state);
+      this._cinematicFrame();
+    }
     if (pipeTransit) this._pipeFade(pipeTransit);
+    if (doorTransit?.fade > 0) {
+      ctx.fillStyle = `rgba(7,15,21,${doorTransit.fade})`; ctx.fillRect(0, 0, this.width, this.height);
+    }
+  }
+
+  _followDoor(transit) {
+    const key = `${transit.stage}:${transit.door.id || ''}:${transit.door.x}:${transit.door.y}`;
+    if (this.doorShot?.key !== key) this.doorShot = { key, from: { ...this.camera } };
+    const targetX = clamp((transit.fromX + transit.door.x) / 2 - this.width * .46, 0, Math.max(0, this.level.width - this.width));
+    const targetY = clamp(transit.floorY - 620, 0, 180);
+    const blend = this.reducedMotion ? 0 : smooth(transit.progress / .42);
+    this.camera.x = mix(this.doorShot.from.x, targetX, blend);
+    this.camera.y = mix(this.doorShot.from.y, targetY, blend);
+    this.camera.zoom = mix(this.doorShot.from.zoom || 1, 1, blend);
+    this._clampCamera();
+  }
+
+  _doorTraveller(transit) {
+    const { actor, door } = transit, ctx = this.ctx;
+    const player = { x: actor.x, y: actor.y, w: 36, h: 50, grounded: true, vx: actor.facing * actor.speed, vy: 0, facing: actor.facing, pipeTransit: true };
+    const pose = getPlayerPose(player, { time: transit.elapsed, distance: actor.distance, pushing: null });
+    pose.frame = actor.walking ? [1, 2, 3, 4][Math.floor(actor.distance / 29) % 4] : 0;
+    ctx.save();
+    if (actor.clipped) { ctx.beginPath(); ctx.rect(door.x - door.w * .33, door.y - door.h / 2 + 25, door.w * .66, door.h - 25); ctx.clip(); }
+    ctx.translate(actor.x, actor.floorY); ctx.scale(actor.scale * actor.widthScale, actor.scale); ctx.translate(-actor.x, -actor.floorY);
+    this._player(player, null, false, 1, pose);
+    ctx.restore();
+    if (actor.clipped) {
+      ctx.fillStyle = `rgba(7,16,22,${actor.shade})`;
+      ctx.fillRect(door.x - door.w * .33, door.y - door.h / 2 + 25, door.w * .66, door.h - 25);
+      this._presentationDoor(door, transit.open, true);
+    }
   }
 
   _clampCamera() {
@@ -1368,14 +1424,6 @@ export class GameRenderer {
     return { ...placed, shifted: Math.abs(placed.x - prompt.x) > 1, pipeBounds, playerBounds };
   }
 
-  _captionCoversPipePrompt(bounds, state) {
-    if (this.guidanceCue && !['portal', 'portal-jump'].includes(this.guidanceCue.id)) return false;
-    return (state?.portals || []).some(portal => {
-      const prompt = this._pipePrompt(portal, state);
-      return prompt && [prompt, prompt.pipeBounds, prompt.playerBounds].filter(Boolean).some(item => rectsOverlap(bounds, item, 4));
-    });
-  }
-
   _pipeApproach(portal, player) {
     if (!player?.grounded) return null;
     const g = this._pipeGeometry(portal), branch = portal.branch || {}, foot = player.y + player.h / 2;
@@ -1766,8 +1814,21 @@ export class GameRenderer {
           return lever?.glyph || lever?.label || '?';
         });
         if (!order.length) continue;
-        const width = Math.max(90, order.length * 34 + 22);
-        this._cluePanel(clue.x, clue.y, width, clue.concealOrder ? 28 : 48, lock?.failed ? 'error' : lock?.complete ? 'ready' : '');
+        const hints = clue.concealOrder && clue.orderingHints;
+        const width = hints ? 136 : Math.max(90, order.length * 34 + 22);
+        this._cluePanel(clue.x, clue.y, width, hints ? 88 : clue.concealOrder ? 28 : 48, lock?.failed ? 'error' : lock?.complete ? 'ready' : '');
+        if (hints) {
+          const color = '#ddcca3';
+          this._glyph(hints.before?.[0], clue.x - 31, clue.y - 23, 16, color);
+          this._glyph('right', clue.x, clue.y - 23, 12, '#9d8c65');
+          this._glyph(hints.before?.[1], clue.x + 31, clue.y - 23, 16, color);
+          this.ctx.fillStyle = '#6c654e'; this.ctx.fillRect(clue.x - 53, clue.y - 7, 106, 1);
+          for (let i = 0; i < order.length; i++) {
+            const x = clue.x + (i - (order.length - 1) / 2) * 30;
+            this.ctx.strokeStyle = '#737864'; this.ctx.lineWidth = 1; this.ctx.strokeRect(x - 10, clue.y + 3, 20, 21);
+            if (i === order.length - 1) this._glyph(hints.last, x, clue.y + 13, 15, color);
+          }
+        }
         const start = clue.x - (order.length - 1) * 17;
         for (let i = 0; i < order.length; i++) {
           if (!clue.concealOrder) {
@@ -1775,7 +1836,7 @@ export class GameRenderer {
             if (i < order.length - 1) this._glyph('right', start + i * 34 + 17, clue.y - 2, 9, '#877d59');
           }
           this.ctx.fillStyle = i < (lock?.progress || 0) || lock?.complete ? '#abd9b8' : lock?.failed ? '#b87358' : '#49564b';
-          this.ctx.fillRect(start + i * 34 - 4, clue.y + (clue.concealOrder ? -2 : 12), 8, 4);
+          this.ctx.fillRect(start + i * 34 - 4, clue.y + (hints ? 32 : clue.concealOrder ? -2 : 12), 8, 4);
         }
       } else if (clue.kind === 'pressure') {
         const circuit = (state.pressureCircuits || []).find(item => item.id === clue.pressureId);
@@ -1791,7 +1852,6 @@ export class GameRenderer {
         const linked = clue.plateId ? (state.plates || []).filter(item => item.id === clue.plateId) : clue.plateIds ? (state.plates || []).filter(item => clue.plateIds.includes(item.id)) : (state.plates || []);
         if (linked.some(item => item.balanceBeamId)) {
           this._balanceSign(clue.x, clue.y, linked.some(item => item.active));
-          this._clueCaption(clue, state);
           continue;
         }
         const filled = linked.length === 1 ? Math.floor(clamp(linked[0].weight / linked[0].minMass, 0, 1) * count + .001) : linked.filter(item => item.active).length;
@@ -1814,21 +1874,7 @@ export class GameRenderer {
         ctx.beginPath(); ctx.moveTo(clue.x, clue.y + 29); ctx.lineTo(clue.x, clue.y + 45); ctx.lineTo(clue.x + 28, clue.y + 45); ctx.stroke();
         ctx.strokeStyle = restored ? '#9cbd92' : '#795f42'; ctx.lineWidth = 1; ctx.stroke();
       }
-      this._clueCaption(clue, state);
     }
-  }
-
-  _clueCaption(clue, state) {
-    const text = clue.prompt || clue.text;
-    if (!text || !state.player || Math.abs(state.player.x - clue.x) > (['sequence', 'pressure'].includes(clue.kind) ? 430 : 260) || Math.abs(state.player.y - clue.y) > 300) return;
-    // On short displays this duplicate paragraph would be clamped over the
-    // gauge. The panel itself already names the current fault and next action.
-    if (clue.kind === 'pressure' && this._displayScale() > 1.5) return;
-    // Only the nearest written notice speaks. Nearby props retain their small
-    // symbols so a workshop never turns into a stack of floating paragraphs.
-    const nearest = (this.level.puzzleClues || []).filter(item => item.prompt || item.text).sort((a, b) => Math.abs(a.x - state.player.x) - Math.abs(b.x - state.player.x))[0];
-    if (nearest && nearest !== clue) return;
-    this._worldCaption(text, clue.x, clue.y - (clue.kind === 'pressure' ? 84 * this._displayScale() : clue.concealOrder ? 38 : 48), { color: '#e3d8bc', pipeState: state });
   }
 
   _pressureControl(clue, circuit, state) {
@@ -1873,7 +1919,7 @@ export class GameRenderer {
     ctx.restore();
   }
 
-  _worldCaption(text, x, y, { color = '#e3d8bc', force = false, pipeState = null } = {}) {
+  _worldCaption(text, x, y, { color = '#e3d8bc', force = false } = {}) {
     if (this.lastState?.cinematic) return;
     const ctx = this.ctx, scale = this._displayScale(), font = 12 * scale;
     const available = Math.min(this.width - 36 * scale, 470 * scale);
@@ -1889,9 +1935,6 @@ export class GameRenderer {
     const shown = lines.slice(0, 3), width = Math.min(available, Math.max(...shown.map(measure), 20 * scale) + 24 * scale), height = shown.length * 18 * scale + 12 * scale;
     x = clamp(x, this.camera.x + width / 2 + 14 * scale, this.camera.x + this.width - width / 2 - 14 * scale);
     y = clamp(y, this.camera.y + (this.touchControls ? 132 : 100) * scale + height / 2, this.camera.y + this.height - (this.touchControls ? 140 : 70) * scale - height / 2);
-    // Only a caption whose final wrapped/clamped box covers a usable pipe
-    // instruction is omitted. The puzzle panel and numeric goals stay drawn.
-    if (pipeState && this._captionCoversPipePrompt({ x, y, w: width, h: height }, pipeState)) { ctx.restore(); return; }
     ctx.fillStyle = '#0b1b22eb'; ctx.fillRect(x - width / 2, y - height / 2, width, height);
     ctx.fillStyle = force ? '#7b9d85' : '#8e7d56'; ctx.fillRect(x - width / 2, y - height / 2, 2, height);
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = color;
@@ -3190,36 +3233,42 @@ export class GameRenderer {
   _exit(state) {
     const exit = this.level.exit;
     if (!exit || !this._visible(exit.x, exit.y, 200, 230)) return;
-    const ctx = this.ctx;
-    const bottom = exit.y + exit.h / 2;
     const locked = state.boss && !state.boss.defeated;
-    this._glow(exit.x, exit.y + 9, 104, locked ? 'rgba(144,110,58,.06)' : 'rgba(140,222,201,.18)');
-    const light = ctx.createLinearGradient(0, bottom - exit.h, 0, bottom);
-    light.addColorStop(0, locked ? 'rgba(24,33,34,.92)' : 'rgba(145,213,191,.23)');
-    light.addColorStop(.65, locked ? 'rgba(24,33,34,.92)' : 'rgba(93,157,146,.12)');
-    light.addColorStop(1, locked ? 'rgba(45,47,36,.92)' : 'rgba(176,226,201,.34)');
-    ctx.fillStyle = light;
-    ctx.fillRect(exit.x - 31, bottom - exit.h + 26, 62, exit.h - 26);
-    ctx.fillStyle = locked ? '#8b7552' : '#aacdb3';
-    ctx.fillRect(exit.x - 30, bottom - 3, 60, 3);
-    if (locked) {
-      for (let x = exit.x - 26; x < exit.x + 30; x += 11) {
-        ctx.fillStyle = '#5e5c46'; ctx.fillRect(x, bottom - exit.h + 28, 3, exit.h - 31);
-      }
-      ctx.fillStyle = '#ad8e5d'; ctx.fillRect(exit.x - 30, bottom - exit.h * .46, 60, 6);
+    this._presentationDoor(exit, locked ? 0 : this.doorTransit?.stage === 'enter' ? this.doorTransit.open : .28, false, locked);
+  }
+
+  _presentationDoor(door, opening = 1, frontOnly = false, locked = false) {
+    const ctx = this.ctx, w = door.w || 94, h = door.h || 150;
+    const bottom = door.y + h / 2, top = bottom - h + 25, inner = w * .66, left = door.x - inner / 2;
+    const open = clamp(opening, 0, 1), panelWidth = inner * .5 * (1 - open);
+    ctx.save();
+    if (!frontOnly) {
+      const depth = ctx.createLinearGradient(0, top, 0, bottom);
+      depth.addColorStop(0, '#08151c'); depth.addColorStop(.8, '#162b30'); depth.addColorStop(1, '#698275');
+      ctx.fillStyle = depth; ctx.fillRect(left, top, inner, bottom - top);
+      ctx.strokeStyle = '#3d5553'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(left, bottom); ctx.lineTo(door.x - inner * .2, bottom - 15);
+      ctx.lineTo(door.x + inner * .2, bottom - 15); ctx.lineTo(left + inner, bottom); ctx.stroke();
     }
-    this._object(5, exit.x, bottom - (exit.h + 6) / 2, exit.w + 22, exit.h + 6);
-    ctx.fillStyle = locked ? '#b99d65' : '#d4efd4';
-    ctx.fillRect(exit.x - 3, bottom - exit.h + 15, 6, 6);
-    if (!this.reducedMotion && !locked) {
-      for (let i = 0; i < 5; i++) {
-        const y = bottom - ((this.clock * 15 + i * 29) % (exit.h - 26));
-        ctx.globalAlpha = .2 + .16 * Math.sin(i + this.clock);
-        ctx.fillStyle = '#d2edcd';
-        ctx.fillRect(exit.x - 18 + i * 9, y, 2, 3);
+    if (panelWidth > .1) {
+      for (const side of [-1, 1]) {
+        const x = side < 0 ? left : left + inner - panelWidth;
+        ctx.fillStyle = '#263b3d'; ctx.fillRect(x, top, panelWidth, bottom - top);
+        ctx.fillStyle = '#536158'; ctx.fillRect(side < 0 ? x + panelWidth - 3 : x, top, 3, bottom - top);
+        ctx.fillStyle = '#9f8d5d';
+        for (let y = top + 12; y < bottom - 6; y += 31) ctx.fillRect(side < 0 ? x + panelWidth - 5 : x + 3, y, 2, 2);
       }
-      ctx.globalAlpha = 1;
     }
+    if (ready(this.assets.objects) && this.assets.objectsMeta?.cellFrames?.[5]) {
+      this._object(5, door.x, bottom - (h + 6) / 2, w + 22, h + 6);
+    } else {
+      ctx.fillStyle = '#7e704e'; ctx.fillRect(door.x - w / 2, bottom - h, w, 20);
+      ctx.fillRect(door.x - w / 2, bottom - h + 20, (w - inner) / 2, h - 20);
+      ctx.fillRect(door.x + inner / 2, bottom - h + 20, (w - inner) / 2, h - 20);
+    }
+    ctx.fillStyle = locked ? '#a78c5d' : '#d3e1b6'; ctx.fillRect(door.x - 3, bottom - h + 15, 6, 6);
+    ctx.fillStyle = '#9eac88'; ctx.fillRect(left, bottom - 3, inner, 3);
+    ctx.restore();
   }
 
   _repairerPart(name, start, end = null, options = {}) {
@@ -3288,15 +3337,16 @@ export class GameRenderer {
   }
 
   _articulatedPlayer(player, rope, dead, opacity = 1, poseOverride = null) {
-    const ctx = this.ctx, attack = opacity === 1 ? this.lastState?.combat?.attack : null;
-    const pose = this._playerJointPose(player, rope, attack, opacity === 1);
+    const presented = !!poseOverride && typeof poseOverride === 'object';
+    const ctx = this.ctx, attack = !presented && opacity === 1 ? this.lastState?.combat?.attack : null;
+    const pose = presented ? poseOverride : this._playerJointPose(player, rope, attack, opacity === 1);
     const groundedDeath = dead && player.grounded && !['pit', 'fall'].includes(this.lastState?.death?.source);
     const corpseLift = groundedDeath ? Math.max(0, this._repairerMeshBottom(pose) - PLAYER_SOLE_OFFSET) : 0;
     const foot = player.y + (groundedDeath ? PLAYER_SOLE_OFFSET : player.h / 2);
     if (player.grounded && opacity === 1 && !player.pipeTransit) {
       ctx.fillStyle = 'rgba(3,9,13,.42)'; ctx.beginPath(); ctx.ellipse(player.x, foot + 1, 18, 3, 0, 0, TAU); ctx.fill();
     }
-    const protectedPlayer = !player.pipeTransit && (this.lastState?.combat?.invulnerableFor > 0 || this.lastState?.boss?.invulnerable) && !this.lastState?.inputLocked && !this.lastState?.boss?.inputLocked && !this.reducedMotion;
+    const protectedPlayer = !presented && !player.pipeTransit && (this.lastState?.combat?.invulnerableFor > 0 || this.lastState?.boss?.invulnerable) && !this.lastState?.inputLocked && !this.lastState?.boss?.inputLocked && !this.reducedMotion;
     ctx.save(); ctx.translate(player.x, player.y - corpseLift); ctx.scale(pose.facing, 1);
     ctx.globalAlpha *= opacity * (dead ? .64 : protectedPlayer && Math.floor(this.clock * 8) % 2 ? .5 : 1);
     const leg = (limb, rear) => {
@@ -3335,6 +3385,8 @@ export class GameRenderer {
         ctx.save(); ctx.translate(launcher.muzzle.x, launcher.muzzle.y); ctx.rotate(launcher.angle);
         ctx.fillStyle = '#e8d4a5'; ctx.fillRect(0, -1, 6 * (1 - cast / .085), 2); ctx.restore();
       }
+    } else if (pose.presentationTool) {
+      this._repairerPart('wrench', pose.presentationTool.from, pose.presentationTool.to);
     } else if (!attack && !dead) {
       const hand = pose.arms[1].end;
       const stowed = pose.pushing?.weight || 0;
@@ -3397,7 +3449,8 @@ export class GameRenderer {
   }
 
   _player(player, rope, dead, opacity = 1, poseOverride = null) {
-    if (!this._visible(player.x, player.y, 100, 120)) return;
+    const presented = !!poseOverride && typeof poseOverride === 'object';
+    if (!presented && !this._visible(player.x, player.y, 100, 120)) return;
     if (ready(this.assets.repairerRig) && this.assets.repairerRigMeta?.parts) {
       this._articulatedPlayer(player, rope, dead, opacity, poseOverride);
       return;
@@ -3408,7 +3461,7 @@ export class GameRenderer {
     if (rope) frameIndex = 7;
     else if (!player.grounded) frameIndex = player.vy < -25 ? 5 : 6;
     else if (Math.abs(player.vx) > 24) frameIndex = [1, 2, 3, 4][Math.floor(this.runDistance / 29) % 4];
-    if (poseOverride !== null) frameIndex = poseOverride;
+    if (poseOverride !== null) frameIndex = presented ? poseOverride.frame ?? 0 : poseOverride;
     const frame = this.assets.repairerMeta?.cellFrames?.[frameIndex];
     const foot = player.y + player.h / 2;
     if (player.grounded && opacity === 1 && !player.pipeTransit) {
@@ -3421,7 +3474,7 @@ export class GameRenderer {
       const scale = 65 / 386;
       ctx.save();
       ctx.translate(Math.round(player.x), Math.round(foot));
-      if (!this.reducedMotion && opacity === 1 && !dead && !player.pipeTransit) {
+      if (!presented && !this.reducedMotion && opacity === 1 && !dead && !player.pipeTransit) {
         const land = this.playerMotion.land, recoil = this.playerMotion.recoil;
         const attack = this.lastState?.combat?.attack;
         const windup = attack && attack.progress < .2 ? Math.sin(attack.progress / .2 * Math.PI) : 0;
@@ -3431,7 +3484,7 @@ export class GameRenderer {
         ctx.scale(1 + land * .045, 1 - land * .07);
       }
       ctx.scale(player.facing < 0 ? -1 : 1, 1);
-      const protectedPlayer = !player.pipeTransit && (this.lastState?.combat?.invulnerableFor > 0 || this.lastState?.boss?.invulnerable) && !this.lastState?.inputLocked && !this.lastState?.boss?.inputLocked && !this.reducedMotion;
+      const protectedPlayer = !presented && !player.pipeTransit && (this.lastState?.combat?.invulnerableFor > 0 || this.lastState?.boss?.invulnerable) && !this.lastState?.inputLocked && !this.lastState?.boss?.inputLocked && !this.reducedMotion;
       ctx.globalAlpha *= opacity * (dead ? .64 : protectedPlayer && Math.floor(this.clock * 8) % 2 ? .5 : 1);
       ctx.drawImage(image, sx, sy, sw, sh, -222 * scale, -baseline * scale, sw * scale, sh * scale);
       ctx.restore();

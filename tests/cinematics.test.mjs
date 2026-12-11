@@ -33,7 +33,7 @@ function skipScene(world) {
   return result;
 }
 
-test('the freight arrival leads to seven player-advanced lines and a separate release', () => {
+test('the freight arrival leads to three player-advanced lines and a separate release', () => {
   const world = new PhysicsWorld(Matter, room());
   try {
     const first = startScene(world);
@@ -47,7 +47,7 @@ test('the freight arrival leads to seven player-advanced lines and a separate re
     const waited = advance(world, 12, { move: 1, jump: true, attack: true, dash: true }).state;
     assert.equal(waited.cinematic.stage, 'dialogue');
     assert.equal(waited.cinematic.lineIndex, 0, 'reading never auto-advances a line');
-    assert.equal(waited.cinematic.lineCount, 7);
+    assert.equal(waited.cinematic.lineCount, 3);
     assert.equal(waited.cinematic.text, level('freight').cinematics.warden.lines[0].text);
     assert.deepEqual({ x: waited.player.x, y: waited.player.y, time: world.time }, at);
     assert.equal(waited.inputLocked, true);
@@ -55,11 +55,13 @@ test('the freight arrival leads to seven player-advanced lines and a separate re
     assert.equal(world.killPlayer('pit'), false);
     assert.equal(waited.combat.hp, 5);
     assert.equal(world.setGrapple(550, 320), false);
-    for (let index = 0; index < 7; index++) {
+    const lines = level('freight').cinematics.warden.lines;
+    for (let index = 0; index < lines.length; index++) {
       assert.equal(world.getState().cinematic.lineIndex, index);
+      assert.equal(world.getState().cinematic.text, lines[index].text);
       assert.equal(world.advanceCinematic(), true);
       assert.equal(world.advanceCinematic(), false, 'one press cannot erase two lines');
-      if (index < 6) advance(world, .18);
+      if (index < lines.length - 1) advance(world, .18);
     }
     assert.equal(world.getState().cinematic.stage, 'release');
     advance(world, .3);
@@ -89,7 +91,7 @@ test('an airborne or attached arrival stays controllable until the player lands 
     world.releaseGrapple();
     const started = startScene(world);
     assert.equal(started.cinematic.kind, 'observer');
-    assert.equal(started.cinematic.lineCount, 4);
+    assert.equal(started.cinematic.lineCount, 2);
     assert.equal(started.player.grounded, true);
     assert.equal(started.rope, null);
     assert.equal(started.dead, false);
@@ -181,7 +183,9 @@ test('the final introduction waits for dialogue and resets a fair warning clock 
   const world = new PhysicsWorld(Matter, level('engine'));
   try {
     assert.equal(world.inputLocked, false, 'the initial fall can settle before the scene locks input');
-    assert.equal(startScene(world).cinematic.id, 'engine-intro');
+    const intro = startScene(world).cinematic;
+    assert.equal(intro.id, 'engine-intro');
+    assert.equal(intro.lineCount, 4);
     advance(world, 25, { musicTime: 140 });
     assert.equal(world.boss.stage, 'intro');
     assert.equal(world.getState().cinematic.lineIndex, 0);
@@ -206,6 +210,7 @@ test('phase dialogue follows the physical arena change and retries preserve the 
       assert.equal(before.boss.inputLocked, true);
       const transformed = advance(world, 8, {}, state => !!state.cinematic).state;
       assert.equal(transformed.cinematic?.id, `engine-phase-${phase}`);
+      assert.equal(transformed.cinematic.lineCount, 1);
       assert.equal(transformed.boss.phase, phase);
       assert.equal(transformed.player.grounded, true);
       assert.ok(world.time - began >= (phase === 2 ? 2.4 : 2.8));
@@ -215,7 +220,11 @@ test('phase dialogue follows the physical arena change and retries preserve the 
       advance(world, 10, { attack: true, dash: true });
       assert.equal(world.boss.hp, world.boss.maxHp);
       assert.equal(world.combat.hp, hp);
-      skipScene(world);
+      assert.equal(world.advanceCinematic(), true, 'the single warning completes through the normal advance action');
+      assert.equal(world.getState().cinematic.stage, 'release');
+      const released = advance(world, .6, {}, state => !state.cinematic);
+      assert.equal(released.state.cinematic, null);
+      assert.equal(released.state.inputLocked, false);
       const run = JSON.parse(JSON.stringify(world.exportRunState()));
       assert.equal(run.bossProgress.engine, phase);
       assert.ok(run.seenCinematics.includes(`engine-phase-${phase}`));

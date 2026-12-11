@@ -142,7 +142,7 @@ test('a collected part stops displacing the pipe cue, and the cue still points t
   assert.equal(renderer._pipePrompt(portal, state).x, branch.landingX, 'empty space retains the ordinary anchor');
 });
 
-test('only an overlapping clue caption yields to a pipe instruction; the machine panel remains', () => {
+test('puzzle panels remain without floating explanatory captions, near a pipe or elsewhere', () => {
   const { renderer, operations, state } = make();
   const clue = { id: 'flow', kind: 'direction', x: 500, y: 430, text: '화물을 오른쪽으로' };
   renderer.setLevel({ id: 'caption', width: 1600, height: 900, spawn: state.player, puzzleClues: [clue] });
@@ -150,25 +150,25 @@ test('only an overlapping clue caption yields to a pipe instruction; the machine
   renderer._cluePanel = (...args) => operations.push(['panel', ...args]);
   renderer._puzzleClues(state);
   assert.ok(operations.some(op => op[0] === 'panel'), 'the machine symbol still renders');
-  assert.equal(operations.some(op => op[0] === 'fillText' && op[1] === clue.text), false, 'the caption cannot cover the usable entry label');
+  assert.equal(operations.some(op => op[0] === 'fillText' && op[1] === clue.text), false);
   operations.length = 0; clue.x = 350;
   renderer._puzzleClues(state);
-  assert.ok(operations.some(op => op[0] === 'fillText' && op[1] === clue.text), 'nearby but non-overlapping information is preserved');
+  assert.equal(operations.some(op => op[0] === 'fillText' && op[1] === clue.text), false, 'prose is absent away from the pipe as well');
+  assert.ok(operations.some(op => op[0] === 'panel'), 'the functional symbol remains');
   operations.length = 0; clue.x = 500; state.portals[0].inRange = false; state.player.grounded = false;
   renderer._puzzleClues(state);
-  assert.ok(operations.some(op => op[0] === 'fillText' && op[1] === clue.text), 'an unavailable pipe does not suppress an otherwise useful caption');
+  assert.equal(operations.some(op => op[0] === 'fillText' && op[1] === clue.text), false);
 });
 
-test('caption priority checks the final wrapped viewport position on a narrow screen', () => {
+test('numeric machine targets remain readable on a narrow screen', () => {
   const { renderer, operations, state } = make(390, 844);
   renderer.setLevel({ id: 'narrow-caption', width: 1600, height: 900, spawn: state.player });
   renderer.lastState = state; renderer.snapTo(state.player);
-  const text = '아래 화물을 오른쪽으로 옮겨 다음 장치를 가동하세요';
-  renderer._worldCaption(text, 730, 381);
-  assert.ok(operations.some(op => op[0] === 'fillText'), 'the distant anchor is clamped into this small viewport');
-  operations.length = 0;
-  renderer._worldCaption(text, 730, 381, { pipeState: state });
-  assert.equal(operations.some(op => op[0] === 'fillText'), false, 'the wrapped box would cover the entry instruction after clamping');
+  const text = '6 / 10 · 4 / 4';
+  renderer._worldCaption(text, 730, 381, { force: true });
+  const label = operations.find(op => op[0] === 'fillText');
+  assert.equal(label?.[1],text,'removing prose must not remove load/target values');
+  assert.ok(label[2] >= renderer.camera.x && label[2] <= renderer.camera.x + renderer.width, 'the target stays in the viewport');
 });
 
 test('short-screen pipe and first-tutorial instructions retain 12 CSS pixel text', () => {

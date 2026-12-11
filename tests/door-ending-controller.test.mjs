@@ -1,0 +1,196 @@
+// Real controller functions and Matter worlds, with a small DOM fixture for
+// focus/visibility. These are transition regressions, not browser playthroughs.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+import Matter from 'matter-js';
+import { PhysicsWorld, PHYSICS } from '../game-physics.js';
+import { LEVELS } from '../levels.js';
+import { normaliseRunState } from '../game-run.js';
+import { sampleDoorTransit, DOOR_DURATIONS } from '../game-transitions.js';
+import { getEndingFrame, ENDING_CREDITS_START, ENDING_DURATION, ENDING_REPAIR_CUES } from '../game-ending.js';
+
+const source = readFileSync(new URL('../game.js', import.meta.url), 'utf8');
+function section(start, end) {
+  const from = source.indexOf(start), to = source.indexOf(end, from);
+  assert.ok(from >= 0 && to > from, `Controller boundary: ${start}`);
+  return source.slice(from, to);
+}
+const controller = [
+  section('function setMode(', 'function refreshDifficulty('),
+  section('function disposeWorlds()', 'function enterBonus('),
+  section('function pause()', 'function openChapters('),
+  section('function hudText(', 'function updateCinematic('),
+].join('\n');
+const resourceRun = normaliseRunState({ hp: 2.5, maxHp: 5, parts: 9, repairKits: 2, capacitors: 1, difficulty: 'hard', purchases: 3, claimedParts: ['g1-core-a'], seenCinematics: ['freight-guardian'], bossProgress: { engine: 2 } });
+const plain = value => JSON.parse(JSON.stringify(value));
+
+function fixture({ index = 0, practice = false } = {}) {
+  let context;
+  const elements = new Map(), calls = [];
+  const element = id => {
+    const attributes = new Map(), classes = new Set();
+    return {
+      id, hidden: false, disabled: false, inert: false, textContent: '', dataset: {}, style: {},
+      classList: { add: name => classes.add(name), remove: name => classes.delete(name), contains: name => classes.has(name), toggle(name, on) { if (on) classes.add(name); else classes.delete(name); } },
+      getAttribute: name => attributes.get(name), setAttribute: (name, value) => attributes.set(name, value),
+      hasPointerCapture: () => false, releasePointerCapture() {},
+      focus() { context.document.activeElement = this; },
+    };
+  };
+  const get = id => { if (!elements.has(id)) elements.set(id, element(id)); return elements.get(id); };
+  const world = new PhysicsWorld(Matter, LEVELS[index], { runState: resourceRun });
+  const save = { records: {}, difficulty: 'normal', current: 0, currentId: LEVELS[0].id, journey: { levelId: LEVELS[0].id, runState: plain(resourceRun), checkpoint: null, elapsed: 12 } };
+  context = {
+    world, state: world.getState(), mode: 'playing', pausedMode: 'playing', chapterIndex: index, practiceMode: practice,
+    save, elapsed: 18.5, lastEvent: 0, lastHud: '', sectionIndex: 0, previousFrame: 0, nextAutoAim: 0,
+    pipeTransit: null, doorTransit: null, endingFrame: null, endingElapsed: 0, endingScene: '',
+    roomParent: null, pendingRoom: null, roomWorlds: new Map(), noticeUntil: 0, workshopSignature: '',
+    keys: new Set(), touchPointers: new Map(), touchQueueOwners: new Map(),
+    pointer: null, pointerClient: null, primaryPointer: null, attackPointer: null, grappleSource: null,
+    jumpQueued: false, interactQueued: false, pipeQueued: false, attackQueued: false, queuedAttackFacing: null, dashQueued: false, repairQueued: false,
+    reducedMotion: false, screens: ['loading', 'title', 'play', 'pause', 'ending'],
+    PHYSICS, LEVELS, LAST_CHAPTER: LEVELS.length - 1, PhysicsWorld, normaliseRunState,
+    sampleDoorTransit, getEndingFrame, ENDING_CREDITS_START, ENDING_DURATION, ENDING_REPAIR_CUES,
+    document: { body: { dataset: {} }, hidden: false, activeElement: null, querySelectorAll: () => [] },
+    window: { Matter }, canvas: get('game'), $: get,
+    requestAnimationFrame: fn => fn(), performance: { now: () => 1500 },
+    renderer: { resize() {}, resetGuidance() {}, setLevel() {}, snapTo() {} },
+    audio: { setAmbiencePaused() {}, setPaused() {}, unlock() {}, metalHit: () => calls.push('wrench'), checkpoint: () => calls.push('clock') },
+    music: { setScene() {}, setPaused() {}, unlock() {}, restart: scene => calls.push(`music:${scene}`) },
+    updateHud() {}, persist: () => calls.push('save'), calls,
+  };
+  vm.createContext(context); vm.runInContext(controller, context);
+  context.destroy = () => context.disposeWorlds();
+  return context;
+}
+
+test('all authored chapter entrances meet a solid floor and preserve carried resources', () => {
+  for (const level of LEVELS) {
+    const world = new PhysicsWorld(Matter, level, { runState: resourceRun });
+    try {
+      const before = world.exportRunState(), door = world.arriveAtEntrance();
+      assert.ok(door, level.id);
+      const feet = Math.max(...world.player.parts.slice(1).filter(part => !part.isSensor).map(part => part.bounds.max.y));
+      assert.ok(Math.abs(feet - (door.y + door.h / 2)) < .01, `${level.id}: feet and doorway share the floor`);
+      assert.equal(world.grounded, true);
+      assert.equal(world.player.velocity.x, 0); assert.equal(world.player.velocity.y, 0);
+      const position = { ...world.player.position };
+      world.update(1 / 120, {});
+      assert.ok(Math.abs(world.player.position.y - position.y) < 1, `${level.id}: no falling correction after emergence`);
+      assert.deepEqual(world.exportRunState(), before, `${level.id}: no reward/heal/save changes`);
+    } finally { world.destroy(); }
+  }
+});
+
+test('a departure swaps chapters once, then finishes emergence with the same HP and supplies', () => {
+  const c = fixture();
+  try {
+    const carried = plain(c.world.exportRunState());
+    c.world.won = true;
+    c.finishChapter();
+    assert.equal(c.mode, 'travel'); assert.equal(c.doorTransit.stage, 'enter');
+    const records = plain(c.save.records);
+    c.finishChapter();
+    assert.deepEqual(plain(c.save.records), records);
+    c.advanceDoorTravel(DOOR_DURATIONS.enter - .02);
+    assert.equal(c.chapterIndex, 0);
+    c.advanceDoorTravel(.02);
+    assert.equal(c.chapterIndex, 1); assert.equal(c.doorTransit.stage, 'exit');
+    assert.equal(c.save.journey.levelId, LEVELS[1].id);
+    assert.deepEqual(plain(c.world.exportRunState()), carried);
+    const arrival = { ...c.state.player };
+    c.keys.add('KeyD'); c.attackQueued = true;
+    c.advanceDoorTravel(DOOR_DURATIONS.exit + .001);
+    assert.equal(c.mode, 'playing'); assert.equal(c.doorTransit, null);
+    assert.equal(c.keys.size, 0); assert.equal(c.attackQueued, false);
+    assert.equal(c.state.player.x, arrival.x); assert.equal(c.state.player.y, arrival.y);
+    assert.deepEqual(plain(c.world.exportRunState()), carried);
+  } finally { c.destroy(); }
+});
+
+test('pausing or hiding either doorway leg freezes its clock and disables checkpoint rewind', () => {
+  const c = fixture();
+  try {
+    c.world.won = true; c.finishChapter(); c.advanceDoorTravel(.45);
+    const before = c.doorTransit.elapsed;
+    c.pause(); c.advanceDoorTravel(10);
+    assert.equal(c.mode, 'paused'); assert.equal(c.doorTransit.elapsed, before);
+    assert.equal(c.$('restart-button').disabled, true); assert.equal(c.$('pause-workshop-button').disabled, true);
+    c.checkpointReset(); assert.equal(c.mode, 'paused');
+    c.resume(); assert.equal(c.mode, 'travel');
+    c.document.hidden = true; c.advanceDoorTravel(10);
+    assert.equal(c.doorTransit.elapsed, before);
+    c.document.hidden = false; c.advanceDoorTravel(1);
+    assert.equal(c.doorTransit.stage, 'exit');
+    c.advanceDoorTravel(.3); c.pause();
+    const exitBefore = c.doorTransit.elapsed;
+    c.advanceDoorTravel(10); assert.equal(c.doorTransit.elapsed, exitBefore);
+    c.resume(); c.advanceDoorTravel(1); assert.equal(c.mode, 'playing');
+  } finally { c.destroy(); }
+});
+
+test('a practice departure leaves the campaign checkpoint and resources unchanged', () => {
+  const c = fixture({ practice: true, index: 3 });
+  try {
+    const journey = plain(c.save.journey), current = c.save.currentId;
+    c.world.won = true; c.finishChapter(); c.advanceDoorTravel(2); c.advanceDoorTravel(1);
+    assert.equal(c.practiceMode, true); assert.equal(c.chapterIndex, 4);
+    assert.deepEqual(plain(c.save.journey), journey); assert.equal(c.save.currentId, current);
+  } finally { c.destroy(); }
+});
+
+test('the last doorway opens the wordless epilogue and a replay cannot restore a completed campaign', () => {
+  const c = fixture({ index: LEVELS.length - 1 });
+  try {
+    c.world.won = true; c.finishChapter();
+    assert.equal(c.save.journey, null);
+    c.advanceDoorTravel(2);
+    assert.equal(c.mode, 'ending'); assert.equal(c.doorTransit, null);
+    assert.equal(c.endingFrame.scene, 'tower');
+    assert.equal(c.$('ending-credits').hidden, true); assert.equal(c.$('ending-card').hidden, true);
+    const finishedSave = plain(c.save);
+    c.skipEnding(); assert.equal(c.endingElapsed, ENDING_CREDITS_START);
+    assert.equal(c.$('ending-credits').hidden, false);
+    c.skipEnding(); assert.equal(c.endingFrame.complete, true);
+    assert.equal(c.$('ending-card').hidden, false); assert.equal(c.$('ending-controls').hidden, true);
+    assert.equal(c.document.activeElement.id, 'ending-home');
+    assert.equal(c.calls.filter(call => call === 'wrench' || call === 'clock').length, 0, 'skipping does not pile up sound cues');
+    c.ending(); assert.equal(c.endingFrame.scene, 'tower');
+    assert.deepEqual(plain(c.save), finishedSave);
+  } finally { c.destroy(); }
+});
+
+test('ending pause freezes animation and repair sounds, then resumes at the same frame', () => {
+  const c = fixture({ index: LEVELS.length - 1, practice: true });
+  try {
+    const saveBefore = plain(c.save);
+    c.ending(); c.advanceEnding(14);
+    assert.equal(c.endingFrame.scene, 'repair');
+    c.pause(); c.advanceEnding(30);
+    assert.equal(c.endingElapsed, 14);
+    c.resume(); assert.equal(c.mode, 'ending');
+    c.advanceEnding(.3); assert.equal(c.calls.filter(call => call === 'wrench').length, 1);
+    c.document.hidden = true; c.advanceEnding(30); assert.equal(c.endingElapsed, 14.3);
+    c.document.hidden = false; c.advanceEnding(4);
+    assert.equal(c.calls.filter(call => call === 'wrench').length, 3);
+    assert.equal(c.calls.filter(call => call === 'clock').length, 1);
+    c.advanceEnding(30); c.advanceEnding(30);
+    assert.equal(c.endingElapsed, ENDING_DURATION); assert.equal(c.endingFrame.complete, true);
+    assert.equal(c.calls.filter(call => call === 'clock').length, 1);
+    assert.deepEqual(plain(c.save), saveBefore);
+  } finally { c.destroy(); }
+});
+
+test('reduced motion keeps all credit text stationary and remains skippable', () => {
+  const c = fixture();
+  try {
+    c.reducedMotion = true; c.ending(); c.skipEnding();
+    assert.equal(c.$('ending-roll').style.transform, 'none');
+    assert.equal(c.$('ending-screen').dataset.reducedMotion, 'true');
+    c.advanceEnding(4);
+    assert.equal(c.$('ending-roll').style.transform, 'none');
+    c.skipEnding(); assert.equal(c.endingFrame.complete, true);
+  } finally { c.destroy(); }
+});

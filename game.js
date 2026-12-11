@@ -1,17 +1,18 @@
-import { PhysicsWorld, PHYSICS } from './game-physics.js?v=5.2.2';
-import { GameRenderer } from './game-renderer.js?v=5.2.3';
+import { PhysicsWorld, PHYSICS } from './game-physics.js?v=5.3.0';
+import { GameRenderer } from './game-renderer.js?v=5.3.0';
 import { GameAudio } from './game-audio.js?v=5.1.0';
 import { GameMusic } from './game-music.js?v=5.1.0';
-import { LEVELS } from './levels.js?v=5.2.3';
-import { BONUS_ROOMS } from './bonus-rooms.js?v=5.1.0';
+import { LEVELS } from './levels.js?v=5.3.0';
+import { BONUS_ROOMS } from './bonus-rooms.js?v=5.3.0';
 import { normaliseRunState } from './game-run.js?v=5.1.0';
 import { normaliseDifficulty } from './game-difficulty.js?v=5.1.0';
+import { sampleDoorTransit } from './game-transitions.js?v=5.3.0';
+import { getEndingFrame, ENDING_CREDITS_START, ENDING_DURATION, ENDING_REPAIR_CUES } from './game-ending.js?v=5.3.0';
 
 const $ = id => document.getElementById(id);
 const canvas = $('game');
 const storageKey = 'brassbound.records.v5';
 const LAST_CHAPTER = LEVELS.length - 1;
-const TOTAL_CORES = LEVELS.reduce((total, level) => total + level.collectibles.length, 0);
 let reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const coarsePointer = matchMedia('(pointer: coarse)');
 const bound = (value, low, high) => Math.max(low, Math.min(high, value));
@@ -59,7 +60,7 @@ let renderer, world, state;
 let mode = 'loading', chapterIndex = 0, elapsed = 0, lastEvent = 0;
 let previousFrame = 0, lastHud = '', nextAutoAim = 0;
 let lastTimingSample = 0;
-let respawnAt = 0, travelAt = 0;
+let respawnAt = 0;
 let pointer = null, pointerClient = null, primaryPointer = null, grappleSource = null, jumpQueued = false, interactQueued = false;
 let attackQueued = false, dashQueued = false;
 let queuedAttackFacing = null;
@@ -67,6 +68,7 @@ let attackPointer = null;
 let sectionIndex = -1, hurtUntil = 0;
 let repairQueued = false, pipeQueued = false, practiceMode = false, roomParent = null, pendingRoom = null;
 let pipeTransit = null, pausedMode = 'playing';
+let doorTransit = null, endingElapsed = 0, endingFrame = null, endingScene = '';
 let noticeUntil = 0, workshopSignature = '';
 let cinematicKey = '';
 const roomWorlds = new Map();
@@ -79,24 +81,26 @@ const screens = ['loading', 'title', 'play', 'pause', 'ending'];
 function setMode(next) {
   mode = next;
   document.body.dataset.mode = next;
+  const inEnding = next === 'ending' || (next === 'paused' && pausedMode === 'ending');
+  document.body.dataset.ending = String(inEnding);
   const playVisible = ['playing', 'paused', 'dying', 'travel', 'passage', 'ending'].includes(next);
   for (const screen of screens) $(screen + '-screen').hidden = screen === 'play' ? !playVisible : !(
     (screen === 'pause' && next === 'paused') || screen === next
   );
-  $('play-screen').inert = next === 'paused';
+  $('play-screen').inert = next === 'paused' || next === 'ending';
   if (playVisible) requestAnimationFrame(() => renderer?.resize());
   audio.setAmbiencePaused(['dying', 'travel', 'passage', 'ending'].includes(next));
   if (next === 'paused') {
-    $('pause-location').textContent = world?.level.name || '';
-    $('restart-button').disabled = !!state?.inputLocked;
-    $('pause-workshop-button').disabled = !!state?.inputLocked;
+    $('pause-location').textContent = inEnding ? (endingFrame?.scene === 'credits' ? '제작진' : '에필로그') : world?.level.name || '';
+    $('restart-button').disabled = pausedMode !== 'playing' || !!state?.inputLocked;
+    $('pause-workshop-button').disabled = pausedMode !== 'playing' || !!state?.inputLocked;
     storeJourney();
   }
   syncMusic();
 }
 
 function syncMusic() {
-  const scene = mode === 'title' ? 'title' : mode === 'ending' || state?.boss?.defeated ? 'ending' : LEVELS[chapterIndex].music || 'explore';
+  const scene = mode === 'title' ? 'title' : mode === 'ending' || (mode === 'paused' && pausedMode === 'ending') || state?.boss?.defeated ? 'ending' : LEVELS[chapterIndex].music || 'explore';
   music.setScene(scene);
   music.setPaused(document.hidden || mode === 'paused' || mode === 'loading');
 }
@@ -126,13 +130,6 @@ function clearInputs() {
 
 function announce(message) {
   $('game-toast').textContent = message;
-}
-
-function showNotice(message, duration = 2600) {
-  $('field-notice').textContent = message;
-  $('field-notice').classList.add('visible');
-  noticeUntil = performance.now() + duration;
-  announce(message);
 }
 
 function clearNotice() {
@@ -211,7 +208,7 @@ function renderWorkshop() {
 }
 
 function openWorkshop() {
-  if (!['playing', 'paused'].includes(mode) || state?.inputLocked) return;
+  if (!['playing', 'paused'].includes(mode) || state?.inputLocked || (mode === 'paused' && pausedMode !== 'playing')) return;
   if (mode === 'playing') pause();
   renderWorkshop();
   $('workshop-dialog').showModal();
@@ -247,10 +244,11 @@ function disposeWorlds() {
   roomWorlds.clear();
   roomParent?.world.destroy();
   roomParent = null; pendingRoom = null; pipeTransit = null;
+  doorTransit = null; endingFrame = null; endingElapsed = 0; endingScene = '';
   world?.destroy();
 }
 
-function startChapter(index, { runState, practice = false, resumeSave = false } = {}) {
+function startChapter(index, { runState, practice = false, resumeSave = false, arrival = false } = {}) {
   if (!renderer || !LEVELS[index]) return;
   clearInputs();
   document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close());
@@ -263,6 +261,7 @@ function startChapter(index, { runState, practice = false, resumeSave = false } 
   const entry = normaliseRunState({ ...resources, difficulty: resources?.difficulty || save.difficulty });
   world = new PhysicsWorld(window.Matter, level, { runState: entry, difficulty: entry.difficulty });
   if (savedJourney?.checkpoint) world.restoreCheckpoint(savedJourney.checkpoint);
+  const arrivalDoor = arrival ? world.arriveAtEntrance() : null;
   state = world.getState();
   lastEvent = 0;
   lastHud = '';
@@ -291,7 +290,10 @@ function startChapter(index, { runState, practice = false, resumeSave = false } 
   $('field-notice').classList.remove('visible');
   workshopSignature = ''; $('workshop-message').textContent = '';
   nextAutoAim = 0;
-  setMode('playing');
+  if (arrivalDoor) {
+    doorTransit = sampleDoorTransit({ stage: 'exit', elapsed: 0, door: arrivalDoor, fromX: state.player.x, fromY: state.player.y, facing: 1 });
+    setMode('travel');
+  } else setMode('playing');
   canvas.focus({ preventScroll: true });
   updateHud();
 }
@@ -384,7 +386,7 @@ function advancePipeTravel(dt) {
 }
 
 function pause() {
-  if (mode !== 'playing' && mode !== 'passage') return;
+  if (!['playing', 'passage', 'travel', 'ending'].includes(mode)) return;
   pausedMode = mode;
   world?.clearInputState?.();
   // Keep an attached cable while paused, but never leave a held input running.
@@ -419,13 +421,13 @@ function resume() {
   music.unlock();
   grappleSource = world?.rope ? 'auto' : null;
   previousFrame = performance.now();
-  setMode(pausedMode === 'passage' && pipeTransit ? 'passage' : 'playing');
-  canvas.focus({ preventScroll: true });
-  if (world?.rope) announce('매달린 줄을 유지했습니다.');
+  const next = pausedMode === 'passage' && pipeTransit ? 'passage' : pausedMode === 'travel' && doorTransit ? 'travel' : pausedMode === 'ending' ? 'ending' : 'playing';
+  setMode(next);
+  (next === 'ending' ? $(endingFrame?.complete ? 'ending-home' : 'ending-skip') : canvas).focus({ preventScroll: true });
 }
 
 function checkpointReset() {
-  if (!world) return;
+  if (!world || mode === 'travel' || mode === 'ending' || (mode === 'paused' && pausedMode !== 'playing')) return;
   const died = world.dead;
   pipeTransit = null; pendingRoom = null;
   clearInputs();
@@ -446,6 +448,7 @@ function checkpointReset() {
 }
 
 function finishChapter() {
+  if (doorTransit || mode !== 'playing') return;
   const level = LEVELS[chapterIndex];
   const cores = state.collected.length;
   const prior = save.records[level.id];
@@ -457,17 +460,85 @@ function finishChapter() {
   }
   persist();
   clearInputs();
-  travelAt = performance.now() + 800;
+  clearNotice();
+  doorTransit = sampleDoorTransit({ stage: 'enter', elapsed: 0, door: { ...level.exit }, fromX: state.player.x, fromY: state.player.y, facing: state.player.facing });
   setMode('travel');
-  announce(chapterIndex === LAST_CHAPTER ? '도시의 통제가 해제됐습니다.' : '다음 구역으로 이동합니다.');
+}
+
+function advanceDoorTravel(dt) {
+  if (mode !== 'travel' || !doorTransit || document.hidden) return;
+  doorTransit = sampleDoorTransit({ ...doorTransit, elapsed: doorTransit.elapsed + Math.max(0, dt) });
+  if (!doorTransit.complete) return;
+  if (doorTransit.stage === 'enter') {
+    if (chapterIndex === LAST_CHAPTER) ending();
+    else startChapter(chapterIndex + 1, { runState: world.exportRunState(), practice: practiceMode, arrival: true });
+  } else {
+    doorTransit = null;
+    clearInputs();
+    world.combat.grantInvulnerability(.45);
+    state = world.getState();
+    setMode('playing');
+    canvas.focus({ preventScroll: true });
+  }
 }
 
 function ending() {
-  const total = LEVELS.reduce((sum, level) => sum + (save.records[level.id]?.cores || 0), 0);
-  $('ending-cores').textContent = `${total} / ${TOTAL_CORES}`;
+  clearInputs(); clearNotice();
+  doorTransit = null;
+  endingElapsed = 0; endingScene = '';
+  endingFrame = getEndingFrame(0, { reducedMotion });
+  music.restart('title');
   music.unlock();
   setMode('ending');
-  $('ending-replay').focus({ preventScroll: true });
+  updateEnding();
+  $('ending-skip').focus({ preventScroll: true });
+}
+
+function updateEnding() {
+  endingFrame = getEndingFrame(endingElapsed, { reducedMotion });
+  const credits = endingFrame.scene === 'credits', done = endingFrame.complete;
+  hudHidden('ending-credits', !credits);
+  hudHidden('ending-card', !done);
+  hudHidden('ending-controls', done);
+  hudData($('ending-screen'), 'reducedMotion', reducedMotion);
+  hudData($('ending-screen'), 'scene', endingFrame.scene);
+  const scroll = Number((endingFrame.creditsProgress * 100).toFixed(3));
+  hudTransform('ending-roll', reducedMotion ? 'none' : `translate3d(0, calc(-${scroll}svh - ${scroll}%), 0)`);
+  hudAttribute('ending-skip', 'aria-label', credits ? '크레딧 건너뛰기' : '이야기 건너뛰고 크레딧 보기');
+  if (endingScene !== endingFrame.scene) {
+    endingScene = endingFrame.scene;
+    const descriptions = {
+      tower: '시계탑의 기관이 멈춥니다.',
+      dawn: '수리공이 새벽 거리로 나옵니다.',
+      repair: '수리공이 작업대에서 작은 시계를 고칩니다.',
+      city: '시계를 고친 수리공이 거리로 걸어갑니다.',
+      credits: 'Ionic Studio에서 제작. 강서준/Joy K 제작.',
+      done: '엔딩이 끝났습니다.',
+    };
+    hudText('ending-description', descriptions[endingScene] || '');
+    if (done) $('ending-home').focus({ preventScroll: true });
+  }
+}
+
+function advanceEnding(dt) {
+  if (mode !== 'ending' || document.hidden || endingFrame?.complete) return;
+  const before = endingElapsed;
+  endingElapsed = Math.min(ENDING_DURATION, endingElapsed + Math.max(0, dt));
+  // These cues follow the same clock as the repairer's wrench and the repaired
+  // clock. Skipping a scene never plays all of its sounds at once.
+  for (const turn of ENDING_REPAIR_CUES.turns) {
+    const at = 11 + turn;
+    if (before < at && endingElapsed >= at) audio.metalHit();
+  }
+  const restart = 11 + ENDING_REPAIR_CUES.restart;
+  if (before < restart && endingElapsed >= restart) audio.checkpoint();
+  updateEnding();
+}
+
+function skipEnding() {
+  if (mode !== 'ending' || endingFrame?.complete) return;
+  endingElapsed = endingElapsed < ENDING_CREDITS_START ? ENDING_CREDITS_START : ENDING_DURATION;
+  updateEnding();
 }
 
 function openChapters() {
@@ -666,7 +737,7 @@ function updateHud() {
     hudAttribute('boss-health', 'aria-valuemax', threat.maxHp);
     hudAttribute('boss-health', 'aria-label', `${threat.name || threat.label || '기관'} 내구도`);
     hudText('boss-phase', threat.defeated ? '정지' : state.boss ? (threat.phaseLabel || `${threat.phase} / 3`) : (threat.phase === 2 ? '과부하' : ''));
-    hudText('boss-hint', threat.defeated ? '' : threat.cue?.action || threat.objective || (threat.vulnerable || threat.vulnerability?.open ? '장갑이 열렸습니다. 지금 공격하세요.' : ''));
+    hudText('boss-hint', threat.defeated ? '' : threat.cue?.title || threat.hint || (threat.vulnerable || threat.vulnerability?.open ? '장갑 개방' : ''));
     hudData($('boss-hud'), 'cue', threat.cue?.tone || '');
     hudClass($('boss-hud'), 'core-open', !!(threat.vulnerable || threat.vulnerability?.open || threat.core?.open));
     hudData($('boss-hud'), 'form', threat.stage || 'guardian');
@@ -718,6 +789,8 @@ function updateHud() {
     enemyTops: (state.enemies || []).map(enemy => `${enemy.id}:${enemy.topArmor || ''}`).join(','),
     attachedLevers: (state.levers || []).filter(lever => lever.parentLiftId).map(lever => `${lever.id}:${Math.round(lever.x)},${Math.round(lever.y)}`).join(','),
     pipeStage: pipeTransit?.stage || '', pipeProgress: pipeTransit ? Number(pipeTransit.progress.toFixed(3)) : '',
+    doorStage: doorTransit?.stage || '', doorProgress: doorTransit ? Number(doorTransit.progress.toFixed(3)) : '',
+    endingScene: endingFrame?.scene || '', endingElapsed: endingFrame ? Number(endingElapsed.toFixed(3)) : '',
     pipeReady: (state.portals || []).find(portal => portal.inRange)?.id || '',
   };
   for (const [key, value] of Object.entries(readout)) hudData(canvas, key, value);
@@ -749,7 +822,6 @@ function processEvents(now) {
       case 'ropeBlocked': audio.release(); grappleSource = null; break;
       case 'collect':
         audio.collect(state.collected.length); renderer.burst(event.x, event.y, '#a8e4cf', 14, .75); storeJourney();
-        if ((state.combat?.inventory.parts || 0) === 3) showNotice('부품 3개. 정비에서 수리 키트를 만들 수 있습니다.');
         break;
       case 'checkpoint':
         audio.checkpoint(); renderer.burst(event.x, event.y, '#e8bc72', 12, .6);
@@ -853,7 +925,7 @@ function processEvents(now) {
         storeJourney();
         if (!reducedMotion) { $('hit-flash').classList.add('show'); hurtUntil = now + 150; }
         break;
-      case 'bossDefeated': audio.win(true); music.restart('title'); syncMusic(); announce('초침의 통제가 끊어졌습니다. 출구가 열립니다.'); break;
+      case 'bossDefeated': audio.win(true); music.restart('title'); syncMusic(); clearNotice(); break;
       case 'death':
         pendingRoom = null; audio.death(event); music.duck(.8); clearInputs(); setMode('dying');
         if (!reducedMotion) renderer.shake(4);
@@ -910,16 +982,15 @@ function frame(now) {
     processEvents(now);
     audio.update(state, dt, { reel: input.reel, paused: mode === 'paused' || document.hidden, listenerX: state.player.x, listenerY: state.player.y, width: renderer.width || 1280 });
   } else if (mode === 'dying' && now >= respawnAt) checkpointReset();
-  else if (mode === 'travel' && now >= travelAt) {
-    if (chapterIndex === LAST_CHAPTER) ending();
-    else startChapter(chapterIndex + 1, { runState: world.exportRunState(), practice: practiceMode });
-  } else if (mode === 'passage') advancePipeTravel(dt);
+  else if (mode === 'travel') advanceDoorTravel(dt);
+  else if (mode === 'passage') advancePipeTravel(dt);
+  else if (mode === 'ending') advanceEnding(dt);
   if (world && state && ['playing', 'paused', 'dying', 'travel', 'passage', 'ending'].includes(mode)) {
     if (pointerClient) pointer = renderer.toWorld(pointerClient.x, pointerClient.y);
     const candidate = pointer && world.findGrappleTarget(pointer.x, pointer.y);
     const aimTarget = candidate ? { id: candidate.id, kind: candidate.kind, point: { ...candidate.point }, reach: candidate.reach } : null;
     const renderStarted = performance.now();
-    renderer.draw(state, mode === 'paused' ? 0 : dt, { pointer, aimTarget, grappleSource, mode, reducedMotion, pipeTransit, showHints: save.showHints !== false });
+    renderer.draw(state, mode === 'paused' ? 0 : dt, { pointer, aimTarget, grappleSource, mode, reducedMotion, pipeTransit, doorTransit, ending: endingFrame, showHints: save.showHints !== false });
     if (mode === 'playing' && now - lastTimingSample >= 500) {
       // Read-only diagnostics for checking real input and rendering in browsers.
       hudData(canvas, 'frameMs', Math.round(frameMilliseconds));
@@ -965,9 +1036,15 @@ addEventListener('keydown', event => {
     } else if (gameKeys.has(event.code)) event.preventDefault();
     return;
   }
+  if (mode === 'ending') {
+    if (event.code === 'Escape') { event.preventDefault(); if (!event.repeat) skipEnding(); }
+    else if (event.code === 'Space' && document.activeElement?.tagName !== 'BUTTON') { event.preventDefault(); if (!event.repeat) pause(); }
+    else if (gameKeys.has(event.code) && document.activeElement?.tagName !== 'BUTTON') event.preventDefault();
+    return;
+  }
   if (event.code === 'Escape') {
     if (event.repeat) { event.preventDefault(); return; }
-    if (mode === 'playing' || mode === 'passage') { event.preventDefault(); pause(); }
+    if (mode === 'playing' || mode === 'passage' || mode === 'travel') { event.preventDefault(); pause(); }
     else if (mode === 'paused') { event.preventDefault(); resume(); }
     return;
   }
@@ -1138,8 +1215,10 @@ $('restart-button').addEventListener('click', checkpointReset);
 $('interact-button').addEventListener('click', () => { if (mode === 'playing') { interactQueued = true; canvas.focus({ preventScroll: true }); } });
 $('repair-button').addEventListener('click', () => { if (mode === 'playing') { repairQueued = true; canvas.focus({ preventScroll: true }); } });
 $('home-button').addEventListener('click', title);
-$('ending-replay').addEventListener('click', openNewGame);
-$('ending-chapters').addEventListener('click', openChapters);
+$('ending-replay').addEventListener('click', ending);
+$('ending-home').addEventListener('click', title);
+$('ending-skip').addEventListener('click', skipEnding);
+$('ending-pause').addEventListener('click', pause);
 $('reload-button').addEventListener('click', () => location.reload());
 function toggleSound() {
   save.muted = !save.muted;
