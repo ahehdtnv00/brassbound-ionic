@@ -487,8 +487,12 @@ export class PhysicsWorld {
     if (!this.player) return false;
     if (portal.kind !== 'pipe' || !portal.pipe) return distance(this.player.position, portal) <= portal.radius;
     const body = this.bodyById.get(portal.bodyId);
-    return !!body && this.grounded && Math.abs(this.player.position.x - portal.x) <= 28
-      && Math.abs(materialBounds(this.player).max.y - portal.pipe.rimY) <= 6
+    if (!body) return false;
+    const playerBounds = materialBounds(this.player), pipeBounds = materialBounds(body);
+    // A fully supported stance fits the actual mouth, including its edges.
+    return this.grounded && playerBounds.min.x >= pipeBounds.min.x
+      && playerBounds.max.x <= pipeBounds.max.x
+      && Math.abs(playerBounds.max.y - portal.pipe.rimY) <= 6
       && this._standsOn(this.player, body);
   }
 

@@ -1,6 +1,6 @@
 {
   "name": "brassbound-ionic",
-  "version": "5.2.0",
+  "version": "5.2.1",
   "private": true,
   "type": "module",
   "description": "BRASSBOUND: a clockwork action adventure with persistent health, optional maintenance puzzles and a three-arena final encounter.",
