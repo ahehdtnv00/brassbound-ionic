@@ -1,0 +1,31 @@
+{
+  "image": "ending-clocks.png",
+  "width": 1774,
+  "height": 887,
+  "columns": 2,
+  "rows": 1,
+  "cellFrames": [
+    {
+      "index": 0,
+      "name": "mantel-clock",
+      "sourceRect": [0, 0, 887, 887],
+      "opaqueBounds": [226, 73, 509, 730],
+      "dialCenter": [495, 346],
+      "dialRadius": 126,
+      "windingShaft": [243, 699],
+      "pendulumPivot": [495, 548],
+      "pendulumWindow": [444, 545, 103, 114]
+    },
+    {
+      "index": 1,
+      "name": "street-clock-head",
+      "sourceRect": [887, 0, 887, 887],
+      "opaqueBounds": [160, 114, 508, 657],
+      "dialCenter": [414, 464],
+      "dialRadius": 159,
+      "mount": [414, 760]
+    }
+  ],
+  "transparentBackground": true,
+  "notes": "Original generated RGBA pixels preserved. Frame coordinates are relative to their atlas cells. Runtime crops from alpha>=128 bounds and draws without smoothing. Both clock dials are handless; animation belongs to the scene clock."
+}

@@ -1,5 +1,5 @@
-import { PhysicsWorld, PHYSICS } from './game-physics.js?v=5.3.1';
-import { GameRenderer } from './game-renderer.js?v=5.3.1';
+import { PhysicsWorld, PHYSICS } from './game-physics.js?v=5.4.0';
+import { GameRenderer } from './game-renderer.js?v=5.4.0';
 import { GameAudio } from './game-audio.js?v=5.1.0';
 import { GameMusic } from './game-music.js?v=5.1.0';
 import { LEVELS } from './levels.js?v=5.3.1';
@@ -7,7 +7,8 @@ import { BONUS_ROOMS } from './bonus-rooms.js?v=5.3.1';
 import { normaliseRunState } from './game-run.js?v=5.1.0';
 import { normaliseDifficulty } from './game-difficulty.js?v=5.1.0';
 import { sampleDoorTransit } from './game-transitions.js?v=5.3.1';
-import { getEndingFrame, ENDING_CREDITS_START, ENDING_DURATION, ENDING_REPAIR_CUES } from './game-ending.js?v=5.3.1';
+import { getEndingFrame, ENDING_CREDITS_START, ENDING_DURATION, ENDING_REPAIR_CUES } from './game-ending.js?v=5.4.0';
+import { createEscapeLevel } from './game-escape.js?v=5.4.0';
 
 const $ = id => document.getElementById(id);
 const canvas = $('game');
@@ -69,6 +70,7 @@ let sectionIndex = -1, hurtUntil = 0;
 let repairQueued = false, pipeQueued = false, practiceMode = false, roomParent = null, pendingRoom = null;
 let pipeTransit = null, pausedMode = 'playing';
 let doorTransit = null, endingElapsed = 0, endingFrame = null, endingScene = '';
+let collapsePrelude = null, escapeContext = null;
 let noticeUntil = 0, workshopSignature = '';
 let cinematicKey = '';
 const roomWorlds = new Map();
@@ -84,24 +86,27 @@ function setMode(next) {
   updatePresentationReadout();
   const inEnding = next === 'ending' || (next === 'paused' && pausedMode === 'ending');
   document.body.dataset.ending = String(inEnding);
-  const playVisible = ['playing', 'paused', 'dying', 'travel', 'passage', 'ending'].includes(next);
+  document.body.dataset.escape = String(!!world?.level.escape || !!collapsePrelude);
+  const playVisible = ['playing', 'paused', 'dying', 'travel', 'passage', 'collapse', 'ending'].includes(next);
   for (const screen of screens) $(screen + '-screen').hidden = screen === 'play' ? !playVisible : !(
     (screen === 'pause' && next === 'paused') || screen === next
   );
   $('play-screen').inert = next === 'paused' || next === 'ending';
   if (playVisible) requestAnimationFrame(() => renderer?.resize());
-  audio.setAmbiencePaused(['dying', 'travel', 'passage', 'ending'].includes(next));
+  audio.setAmbiencePaused(['dying', 'travel', 'passage', 'collapse', 'ending'].includes(next));
   if (next === 'paused') {
     $('pause-location').textContent = inEnding ? (endingFrame?.scene === 'credits' ? '제작진' : '에필로그') : world?.level.name || '';
     $('restart-button').disabled = pausedMode !== 'playing' || !!state?.inputLocked;
-    $('pause-workshop-button').disabled = pausedMode !== 'playing' || !!state?.inputLocked;
+    $('pause-workshop-button').disabled = pausedMode !== 'playing' || !!state?.inputLocked || !!world?.level.escape;
+    $('restart-button').textContent = world?.level.escape ? '탈출 다시 시작' : '랜턴에서 다시 시작';
     storeJourney();
   }
   syncMusic();
 }
 
 function syncMusic() {
-  const scene = mode === 'title' ? 'title' : mode === 'ending' || (mode === 'paused' && pausedMode === 'ending') || state?.boss?.defeated ? 'ending' : LEVELS[chapterIndex].music || 'explore';
+  const inEnding = mode === 'ending' || (mode === 'paused' && pausedMode === 'ending');
+  const scene = mode === 'title' ? 'title' : inEnding ? 'ending' : collapsePrelude || world?.level.escape ? 'tension' : state?.boss?.defeated ? 'ending' : LEVELS[chapterIndex].music || 'explore';
   music.setScene(scene);
   music.setPaused(document.hidden || mode === 'paused' || mode === 'loading');
 }
@@ -143,10 +148,16 @@ function clearNotice() {
 // Keep resources and the reached boss phase durable without inventing a new
 // checkpoint at an arbitrary position. A death always saves a fresh map entry.
 function storeJourney({ afterDeath = false } = {}) {
-  if (!world || practiceMode || !save.journey || world.won) return;
+  if (!world || practiceMode || !save.journey || world.won || collapsePrelude) return;
   const run = world.exportRunState();
   if (world.dead && !afterDeath) return;
   if (afterDeath) run.hp = run.maxHp / 2;
+  if (world.level.escape) {
+    save.journey = { levelId: LEVELS[LAST_CHAPTER].id, stage: 'escape', runState: run,
+      checkpoint: null, elapsed, completionCores: escapeContext?.cores || 0 };
+    persist();
+    return;
+  }
   const mainWorld = roomParent?.world || world;
   const checkpoint = afterDeath && !roomParent ? null : mainWorld.exportCheckpoint();
   if (checkpoint) checkpoint.runState = normaliseRunState(run);
@@ -167,7 +178,7 @@ function refreshDifficulty() {
   $('difficulty-description').textContent = descriptions[save.difficulty];
   const continuing = save.journey?.runState?.difficulty || 'normal';
   const current = LEVELS.find(level => level.id === save.journey?.levelId);
-  $('continue-detail').textContent = current ? `${current.name} · ${labels[normaliseDifficulty(continuing)]}` : '';
+  $('continue-detail').textContent = current ? `${save.journey?.stage === 'escape' ? '시계탑 탈출' : current.name} · ${labels[normaliseDifficulty(continuing)]}` : '';
   $('practice-difficulty').value = save.difficulty;
 }
 
@@ -209,7 +220,7 @@ function renderWorkshop() {
 }
 
 function openWorkshop() {
-  if (!['playing', 'paused'].includes(mode) || state?.inputLocked || (mode === 'paused' && pausedMode !== 'playing')) return;
+  if (!['playing', 'paused'].includes(mode) || state?.inputLocked || world?.level.escape || (mode === 'paused' && pausedMode !== 'playing')) return;
   if (mode === 'playing') pause();
   renderWorkshop();
   $('workshop-dialog').showModal();
@@ -246,11 +257,16 @@ function disposeWorlds() {
   roomParent?.world.destroy();
   roomParent = null; pendingRoom = null; pipeTransit = null;
   doorTransit = null; endingFrame = null; endingElapsed = 0; endingScene = '';
+  collapsePrelude = null; escapeContext = null;
   world?.destroy();
 }
 
 function startChapter(index, { runState, practice = false, resumeSave = false, arrival = false } = {}) {
   if (!renderer || !LEVELS[index]) return;
+  if (resumeSave && save.journey?.levelId === LEVELS[LAST_CHAPTER].id && save.journey.stage === 'escape') {
+    startEscape({ resumeSave: true, practice: false });
+    return;
+  }
   clearInputs();
   document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close());
   disposeWorlds();
@@ -297,6 +313,70 @@ function startChapter(index, { runState, practice = false, resumeSave = false, a
   } else setMode('playing');
   canvas.focus({ preventScroll: true });
   updateHud();
+}
+
+// Boss victory is durable before the tower gives way. The escape is a
+// transient final sequence, not a tenth chapter or a second boss attempt.
+function beginCollapse() {
+  if (collapsePrelude || world?.level.escape || mode !== 'playing' || chapterIndex !== LAST_CHAPTER || !state?.boss?.defeated) return false;
+  const run = world.exportRunState();
+  run.hp = Math.max(run.hp, run.maxHp / 2);
+  escapeContext = { runState: run, cores: state.collected.length, elapsed };
+  if (!practiceMode) {
+    save.current = LAST_CHAPTER; save.currentId = LEVELS[LAST_CHAPTER].id;
+    save.journey = { levelId: save.currentId, stage: 'escape', runState: run, checkpoint: null, elapsed, completionCores: escapeContext.cores };
+    persist();
+  }
+  clearInputs(); clearNotice();
+  collapsePrelude = { elapsed: 0, duration: 2.4 };
+  music.restart('tension');
+  setMode('collapse');
+  return true;
+}
+
+function advanceCollapse(dt) {
+  if (mode !== 'collapse' || !collapsePrelude || document.hidden) return;
+  collapsePrelude.elapsed = Math.min(collapsePrelude.duration, collapsePrelude.elapsed + Math.max(0, dt));
+  if (collapsePrelude.elapsed < collapsePrelude.duration) return;
+  startEscape({ runState: escapeContext.runState, practice: practiceMode, arrival: true,
+    inheritedElapsed: escapeContext.elapsed, completionCores: escapeContext.cores, fromBoss: true });
+}
+
+function startEscape({ runState, practice = false, resumeSave = false, arrival = false, inheritedElapsed = 0, completionCores = 0, fromBoss = false } = {}) {
+  if (!renderer) return;
+  const savedJourney = resumeSave && save.journey?.stage === 'escape' && save.journey.levelId === LEVELS[LAST_CHAPTER].id ? save.journey : null;
+  const resources = savedJourney?.runState || runState;
+  const entry = normaliseRunState({ ...resources, difficulty: resources?.difficulty || save.difficulty });
+  if (entry.hp <= 0) entry.hp = entry.maxHp / 2;
+  const carriedElapsed = savedJourney?.elapsed ?? inheritedElapsed;
+  const cores = savedJourney?.completionCores ?? completionCores;
+  clearInputs();
+  document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close());
+  disposeWorlds();
+  chapterIndex = LAST_CHAPTER; practiceMode = practice;
+  const level = createEscapeLevel();
+  world = new PhysicsWorld(window.Matter, level, { runState: entry, difficulty: entry.difficulty });
+  const arrivalDoor = arrival ? world.arriveAtEntrance() : null;
+  state = world.getState();
+  escapeContext = { cores: bound(Math.floor(Number(cores) || 0), 0, LEVELS[LAST_CHAPTER].collectibles.length), recordCampaign: !practice || fromBoss };
+  elapsed = Math.max(0, Number(carriedElapsed) || 0);
+  lastEvent = 0; lastHud = ''; sectionIndex = -1; pointer = null; pointerClient = null; nextAutoAim = 0;
+  renderer.resetGuidance?.(level.id); renderer.setLevel(level); renderer.snapTo?.(state.player);
+  $('chapter-number').textContent = '';
+  $('chapter-name').textContent = '탈출'; $('chapter-objective').textContent = '';
+  $('death-flash').classList.remove('show'); clearNotice();
+  workshopSignature = ''; $('workshop-message').textContent = '';
+  if (!practiceMode) {
+    save.current = LAST_CHAPTER; save.currentId = LEVELS[LAST_CHAPTER].id;
+    save.journey = { levelId: save.currentId, stage: 'escape', runState: entry, checkpoint: null, elapsed, completionCores: escapeContext.cores };
+    persist();
+  }
+  audio.setPaused(false); audio.unlock(); music.restart('tension'); music.unlock();
+  if (arrivalDoor) {
+    doorTransit = sampleDoorTransit({ stage: 'exit', elapsed: 0, door: arrivalDoor, fromX: state.player.x, fromY: state.player.y, facing: 1 });
+    setMode('travel');
+  } else setMode('playing');
+  canvas.focus({ preventScroll: true }); updateHud();
 }
 
 function enterBonus(event) {
@@ -387,7 +467,10 @@ function advancePipeTravel(dt) {
 }
 
 function pause() {
-  if (!['playing', 'passage', 'travel', 'ending'].includes(mode)) return;
+  // A focus change during the death fade must not leave a fresh escape
+  // running unattended. Finish the retry, then pause it before any input step.
+  if (mode === 'dying' && world?.dead) checkpointReset();
+  if (!['playing', 'passage', 'travel', 'collapse', 'ending'].includes(mode)) return;
   pausedMode = mode;
   world?.clearInputState?.();
   // Keep an attached cable while paused, but never leave a held input running.
@@ -422,19 +505,20 @@ function resume() {
   music.unlock();
   grappleSource = world?.rope ? 'auto' : null;
   previousFrame = performance.now();
-  const next = pausedMode === 'passage' && pipeTransit ? 'passage' : pausedMode === 'travel' && doorTransit ? 'travel' : pausedMode === 'ending' ? 'ending' : 'playing';
+  const next = pausedMode === 'passage' && pipeTransit ? 'passage' : pausedMode === 'travel' && doorTransit ? 'travel' : pausedMode === 'collapse' && collapsePrelude ? 'collapse' : pausedMode === 'ending' ? 'ending' : 'playing';
   setMode(next);
   (next === 'ending' ? $(endingFrame?.complete ? 'ending-home' : 'ending-skip') : canvas).focus({ preventScroll: true });
 }
 
 function checkpointReset() {
-  if (!world || mode === 'travel' || mode === 'ending' || (mode === 'paused' && pausedMode !== 'playing')) return;
+  if (!world || mode === 'travel' || mode === 'collapse' || mode === 'ending' || (mode === 'paused' && pausedMode !== 'playing')) return;
   const died = world.dead;
   pipeTransit = null; pendingRoom = null;
   clearInputs();
   for (const [id, cached] of roomWorlds) { if (cached !== world) { cached.destroy(); roomWorlds.delete(id); } }
   state = died ? world.retryAfterDeath() : world.reset({ checkpoint: true });
   if (world.level.boss) music.restart('boss');
+  if (world.level.escape) music.restart('tension');
   renderer.snapTo?.(state.player);
   lastEvent = world.eventSequence;
   $('death-flash').classList.remove('show');
@@ -450,10 +534,13 @@ function checkpointReset() {
 
 function finishChapter() {
   if (doorTransit || mode !== 'playing') return;
+  if (chapterIndex === LAST_CHAPTER && !world.level.escape) { beginCollapse(); return; }
   const level = LEVELS[chapterIndex];
-  const cores = state.collected.length;
+  const cores = world.level.escape ? escapeContext?.cores || 0 : state.collected.length;
   const prior = save.records[level.id];
-  save.records[level.id] = { time: prior ? Math.min(prior.time, elapsed) : elapsed, cores: Math.max(prior?.cores || 0, cores) };
+  if (!world.level.escape || escapeContext?.recordCampaign) {
+    save.records[level.id] = { time: prior ? Math.min(prior.time, elapsed) : elapsed, cores: Math.max(prior?.cores || 0, cores) };
+  }
   if (!practiceMode) {
     save.current = Math.min(chapterIndex + 1, LEVELS.length - 1);
     save.currentId = LEVELS[save.current].id;
@@ -462,7 +549,7 @@ function finishChapter() {
   persist();
   clearInputs();
   clearNotice();
-  doorTransit = sampleDoorTransit({ stage: 'enter', elapsed: 0, door: { ...level.exit }, fromX: state.player.x, fromY: state.player.y, facing: state.player.facing });
+  doorTransit = sampleDoorTransit({ stage: 'enter', elapsed: 0, door: { ...world.level.exit }, fromX: state.player.x, fromY: state.player.y, facing: state.player.facing });
   setMode('travel');
 }
 
@@ -471,7 +558,7 @@ function advanceDoorTravel(dt) {
   doorTransit = sampleDoorTransit({ ...doorTransit, elapsed: doorTransit.elapsed + Math.max(0, dt) });
   if (!doorTransit.complete) return;
   if (doorTransit.stage === 'enter') {
-    if (chapterIndex === LAST_CHAPTER) ending();
+    if (world.level.escape) ending({ afterEscape: true });
     else startChapter(chapterIndex + 1, { runState: world.exportRunState(), practice: practiceMode, arrival: true });
   } else {
     doorTransit = null;
@@ -495,11 +582,12 @@ function replaySavedEnding() {
   return true;
 }
 
-function ending() {
+function ending({ afterEscape = false } = {}) {
   clearInputs(); clearNotice();
   doorTransit = null;
-  endingElapsed = 0; endingScene = '';
-  endingFrame = getEndingFrame(0, { reducedMotion });
+  collapsePrelude = null;
+  endingElapsed = afterEscape ? 4 : 0; endingScene = '';
+  endingFrame = getEndingFrame(endingElapsed, { reducedMotion });
   audio.setPaused(false);
   audio.unlock();
   music.restart('title');
@@ -583,6 +671,18 @@ function openChapters() {
     button.addEventListener('click', () => startChapter(index, { practice: true }));
     list.append(button);
   });
+  if (save.records[LEVELS[LAST_CHAPTER].id] || save.journey?.stage === 'escape') {
+    const button = document.createElement('button');
+    button.type = 'button'; button.className = 'chapter-row';
+    button.dataset.escapePractice = 'true';
+    const number = document.createElement('span'); number.className = 'chapter-index'; number.textContent = '10';
+    const copy = document.createElement('span'); copy.className = 'chapter-copy';
+    const name = document.createElement('strong'); name.textContent = '시계탑 탈출'; copy.append(name);
+    const record = document.createElement('span'); record.className = 'chapter-record';
+    button.append(number, copy, record);
+    button.addEventListener('click', () => startEscape({ practice: true }));
+    list.append(button);
+  }
   $('chapters-dialog').showModal();
 }
 
@@ -644,6 +744,7 @@ function updatePresentationReadout() {
   hudData(canvas, 'phase', mode);
   hudData(canvas, 'endingScene', endingFrame?.scene || '');
   hudData(canvas, 'endingElapsed', endingFrame ? Number(endingElapsed.toFixed(3)) : '');
+  hudData(canvas, 'collapseElapsed', collapsePrelude ? Number(collapsePrelude.elapsed.toFixed(3)) : '');
 }
 
 function updateCinematic() {
@@ -725,7 +826,7 @@ function updateHud() {
   const inventory = combat?.inventory || { repairKits: 0, capacitors: 0 };
   hudText('parts-count', inventory.parts || 0);
   hudAttribute('workshop-button', 'aria-label', `정비 · 보유 부품 ${inventory.parts || 0}개`);
-  $('workshop-button').disabled = !!state.inputLocked || mode !== 'playing';
+  $('workshop-button').disabled = !!state.inputLocked || mode !== 'playing' || !!state.escape;
   if ($('workshop-dialog').open) renderWorkshop();
   hudData(document.body, 'supplies', inventory.repairKits > 0 || inventory.capacitors > 0);
   hudHidden('supply-controls', inventory.repairKits <= 0 && inventory.capacitors <= 0);
@@ -748,7 +849,7 @@ function updateHud() {
     .sort((a, b) => Math.abs(a.x - state.player.x) - Math.abs(b.x - state.player.x))[0];
   const threat = state.boss || guardian;
   hudHidden('boss-hud', !threat);
-  hudHidden('core-counter', !!state.boss || !!roomParent);
+  hudHidden('core-counter', !!state.boss || !!roomParent || !!state.escape);
   hudData(document.body, 'sideRoom', !!roomParent);
   hudData(document.body, 'encounter', !!threat);
   if (threat) {
@@ -813,6 +914,11 @@ function updateHud() {
     pipeStage: pipeTransit?.stage || '', pipeProgress: pipeTransit ? Number(pipeTransit.progress.toFixed(3)) : '',
     doorStage: doorTransit?.stage || '', doorProgress: doorTransit ? Number(doorTransit.progress.toFixed(3)) : '',
     pipeReady: (state.portals || []).find(portal => portal.inRange)?.id || '',
+    escapeStage: state.escape?.stage || '', escapeElapsed: state.escape ? Number(state.escape.elapsed.toFixed(3)) : '',
+    escapeFront: state.escape ? Math.round(state.escape.frontX) : '', escapeRemaining: state.escape ? Number(state.escape.remaining.toFixed(2)) : '',
+    escapeWarnings: (state.escape?.warnings || []).map(piece => `${piece.id}:${Math.round(piece.x)}:${Number(piece.remaining.toFixed(2))}`).join(','),
+    escapeDebris: (state.escape?.debris || []).map(piece => `${piece.id}:${Math.round(piece.x)},${Math.round(piece.y)}`).join(','),
+    collapseElapsed: collapsePrelude ? Number(collapsePrelude.elapsed.toFixed(3)) : '',
   };
   for (const [key, value] of Object.entries(readout)) hudData(canvas, key, value);
 }
@@ -946,7 +1052,18 @@ function processEvents(now) {
         storeJourney();
         if (!reducedMotion) { $('hit-flash').classList.add('show'); hurtUntil = now + 150; }
         break;
-      case 'bossDefeated': audio.win(true); music.restart('title'); syncMusic(); clearNotice(); break;
+      case 'bossDefeated': audio.win(true); beginCollapse(); break;
+      case 'escapeWarning': audio.metalHit(); break;
+      case 'escapeRumble':
+        audio.bossImpact(); music.duck(.22);
+        if (!reducedMotion) renderer.shake(2.2);
+        break;
+      case 'escapeImpact':
+        audio.bossImpact();
+        renderer.burst(event.x, event.y, '#aa9874', 10, .65);
+        if (!reducedMotion) renderer.shake(1.8);
+        break;
+      case 'escapeSection': storeJourney(); break;
       case 'death':
         pendingRoom = null; audio.death(event); music.duck(.8); clearInputs(); setMode('dying');
         if (!reducedMotion) renderer.shake(4);
@@ -967,6 +1084,7 @@ function frame(now) {
   // slow frames intact instead of slowing movement below ten display fps.
   const dt = Math.min(.25, Math.max(0, (now - previousFrame) / 1000 || 0));
   previousFrame = now;
+  if (document.hidden && ['playing', 'dying', 'travel', 'passage', 'collapse', 'ending'].includes(mode)) pause();
   if (mode === 'playing' && world) {
     if ((keys.has('KeyE') || touchDown('grapple')) && !world.rope && !state.combat?.dash?.active && !dashQueued && now > nextAutoAim) {
       tryAutoGrapple(); nextAutoAim = now + 120;
@@ -1004,16 +1122,17 @@ function frame(now) {
     audio.update(state, dt, { reel: input.reel, paused: mode === 'paused' || document.hidden, listenerX: state.player.x, listenerY: state.player.y, width: renderer.width || 1280 });
   } else if (mode === 'dying' && now >= respawnAt) checkpointReset();
   else if (mode === 'travel') advanceDoorTravel(dt);
+  else if (mode === 'collapse') advanceCollapse(dt);
   else if (mode === 'passage') advancePipeTravel(dt);
   else if (mode === 'ending') advanceEnding(dt);
   if (endingFrame && (mode === 'ending' || (mode === 'paused' && pausedMode === 'ending'))) {
     renderer.draw(null, mode === 'paused' ? 0 : dt, { mode, reducedMotion, ending: endingFrame });
-  } else if (world && state && ['playing', 'paused', 'dying', 'travel', 'passage'].includes(mode)) {
+  } else if (world && state && ['playing', 'paused', 'dying', 'travel', 'passage', 'collapse'].includes(mode)) {
     if (pointerClient) pointer = renderer.toWorld(pointerClient.x, pointerClient.y);
     const candidate = pointer && world.findGrappleTarget(pointer.x, pointer.y);
     const aimTarget = candidate ? { id: candidate.id, kind: candidate.kind, point: { ...candidate.point }, reach: candidate.reach } : null;
     const renderStarted = performance.now();
-    renderer.draw(state, mode === 'paused' ? 0 : dt, { pointer, aimTarget, grappleSource, mode, reducedMotion, pipeTransit, doorTransit, ending: endingFrame, showHints: save.showHints !== false });
+    renderer.draw(state, mode === 'paused' ? 0 : dt, { pointer, aimTarget, grappleSource, mode, reducedMotion, pipeTransit, doorTransit, escapePrelude: collapsePrelude, ending: endingFrame, showHints: save.showHints !== false });
     if (mode === 'playing' && now - lastTimingSample >= 500) {
       // Read-only diagnostics for checking real input and rendering in browsers.
       hudData(canvas, 'frameMs', Math.round(frameMilliseconds));
@@ -1067,7 +1186,7 @@ addEventListener('keydown', event => {
   }
   if (event.code === 'Escape') {
     if (event.repeat) { event.preventDefault(); return; }
-    if (mode === 'playing' || mode === 'passage' || mode === 'travel') { event.preventDefault(); pause(); }
+    if (mode === 'playing' || mode === 'passage' || mode === 'travel' || mode === 'collapse') { event.preventDefault(); pause(); }
     else if (mode === 'paused') { event.preventDefault(); resume(); }
     return;
   }
@@ -1300,9 +1419,10 @@ async function loadAssets() {
     ['groundDefenders', './assets/ground-defenders.png'],
     ['airDefenders', './assets/air-defenders.png'],
     ['repairerRig', './assets/repairer-rig.png'],
+    ['endingClocks', './assets/ending-clocks.png'],
   ];
   let loaded = 0;
-  const metadata = [['repairerMeta', './assets/repairer-atlas.json'], ['objectsMeta', './assets/objects-atlas.json'], ['mechanismsMeta', './assets/mechanisms-atlas.json'], ['bossMeta', './assets/boss-atlas.json'], ['heartMeta', './assets/heart-atlas.json'], ['enemiesMeta', './assets/enemies-atlas.json'], ['pipeMeta', './assets/service-pipe.json'], ['wardenMeta', './assets/warden-rig.json'], ['groundDefendersMeta', './assets/ground-defenders.json'], ['airDefendersMeta', './assets/air-defenders.json'], ['repairerRigMeta', './assets/repairer-rig.json'], ['bossBeatMap', './music/boss-beats.json']];
+  const metadata = [['repairerMeta', './assets/repairer-atlas.json'], ['objectsMeta', './assets/objects-atlas.json'], ['mechanismsMeta', './assets/mechanisms-atlas.json'], ['bossMeta', './assets/boss-atlas.json'], ['heartMeta', './assets/heart-atlas.json'], ['enemiesMeta', './assets/enemies-atlas.json'], ['pipeMeta', './assets/service-pipe.json'], ['wardenMeta', './assets/warden-rig.json'], ['groundDefendersMeta', './assets/ground-defenders.json'], ['airDefendersMeta', './assets/air-defenders.json'], ['repairerRigMeta', './assets/repairer-rig.json'], ['endingClocksMeta', './assets/ending-clocks.json'], ['bossBeatMap', './music/boss-beats.json']];
   const progress = () => { $('loading-detail').textContent = `${++loaded} / ${items.length + metadata.length}`; };
   await Promise.all([
     ...items.map(async ([key, path]) => {

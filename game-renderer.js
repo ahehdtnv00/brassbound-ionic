@@ -3,7 +3,8 @@
 // cable endpoints come directly from PhysicsWorld.getState().
 import { getPlayerPose, solveLimb, PLAYER_BOOT, PLAYER_SOLE_OFFSET } from './game-player-motion.js?v=5.2.0';
 import { sampleDoorTransit } from './game-transitions.js?v=5.3.1';
-import { getEndingFrame, renderEnding } from './game-ending.js?v=5.3.1';
+import { getEndingFrame, renderEnding } from './game-ending.js?v=5.4.0';
+import { getEscapeShake, getEscapePrelude, renderEscapeBackdrop, renderEscapeHazards, renderEscapePrelude } from './game-escape-renderer.js?v=5.4.0';
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const TAU = Math.PI * 2;
 const GOLD = '#d7b778';
@@ -317,14 +318,14 @@ export class GameRenderer {
     this.snapAfterIntro = false;
     const firstArrival = !this.arrivalSeen.has(guidanceKey);
     this.arrivalSeen.add(guidanceKey);
-    this.arrival = firstArrival && !level?.boss ? { age: 0, name: level.name || '', objective: level.arrival || level.objective || '' } : null;
+    this.arrival = firstArrival && !level?.boss && !level?.escape ? { age: 0, name: level.name || '', objective: level.arrival || level.objective || '' } : null;
     this.cinematicShot = null;
     this.doorShot = null;
     this.doorTransit = null;
     this.arrivalDoor = null;
-    this.camera.zoom = 1;
+    this.camera.zoom = level?.escape ? Math.min(1, this.width / 780) : 1;
     const spawn = level?.spawn || { x: 130, y: 564 };
-    this.camera.x = spawn.x - this.width * .34;
+    this.camera.x = spawn.x - this.width / this.camera.zoom * (level?.escape ? .48 : .34);
     this.camera.y = level?.boss ? 0 : spawn.y - 540;
     this._clampCamera();
   }
@@ -334,7 +335,7 @@ export class GameRenderer {
     const target = this._cameraTarget(player);
     this.camera.x = target.x;
     this.camera.y = target.y;
-    this.camera.zoom = 1;
+    this.camera.zoom = target.zoom || 1;
     this._clampCamera();
   }
 
@@ -406,7 +407,8 @@ export class GameRenderer {
     if (doorTransit?.stage === 'exit') this.arrivalDoor = { ...doorTransit.door };
     if (!doorTransit) this.doorShot = null;
     const step = clamp(Number.isFinite(dt) ? dt : 0, 0, .08);
-    const animationStep = playing || options.mode === 'dying' ? step : 0;
+    const animationStep = playing || options.mode === 'dying' || options.mode === 'collapse' ? step : 0;
+    const escapePrelude = getEscapePrelude(options.escapePrelude, this.reducedMotion);
     this.deathClock = state.dead ? this.deathClock + step : 0;
     this._updateGuidance(state, options);
     this.clock += animationStep;
@@ -419,8 +421,9 @@ export class GameRenderer {
     const boss = this._cinematicBoss(state.boss);
     this.shakeAmount *= Math.exp(-18 * step);
     const shaken = this.reducedMotion || cinematic || doorTransit ? 0 : this.shakeAmount;
-    const shakeX = Math.sin(this.clock * 93) * shaken;
-    const shakeY = Math.cos(this.clock * 71) * shaken * .55;
+    const escapeShake = getEscapeShake(state.escape, this.reducedMotion);
+    const shakeX = Math.sin(this.clock * 93) * shaken + escapeShake.x + (escapePrelude?.shakeX || 0);
+    const shakeY = Math.cos(this.clock * 71) * shaken * .55 + escapeShake.y + (escapePrelude?.shakeY || 0);
     const ctx = this.ctx;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalAlpha = 1;
@@ -435,6 +438,7 @@ export class GameRenderer {
     ctx.translate(-Math.round(this.camera.x), -Math.round(this.camera.y));
     this._scenery(state);
     this._pitDepth();
+    renderEscapeBackdrop(this, state.escape);
     for (const portal of state.portals || []) this._portalFacility(portal, state);
     this._bossBody(boss);
     for (const lift of state.lifts || []) this._liftRails(lift);
@@ -463,6 +467,8 @@ export class GameRenderer {
     for (const body of state.bodies || []) if (!body.isStatic) this._body(body);
     this._bossPistons(boss);
     this._bossDebris(boss);
+    renderEscapeHazards(this, state.escape);
+    renderEscapePrelude(this, options.escapePrelude);
     this._bossMechanisms(boss);
     for (const enemy of state.enemies || []) this._enemy(getCinematicActor(enemy, cinematic, state.player, this.reducedMotion));
     for (const portal of state.portals || []) this._portal(portal, playing);
@@ -507,17 +513,21 @@ export class GameRenderer {
     if (doorTransit?.fade > 0) {
       ctx.fillStyle = `rgba(7,15,21,${doorTransit.fade})`; ctx.fillRect(0, 0, this.width, this.height);
     }
+    if (escapePrelude?.fade > 0) {
+      ctx.fillStyle = `rgba(7,15,21,${escapePrelude.fade})`; ctx.fillRect(0, 0, this.width, this.height);
+    }
   }
 
   _followDoor(transit) {
     const key = `${transit.stage}:${transit.door.id || ''}:${transit.door.x}:${transit.door.y}`;
     if (this.doorShot?.key !== key) this.doorShot = { key, from: { ...this.camera } };
-    const targetX = clamp((transit.fromX + transit.door.x) / 2 - this.width * .46, 0, Math.max(0, this.level.width - this.width));
-    const targetY = clamp(transit.floorY - 620, 0, 180);
+    const zoom = this.level.escape ? Math.min(1, this.width / 780) : 1;
+    const targetX = clamp((transit.fromX + transit.door.x) / 2 - this.width / zoom * .46, 0, Math.max(0, this.level.width - this.width / zoom));
+    const targetY = this.level.escape ? transit.floorY - this.height * .84 / zoom : clamp(transit.floorY - 620, 0, 180);
     const blend = this.reducedMotion ? 0 : smooth(transit.progress / .42);
     this.camera.x = mix(this.doorShot.from.x, targetX, blend);
     this.camera.y = mix(this.doorShot.from.y, targetY, blend);
-    this.camera.zoom = mix(this.doorShot.from.zoom || 1, 1, blend);
+    this.camera.zoom = mix(this.doorShot.from.zoom || 1, zoom, blend);
     this._clampCamera();
   }
 
@@ -541,6 +551,12 @@ export class GameRenderer {
   _clampCamera() {
     const zoom = this.camera.zoom || 1;
     this.camera.x = clamp(this.camera.x, 0, Math.max(0, (this.level?.width || 2400) - this.width / zoom));
+    if (this.level?.escape) {
+      // Portrait keeps a readable stretch of the fast route in view. Anchor
+      // its real floor in the frame rather than shrinking it toward the top.
+      this.camera.y = 620 - this.height * .84 / zoom;
+      return;
+    }
     // The portrait establishing shot can see above the authored room. The
     // painted distant tower remains behind it, with dialogue over the floor.
     if (this.cinematicShot) return;
@@ -549,6 +565,11 @@ export class GameRenderer {
 
   _cameraTarget(player) {
     const maxX = Math.max(0, this.level.width - this.width);
+    if (this.level.escape) {
+      const zoom = Math.min(1, this.width / 780), visibleWidth = this.width / zoom;
+      return { x: clamp(player.x - visibleWidth * .48 + (player.vx || 0) * .04, 0, Math.max(0, this.level.width - visibleWidth)),
+        y: 620 - this.height * .84 / zoom, zoom };
+    }
     if (this.level.boss) {
       const boss = this.lastState?.boss || this.level.boss;
       if (boss.stage === 'intro' && !this.lastState?.cinematic && this.width < 900 && !this.reducedMotion) {
@@ -581,6 +602,7 @@ export class GameRenderer {
 
   _follow(player, dt) {
     const target = this._cameraTarget(player);
+    if (this.level.escape) this.camera.zoom = target.zoom;
     const scene = this.lastState?.cinematic;
     if (scene) {
       if (this.cinematicShot?.id !== scene.id) {
@@ -696,6 +718,15 @@ export class GameRenderer {
         const rx = clamp((this.width - width) / 2 - parallaxX, this.width - width, 0);
         const ry = clamp((this.height - height) * .4 - this.camera.y * .06, this.height - height, 0);
         ctx.save(); ctx.globalAlpha = roofBlend; ctx.drawImage(roof, Math.round(rx), Math.round(ry), Math.ceil(width), Math.ceil(height)); ctx.restore();
+      }
+      if (theme === 'escape' && ready(this.assets.roof)) {
+        const daylight = smooth(((this.lastState?.player?.x || 0) - ((this.level.exit?.x || this.level.width) - 1650)) / 1300);
+        if (daylight > 0) {
+          const roof = this.assets.roof, rw = roof.naturalWidth || roof.width, rh = roof.naturalHeight || roof.height;
+          const rs = Math.max(this.width / rw, this.height / rh) * 1.1, width = rw * rs, height = rh * rs;
+          ctx.save(); ctx.globalAlpha = daylight * .82;
+          ctx.drawImage(roof, Math.round((this.width - width) * .5), Math.round((this.height - height) * .5), Math.ceil(width), Math.ceil(height)); ctx.restore();
+        }
       }
       if (this.level.boss && this.victoryTime > 0) {
         // These lights sit on windows in the painted distant city. They return
@@ -2944,7 +2975,10 @@ export class GameRenderer {
     if (!this._visible(body.x, body.y, Math.max(w, h), Math.max(w, h))) return;
     const ctx = this.ctx;
     if (body.kind === 'stone') {
-      this._stone(body);
+      if (body.angle) {
+        ctx.save(); ctx.translate(body.x, body.y); ctx.rotate(body.angle);
+        this._stone({ ...body, x: 0, y: 0 }); ctx.restore();
+      } else this._stone(body);
     } else if (body.kind === 'metal') {
       ctx.save();
       ctx.translate(body.x, body.y);
@@ -3032,7 +3066,7 @@ export class GameRenderer {
     ctx.fillStyle = '#0e1921';
     ctx.fillRect(0, 0, w, h);
     const rows = Math.ceil(h / 30);
-    const seed = body.x * .1 + body.y;
+    const seed = body.collapseFloor ? (Number(String(body.id).match(/\d+$/)?.[0]) || 0) * 127.31 : body.x * .1 + body.y;
     const shades = ['#1b2b33', '#203038', '#22323a', '#1b2a32', '#26343a', '#192932'];
     for (let row = 0; row < rows; row++) {
       let x = row % 2 ? -31 : -2;
