@@ -517,7 +517,7 @@ Object.assign(room('freight').doors.find(door => door.id === 'fr-upper-gate'), {
 room('freight').sections[1].hint = '화물로 돌진을 막거나 탄을 되돌리면 장갑이 열립니다. 낮은 충격파는 점프로 넘으세요. 해제 뒤 승강기에 타면 출발합니다.';
 room('freight').tutorials.find(item => item.kind === 'lift').text = '운송반장 해제 → 자동 승강기';
 room('freight').powerLinks = [{ id: 'fr-motor-circuit', fromEnemyId: 'fr-warden', toDeviceId: 'fr-cargo-lift', groupId: 'fr-control-network', emblem: 'freight' }];
-room('freight').puzzleClues.push({ ...plaque('fr-control-clue', 1870, 405, '운송반장 해제 → 승강기 동력'), groupId: 'fr-control-network', glyph: 'power' }, plaque('fr-ram-clue', 2010, 455, '무거운 화물도 무기입니다.'), plaque('fr-order-clue', 2710, 210, '화물 정지 명령 — 통제핵 직결', 'story'));
+room('freight').puzzleClues.push({ ...plaque('fr-control-clue', 1870, 405, '운송반장 해제 → 승강기 동력'), groupId: 'fr-control-network', glyph: 'power' }, plaque('fr-ram-clue', 2010, 455, '무거운 화물도 무기입니다.'));
 
 Object.assign(room('foundry'), {
   parTime: 295,
@@ -527,7 +527,6 @@ Object.assign(room('foundry'), {
     defender('fo-cooling-drone', 'drone', 4340, 420, { left: 4190, right: 4410, activationX: 4120 }),
   ],
 });
-room('foundry').puzzleClues.push(plaque('fo-control-memory', 1750, 330, '멈춘 것은 시간보다 먼저, 사람들의 일상이었다.', 'story'));
 
 Object.assign(room('boiler'), {
   parTime: 250,
@@ -537,7 +536,6 @@ Object.assign(room('boiler'), {
     defender('bo-upper-drone', 'drone', 3950, 400, { left: 3875, right: 4090, activationX: 3850 }),
   ],
 });
-room('boiler').puzzleClues.push(plaque('bo-command-memory', 3400, 430, '보호명령은 아직도 도시를 위험으로 읽는다.', 'story'));
 
 Object.assign(room('observatory'), {
   parTime: 355,
@@ -792,38 +790,43 @@ for (const [id, [focus, signature, optional]] of Object.entries(chapterRoles)) {
   room(id).collectiblePurpose = '부품은 작업대에서 수리 키트·방호판·장갑 보강으로 교환합니다.';
 }
 
-// Each exchange explains why the encounter happens. Combat clues stay in the
-// machinery and live telegraphs, not in an opponent reciting its own solution.
+// Conversations begin with the work in front of the characters. The foreman
+// follows orders, the observer watches the tool, and the core refuses repair.
+// Combat instructions remain on the machinery and in its warning movements.
 room('freight').cinematics = {
   warden: { id: 'freight-intro', lines: [
-    { speaker: '운송반장', text: '멈춰. 더는 화물 안 보낸다.' },
-    { speaker: '수리공', text: '아래에선 아직 부품을 기다리고 있어.' },
-    { speaker: '운송반장', text: '명령이야. 아무도 못 지나가.' },
-    { speaker: '수리공', text: '누가 그런 명령을 내렸는데?' },
+    { speaker: '운송반장', text: '거기 서. 승강기 안 돌아간다.' },
+    { speaker: '수리공', text: '어디가 고장인데?' },
+    { speaker: '운송반장', text: '멀쩡해. 내가 꺼 놨어.' },
+    { speaker: '수리공', text: '그럼 좀 켜 줘.' },
+    { speaker: '운송반장', text: '다시 켜란 말은 못 들었어.' },
+    { speaker: '수리공', text: '내가 올라가서 물어볼게.' },
+    { speaker: '운송반장', text: '물어볼 필요 없어. 돌아가.' },
   ] },
 };
 room('observatory').cinematics = {
   observer: { id: 'observatory-intro', lines: [
-    { speaker: '감시기', text: '아래층 기계가 다시 돌아가던데.' },
-    { speaker: '수리공', text: '고장 난 채로 둘 순 없잖아.' },
-    { speaker: '감시기', text: '그러다 탑이 무너지면 어쩌려고?' },
-    { speaker: '수리공', text: '위에 가서 뭐가 문젠지 봐야겠어.' },
+    { speaker: '감시기', text: '여기까지 렌치를 들고 왔네.' },
+    { speaker: '수리공', text: '일하러 왔으니까.' },
+    { speaker: '감시기', text: '여기선 쓸 생각 마.' },
+    { speaker: '수리공', text: '그럼 저 문은 네가 열어 줘.' },
   ] },
 };
 room('engine').cinematics = {
   bossIntro: { id: 'engine-intro', lines: [
-    { speaker: '중앙기관', text: '탑을 멈춘 뒤로 사고가 한 건도 안 났다.' },
-    { speaker: '수리공', text: '아무도 꼼짝 못 하게 해 놨잖아.' },
-    { speaker: '중앙기관', text: '다시 움직이게 둘 수는 없다.' },
-    { speaker: '수리공', text: '밖에서 사람들이 기다려. 이제 그만 막아.' },
+    { speaker: '중앙기관', text: '수리공. 작업을 중지해라.' },
+    { speaker: '수리공', text: '여긴 아직 손도 안 댔어.' },
+    { speaker: '중앙기관', text: '아래층에서 한 일은 전부 보고받았다.' },
+    { speaker: '수리공', text: '그럼 문이 다 잠긴 것도 알겠네.' },
+    { speaker: '중앙기관', text: '내가 잠갔다. 열 생각은 없다.' },
+    { speaker: '수리공', text: '알았어. 내가 열게.' },
   ] },
   bossPhase2: { id: 'engine-phase-2', lines: [
-    { speaker: '초침', text: '그건 도시를 지키려고 만든 거야.' },
-    { speaker: '수리공', text: '사람들 가두는 데 쓰고 있었잖아.' },
+    { speaker: '초침', text: '그만! 거긴 건드리지 마.' },
+    { speaker: '수리공', text: '안에 네가 있었네.' },
   ] },
   bossPhase3: { id: 'engine-phase-3', lines: [
-    { speaker: '초침', text: '이제 내려갈 길도 없어.' },
-    { speaker: '수리공', text: '끝내고 내려갈 거야.' },
+    { speaker: '초침', text: '가까이 오지 마.' },
   ] },
 };
 export default LEVELS;

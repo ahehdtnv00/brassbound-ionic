@@ -13,6 +13,7 @@ const hash = (a, b = 0) => {
 const ready = image => !!image && (image.naturalWidth || image.width) > 0;
 const smooth = value => { const p = clamp(value, 0, 1); return p * p * (3 - 2 * p); };
 const mix = (a, b, t) => a + (b - a) * t;
+const rectsOverlap = (a, b, gap = 0) => Math.abs(a.x - b.x) < (a.w + b.w) / 2 + gap && Math.abs(a.y - b.y) < (a.h + b.h) / 2 + gap;
 
 // A cinematic never changes the simulation. Arrival offsets end at the exact
 // physical centre before dialogue can advance, and every articulated part
@@ -1258,11 +1259,11 @@ export class GameRenderer {
     ctx.lineTo(l, b - cut); ctx.lineTo(l, t + cut); ctx.closePath();
   }
 
-  _keyCue(text, x, y, width = 28) {
+  _keyCue(text, x, y, width = 28, scale = 1) {
     const ctx = this.ctx;
-    ctx.save(); ctx.fillStyle = '#15242a'; ctx.fillRect(x - width / 2, y - 11, width, 22);
-    ctx.strokeStyle = '#ad976e'; ctx.lineWidth = 1; ctx.strokeRect(x - width / 2 + .5, y - 10.5, width - 1, 21);
-    ctx.fillStyle = '#e5d1a2'; ctx.font = '600 12px "Noto Sans CJK KR", "Noto Sans KR", ui-monospace, monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(text, x, y + .5); ctx.restore();
+    ctx.save(); ctx.fillStyle = '#15242a'; ctx.fillRect(x - width / 2, y - 11 * scale, width, 22 * scale);
+    ctx.strokeStyle = '#ad976e'; ctx.lineWidth = scale; ctx.strokeRect(x - width / 2 + .5 * scale, y - 10.5 * scale, width - scale, 21 * scale);
+    ctx.fillStyle = '#e5d1a2'; ctx.font = `600 ${12 * scale}px "Noto Sans CJK KR", "Noto Sans KR", ui-monospace, monospace`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(text, x, y + .5 * scale); ctx.restore();
   }
 
   _pipeGeometry(portal) {
@@ -1327,13 +1328,52 @@ export class GameRenderer {
     if (!this._visible(g.x, (g.rimY + g.baseY) / 2, g.w + 30, g.h + 80)) return;
     this._pipeShape(portal);
     if (!playing || this.guidanceCue) return;
+    const prompt = this._pipePrompt(portal, this.lastState);
+    if (!prompt) return;
+    this._drawPipePrompt(prompt);
+  }
+
+  _drawPipePrompt(prompt) {
+    if (prompt.shifted) {
+      const ctx = this.ctx;
+      ctx.save(); ctx.strokeStyle = '#ad976e90'; ctx.lineWidth = prompt.scale;
+      ctx.beginPath(); ctx.moveTo(prompt.x, prompt.y + prompt.h / 2); ctx.lineTo(prompt.targetX, prompt.targetY); ctx.stroke(); ctx.restore();
+    }
+    this._keyCue(prompt.text, prompt.x, prompt.y, prompt.w, prompt.scale);
+  }
+
+  _pipePrompt(portal, state) {
+    const g = this._pipeGeometry(portal), player = state?.player, scale = this._displayScale();
+    let prompt;
     if (portal.inRange) {
       const text = this.touchControls ? portal.return ? '내려가기 · 본선' : '내려가기' : portal.return ? '↓ · 본선으로' : '↓ · 들어가기';
-      this._keyCue(text, g.x, g.rimY - 91, this.touchControls && portal.return ? 120 : 106);
+      prompt = { text, x: g.x, y: g.rimY - 91, w: (this.touchControls && portal.return ? 120 : 106) * scale, h: 22 * scale, scale, targetX: g.x, targetY: g.rimY - 6 };
     } else {
-      const approach = this._pipeApproach(portal, this.lastState?.player);
-      if (approach) this._keyCue('토관 위로', clamp(approach.x, this.camera.x + 56, this.camera.x + this.width - 56), clamp(approach.y, this.camera.y + 106, this.camera.y + this.height - 132), 79);
+      const approach = this._pipeApproach(portal, player);
+      if (!approach) return null;
+      prompt = { text: '토관 위로', x: approach.x, y: clamp(approach.y, this.camera.y + 106, this.camera.y + this.height - 132), w: 79 * scale, h: 22 * scale, scale, targetX: approach.targetX, targetY: approach.targetY };
     }
+    // Grow upward on short screens: text stays 12 CSS pixels tall without
+    // taking away the existing clearance above the repairer's head and rim.
+    prompt.y -= 11 * (scale - 1);
+    // The painted lip extends above its physical rim. Keep labels out of that
+    // silhouette, the repairer's head, and each uncollected part's 34px glow.
+    const pipeBounds = { x: g.x, y: (g.spriteY + g.baseY) / 2, w: g.w, h: g.baseY - g.spriteY };
+    const playerBounds = player ? { x: player.x, y: player.y - 13, w: 64, h: 72 } : null;
+    const occupied = [pipeBounds, playerBounds, ...(state?.collectibles || []).filter(core => !core.collected).map(core => ({ x: core.x, y: core.y, w: 68, h: 68 }))].filter(Boolean);
+    const side = Math.sign(prompt.targetX - (player?.x ?? prompt.targetX)) || player?.facing || 1;
+    const offset = prompt.w / 2 + 42, margin = prompt.w / 2 + 14 * scale;
+    const candidates = [0, side * offset, -side * offset].map(dx => ({ ...prompt, x: clamp(prompt.x + dx, this.camera.x + margin, this.camera.x + this.width - margin) }));
+    const placed = candidates.find(candidate => !occupied.some(item => rectsOverlap(candidate, item, 6))) || candidates[0];
+    return { ...placed, shifted: Math.abs(placed.x - prompt.x) > 1, pipeBounds, playerBounds };
+  }
+
+  _captionCoversPipePrompt(bounds, state) {
+    if (this.guidanceCue && !['portal', 'portal-jump'].includes(this.guidanceCue.id)) return false;
+    return (state?.portals || []).some(portal => {
+      const prompt = this._pipePrompt(portal, state);
+      return prompt && [prompt, prompt.pipeBounds, prompt.playerBounds].filter(Boolean).some(item => rectsOverlap(bounds, item, 4));
+    });
   }
 
   _pipeApproach(portal, player) {
@@ -1679,18 +1719,20 @@ export class GameRenderer {
       return;
     }
     if (portal && !completed.has('portal')) {
-      const rimY = this._pipeGeometry(portal).rimY;
-      if (portal.inRange) cue('portal', touch ? '내려가기' : '↓ · 들어가기', portal.x, rimY - 91, portal.x, rimY - 6);
-      else {
-        const approach = this._pipeApproach(portal, player);
-        if (approach) cue('portal-jump', '토관 위로', approach.x, approach.y, approach.targetX, approach.targetY);
-      }
+      const prompt = this._pipePrompt(portal, state);
+      if (prompt) cue(portal.inRange ? 'portal' : 'portal-jump', prompt.text, prompt.x, prompt.y, prompt.targetX, prompt.targetY);
     }
   }
 
   _guidedHints(state, playing) {
     const cue = this.guidanceCue;
     if (!playing || !cue) return;
+    if (['portal', 'portal-jump'].includes(cue.id)) {
+      const portal = (state.portals || []).find(item => item.id === this.level?.teaching?.portalId);
+      const prompt = portal && this._pipePrompt(portal, state);
+      if (prompt) this._drawPipePrompt(prompt);
+      return;
+    }
     const ctx = this.ctx;
     ctx.save();
     const scale = cue.compact ? Math.max(1, this.height / Math.max(1, this.canvasRect?.height || this.height)) : 1;
@@ -1786,7 +1828,7 @@ export class GameRenderer {
     // symbols so a workshop never turns into a stack of floating paragraphs.
     const nearest = (this.level.puzzleClues || []).filter(item => item.prompt || item.text).sort((a, b) => Math.abs(a.x - state.player.x) - Math.abs(b.x - state.player.x))[0];
     if (nearest && nearest !== clue) return;
-    this._worldCaption(text, clue.x, clue.y - (clue.kind === 'pressure' ? 84 * this._displayScale() : clue.concealOrder ? 38 : 48), { color: '#e3d8bc' });
+    this._worldCaption(text, clue.x, clue.y - (clue.kind === 'pressure' ? 84 * this._displayScale() : clue.concealOrder ? 38 : 48), { color: '#e3d8bc', pipeState: state });
   }
 
   _pressureControl(clue, circuit, state) {
@@ -1831,7 +1873,7 @@ export class GameRenderer {
     ctx.restore();
   }
 
-  _worldCaption(text, x, y, { color = '#e3d8bc', force = false } = {}) {
+  _worldCaption(text, x, y, { color = '#e3d8bc', force = false, pipeState = null } = {}) {
     if (this.lastState?.cinematic) return;
     const ctx = this.ctx, scale = this._displayScale(), font = 12 * scale;
     const available = Math.min(this.width - 36 * scale, 470 * scale);
@@ -1847,6 +1889,9 @@ export class GameRenderer {
     const shown = lines.slice(0, 3), width = Math.min(available, Math.max(...shown.map(measure), 20 * scale) + 24 * scale), height = shown.length * 18 * scale + 12 * scale;
     x = clamp(x, this.camera.x + width / 2 + 14 * scale, this.camera.x + this.width - width / 2 - 14 * scale);
     y = clamp(y, this.camera.y + (this.touchControls ? 132 : 100) * scale + height / 2, this.camera.y + this.height - (this.touchControls ? 140 : 70) * scale - height / 2);
+    // Only a caption whose final wrapped/clamped box covers a usable pipe
+    // instruction is omitted. The puzzle panel and numeric goals stay drawn.
+    if (pipeState && this._captionCoversPipePrompt({ x, y, w: width, h: height }, pipeState)) { ctx.restore(); return; }
     ctx.fillStyle = '#0b1b22eb'; ctx.fillRect(x - width / 2, y - height / 2, width, height);
     ctx.fillStyle = force ? '#7b9d85' : '#8e7d56'; ctx.fillRect(x - width / 2, y - height / 2, 2, height);
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = color;

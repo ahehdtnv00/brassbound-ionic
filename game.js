@@ -1,8 +1,8 @@
 import { PhysicsWorld, PHYSICS } from './game-physics.js?v=5.2.2';
-import { GameRenderer } from './game-renderer.js?v=5.2.0';
+import { GameRenderer } from './game-renderer.js?v=5.2.3';
 import { GameAudio } from './game-audio.js?v=5.1.0';
 import { GameMusic } from './game-music.js?v=5.1.0';
-import { LEVELS } from './levels.js?v=5.2.2';
+import { LEVELS } from './levels.js?v=5.2.3';
 import { BONUS_ROOMS } from './bonus-rooms.js?v=5.1.0';
 import { normaliseRunState } from './game-run.js?v=5.1.0';
 import { normaliseDifficulty } from './game-difficulty.js?v=5.1.0';
