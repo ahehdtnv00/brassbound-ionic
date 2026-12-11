@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
 import Matter from 'matter-js';
 import { PhysicsWorld, PHYSICS } from '../game-physics.js';
 import { LEVELS } from '../levels.js';
@@ -11,7 +13,7 @@ import { BONUS_ROOMS } from '../bonus-rooms.js';
 function pilot(level, runState, { visitService = false, difficulty } = {}) {
   const world = new PhysicsWorld(Matter, level, { runState, difficulty });
   let state = world.getState(), blockedFrames = 0, releaseSceneInput = false;
-  const visited = { checkpoints: new Set(), levers: new Set(), conveyors: new Set(), fragiles: new Set(), lifts: new Set(), steam: new Set(), enemies: new Set(), parries: new Set(), cargoStrikes: new Set(), portals: new Set(), serviceApproaches: new Set(), hits: [] };
+  const visited = { checkpoints: new Set(), levers: new Set(), conveyors: new Set(), fragiles: new Set(), lifts: new Set(), steam: new Set(), enemies: new Set(), parries: new Set(), cargoStrikes: new Set(), portals: new Set(), serviceApproaches: new Set(), collected: new Map(), hits: [] };
   const step = (input = {}) => {
     // This suite measures physical routes. Skip narrative through the same
     // public action as the UI, then let its release animation advance normally.
@@ -23,6 +25,7 @@ function pilot(level, runState, { visitService = false, difficulty } = {}) {
     state = world.update(1 / 60, inScene || releaseSceneInput ? {} : { attack: !!(nearby || incoming), ...input });
     releaseSceneInput = inScene;
     for (const event of state.events) {
+      if (event.type === 'collect') visited.collected.set(event.id, { time: state.time, x: state.player.x, y: state.player.y, beforeExit: !state.won });
       if (event.type === 'checkpoint') visited.checkpoints.add(event.id);
       if (event.type === 'lever' && event.active) visited.levers.add(event.id);
       if (event.type === 'crack') visited.fragiles.add(event.id);
@@ -213,6 +216,8 @@ function pilot(level, runState, { visitService = false, difficulty } = {}) {
       if (!visitService) return;
       const portal = level.portals?.[0];
       assert.ok(portal?.branch && portal.supportId, 'an optional entrance belongs to authored service architecture');
+      assert.ok(portal.branch.approachX < portal.branch.landingX && portal.branch.landingX < portal.x, 'the service climb must face the direction of progress');
+      assert.ok(state.player.x <= portal.branch.approachX + 20, `${portal.id}: reach the branch from its left approach instead of walking past it and returning (${state.player.x.toFixed(1)} > ${portal.branch.approachX})`);
       this.moveTo(portal.branch.approachX);
       for (let n = 0; n < 120 && !state.player.grounded; n++) step();
       this.moveTo(portal.branch.approachX);
@@ -221,7 +226,7 @@ function pilot(level, runState, { visitService = false, difficulty } = {}) {
       this.jumpTo(portal.branch.landingX, { precise: true });
       this.moveTo(portal.branch.landingX, { autoJump: false });
       this.wait(12);
-      assert.ok(state.player.grounded && Math.abs(state.player.y + 25 - portal.branch.floorY) < 8, 'the first ordinary jump lands on the clear side of the real service deck');
+      assert.ok(state.player.grounded && Math.abs(state.player.y + 25 - portal.branch.floorY) < 8, `${portal.id}: the first ordinary jump lands on the clear side of the real service deck: ${state.player.x.toFixed(1)},${state.player.y.toFixed(1)} vs ${portal.branch.floorY}`);
       assert.equal(state.portals[0].inRange, false, 'standing beside the solid pipe does not permit entering through its wall');
       this.jumpTo(portal.x, { precise: true });
       this.moveTo(portal.x, { autoJump: false });
@@ -279,6 +284,7 @@ function pilot(level, runState, { visitService = false, difficulty } = {}) {
 
 function counterweightStart(bot) {
   bot.fight('g2-weight-keeper');
+  for (let frame = 0; frame < 30 && !bot.state.bodies.some(body => body.id === 'g2-weight-b'); frame++) bot.step();
   assert.ok(bot.state.bodies.some(body => body.id === 'g2-weight-b'), 'the disabled keeper releases a real six-unit weight');
   for (let n = 0; n < 1500 && !bot.state.plates[0].active; n++) bot.step({ move: 1 });
   assert.equal(bot.state.plates[0].active, true, 'push both six-unit crates onto the ten-unit plate');
@@ -376,7 +382,7 @@ const routes = {
     bot.jumpTo(1960);
     bot.jumpTo(2190);
     bot.fight('g3-ferry-drone');
-    bot.rideLift('g3-ferry', 3240);
+    bot.rideLift('g3-ferry', 3185);
     bot.serviceBranch();
     assert.ok(bot.visited.lifts.has('g3-ferry'), 'the ferry is the chapter payoff rather than a second generic bridge');
   },
@@ -396,7 +402,7 @@ const routes = {
     assert.equal(bot.state.lifts[0].awaitingPassenger, true, 'the powered lift stays at the dock until the repairer boards');
     assert.equal(bot.state.lifts[0].progress, 0);
     assert.equal(bot.level.levers.some(lever => lever.id === 'fr-lift-lever'), false, 'no misleading second power switch remains');
-    bot.rideLift('fr-cargo-lift', 2570);
+    bot.rideLift('fr-cargo-lift', 2505);
     assert.equal(bot.state.lifts[0].awaitingPassenger, false, 'actual passenger contact starts the automatic ride');
     bot.serviceBranch();
     bot.gate('fr-gate-lever');
@@ -438,7 +444,7 @@ const routes = {
     bot.walkTo(2420);
     bot.fight('bo-valve-turret');
     bot.pressure('bo-pressure');
-    bot.moveTo(3520); bot.wait(15); // Touch the main-floor lantern before the optional high branch.
+    bot.moveTo(3340); bot.wait(15); // The lantern is before the forward-only service approach.
     bot.serviceBranch();
     bot.rideLift('bo-pressure-lift', 3910);
     bot.fight('bo-upper-drone');
@@ -520,10 +526,18 @@ test('eight exploration rooms retain 48 optional cores and twenty deliberately s
   assert.ok(arena.checkpoints.length >= 1);
 });
 
-for (const level of LEVELS.filter(level => !level.boss)) {
-  test(`${level.id}: input-only route uses the authored machinery and reaches the exit`, () => {
-    const bot = pilot(level);
-    try { bot.wait(30); routes[level.id](bot); bot.finish(); if (process.env.ROUTE_HP_REPORT) console.log(`${level.id}: remaining HP ${bot.state.combat.hp}, duration ${bot.state.time.toFixed(2)}s, hits ${JSON.stringify(bot.visited.hits)}`); }
+for (const difficulty of ['normal', 'easy']) for (const level of LEVELS.filter(level => !level.boss)) {
+  test(`${level.id} / ${difficulty}: input-only route uses the authored machinery and reaches the exit`, () => {
+    const bot = pilot(level, undefined, { difficulty });
+    try {
+      bot.wait(30); routes[level.id](bot); bot.finish();
+      const approachRewards = { counterweight: ['g2-core-e', 'g2-core-f'], pendulums: ['g3-core-e', 'g3-core-f'], freight: ['fr-core-e', 'fr-core-f'], foundry: ['fo-core-e', 'fo-core-f'], boiler: ['bo-core-f'], observatory: ['ob-core-d', 'ob-core-e', 'ob-core-f'] };
+      if (process.env.ROUTE_LOOT_REPORT) console.log(`${level.id}/${difficulty} collected: ${[...bot.visited.collected.keys()].join(',')}; missed: ${level.collectibles.filter(c => !bot.visited.collected.has(c.id)).map(c => c.id).join(',')}`);
+      for (const id of approachRewards[level.id] || []) {
+        assert.ok(bot.visited.collected.get(id)?.beforeExit, `${id}: the ordinary forward route collects the approach reward before automatic exit contact`);
+      }
+      if (process.env.ROUTE_HP_REPORT) console.log(`${level.id}/${difficulty}: remaining HP ${bot.state.combat.hp}, duration ${bot.state.time.toFixed(2)}s, hits ${JSON.stringify(bot.visited.hits)}`);
+    }
     finally { bot.world.destroy(); }
   });
 }
@@ -573,7 +587,12 @@ test('the final light weight can be pulled onto its scale and left after releasi
 for (const level of LEVELS.filter(level => level.portals?.length)) {
   test(`${level.id}: ordinary input visits the raised service branch, returns safely and completes the main route`, () => {
     const bot = pilot(level, undefined, { visitService: true });
-    try { bot.wait(30); routes[level.id](bot); bot.finish(); }
+    try {
+      bot.wait(30); routes[level.id](bot); bot.finish();
+      for (const id of ({ counterweight: ['g2-core-d'], freight: ['fr-core-c'] }[level.id] || [])) {
+        assert.ok(bot.visited.collected.get(id)?.beforeExit, `${id}: the ordinary pipe approach reaches the visible reward above its support`);
+      }
+    }
     finally { bot.world.destroy(); }
   });
 }
@@ -689,51 +708,56 @@ test('walking against the freight belt cannot bypass its direction and cargo int
   } finally { bot.world.destroy(); }
 });
 
-test('delivered freight resists prolonged pushing at a visible stop and the repairer can jump past it', t => {
+test('a delivered freight crate permits a flat doorway crossing and the following keyboard grapple', t => {
   const level = LEVELS.find(item => item.id === 'freight'), bot = pilot(level, undefined, { difficulty: 'normal' });
   const cargo = () => bot.world.bodyById.get('fr-cargo-a');
   try {
+    assert.equal(level.solids.some(solid => solid.id === 'fr-delivery-stop'), false, 'the rejected raised bumper is removed');
+    const launch = level.solids.find(solid => solid.id === 'fr-launch');
+    assert.equal(launch.y - launch.h / 2, 620, 'the passage keeps a flat floor');
+    assert.ok(!level.solids.some(solid => solid.x > 1060 && solid.x < 1490 && solid.y - solid.h / 2 < 620 && solid.y + solid.h / 2 > 416), 'no renamed bumper or hidden wall occupies the doorway');
     bot.fight('fr-entry-walker');
     bot.gate('fr-direction-lever');
     for (let frame = 0; frame < 1200 && !bot.state.plates[0].active; frame++) bot.step();
     bot.wait(40);
-    assert.equal(bot.state.plates[0].active, true);
     assert.equal(bot.state.doors[0].open, true);
     const hp = bot.state.combat.hp;
-    let lostDelivery = false;
-    for (let frame = 0; frame < 480 && !bot.state.dead; frame++) {
+    for (let frame = 0; frame < 1200 && bot.state.player.x < 1378 && !bot.state.dead; frame++) {
       bot.step({ move: 1 });
-      lostDelivery ||= !bot.state.plates[0].active || !bot.state.doors[0].open;
+      assert.equal(bot.state.doors[0].jammed, false, 'pushing the real crate must not jam it in a closing door');
+      if (bot.state.player.x > 1270) assert.equal(bot.state.doors[0].open, true, 'the wider scale stays active until the repairer has cleared the doorway');
     }
-    assert.equal(lostDelivery, false, 'holding right must not shove a completed delivery under the closing gate');
-    assert.equal(bot.state.dead, false);
-    const stop = level.solids.find(solid => solid.id === 'fr-delivery-stop');
-    assert.ok(stop && stop.kind === 'metal', 'the end stop must use the visible bolted metal platform renderer');
-    const body = bot.world.bodyById.get(stop.id);
-    assert.equal(body.isSensor, false);
-    assert.ok(cargo().bounds.max.x <= body.bounds.min.x + 1, 'the real cargo body stops before the real bumper');
-    assert.ok(cargo().bounds.min.x >= level.plates[0].x - level.plates[0].w / 2);
-
-    // Keep the direction condition meaningful even with a successfully parked load.
-    bot.moveTo(400, { autoJump: false }); bot.wait(18);
-    assert.equal(bot.world.interactNear(), true); bot.wait(40);
-    assert.equal(bot.state.levers.find(item => item.id === 'fr-direction-lever').active, false);
-    assert.equal(bot.state.plates[0].active, true);
-    assert.equal(bot.state.doors[0].open, false, 'the wrong direction must still close the gate');
-    assert.equal(bot.world.interactNear(), true); bot.wait(40);
-    assert.equal(bot.state.doors[0].open, true);
-
-    bot.moveTo(1135, { autoJump: false }); bot.wait(12);
-    for (let jump = 0; jump < 3 && bot.state.player.x < 1354; jump++) bot.jumpTo(1378, { precise: true });
-    bot.moveTo(1378, { autoJump: false });
-    bot.wait(12);
-    assert.ok(bot.state.player.x > 1372 && bot.state.player.x < 1395, `ordinary walking and jumping must pass the cargo, bumper and gate onto the launch floor: ${bot.state.player.x.toFixed(1)},${bot.state.player.y.toFixed(1)}`);
+    assert.ok(bot.state.player.x >= 1378, 'ordinary walking/pushing passes the doorway without a mandatory bumper jump');
     assert.equal(bot.state.player.grounded, true);
-    assert.equal(bot.state.plates[0].active, true); assert.equal(bot.state.doors[0].open, true);
-    assert.equal(bot.state.doors[0].jammed, false);
-    assert.equal(bot.state.combat.hp, hp); assert.equal(bot.state.dead, false);
-    assert.equal(bot.world.rope, null, 'crossing must not require a recovery pull');
-    t.diagnostic(`Cargo ${cargo().position.x.toFixed(1)}, weight ${bot.state.plates[0].weight.toFixed(1)}, repairer ${bot.state.player.x.toFixed(1)},${bot.state.player.y.toFixed(1)}; ordinary inputs, no reset.`);
+    assert.equal(bot.state.combat.hp, hp);
+    assert.equal(bot.state.dead, false);
+    assert.equal(bot.world.rope, null, 'crossing must not require recovery by dragging the crate backward');
+    t.diagnostic(`Cargo ${cargo().position.x.toFixed(1)}, weight ${bot.state.plates[0].weight.toFixed(1)}, repairer ${bot.state.player.x.toFixed(1)},${bot.state.player.y.toFixed(1)}; flat floor, ordinary inputs.`);
+
+    // Use the actual keyboard selector as well as the targeted mouse route:
+    // a displaced delivery crate must not capture E before the next ring.
+    bot.walkTo(1425, { autoJump: false }); bot.wait(8);
+    assert.equal(bot.state.player.grounded, true, 'start the next jump on the real flat departure floor');
+    const source = readFileSync(new URL('../game.js', import.meta.url), 'utf8');
+    const from = source.indexOf('function tryAutoGrapple()'), to = source.indexOf('function nearbyDevice(', from);
+    assert.ok(from >= 0 && to > from, 'exercise the shipped automatic-grapple function');
+    const context = { world: bot.world, state: bot.state, mode: 'playing', PHYSICS, keys: new Set(['KeyD', 'KeyE', 'KeyW']), jumpQueued: false, touchDown: () => false, grappleSource: null };
+    vm.createContext(context); vm.runInContext(source.slice(from, to), context);
+    context.tryAutoGrapple();
+    assert.equal(bot.world.rope?.targetId, 'fr-cargo-a', 'without jump intent the nearby real cargo remains available for pulling');
+    bot.world.releaseGrapple();
+    context.state = bot.world.getState(); context.keys.add('Space'); context.jumpQueued = true;
+    t.diagnostic(`Departure ${bot.state.player.x.toFixed(1)},${bot.state.player.y.toFixed(1)}; ring candidate ${bot.world.findGrappleTarget(1610, 290)?.id || 'none'}, cargo ${cargo().position.x.toFixed(1)},${cargo().position.y.toFixed(1)}.`);
+    context.tryAutoGrapple();
+    assert.equal(bot.world.rope?.targetId, 'fr-anchor-a', 'forward jump plus E selects the relocated ring instead of the same nearby cargo');
+    bot.step({ move: 1, jump: true, reel: 1 });
+    for (let frame = 1; frame < 48; frame++) bot.step({ move: 1, reel: 1 });
+    bot.world.releaseGrapple();
+    for (let frame = 0; frame < 39; frame++) bot.step({ move: 1 });
+    assert.equal(bot.state.dead, false);
+    assert.ok(bot.state.player.x > 1795 && bot.state.player.y < 620, '800ms swing and 650ms forward release reach the real next floor');
+    assert.equal(bot.state.combat.hp, hp);
+    t.diagnostic(`Forward keyboard swing: repairer ${bot.state.player.x.toFixed(1)},${bot.state.player.y.toFixed(1)} after release; ordinary inputs from the authored spawn.`);
   } finally { bot.world.destroy(); }
 });
 

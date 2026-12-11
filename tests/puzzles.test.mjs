@@ -21,6 +21,9 @@ test('the authored keeper releases a real weight, but defeating it alone does no
     assert.equal(world.bodyById.has('g2-weight-b'), false);
     let result = run(world, 600, () => ({ move: 1, attack: true }), state => state.enemies.find(enemy => enemy.id === 'g2-weight-keeper').defeated);
     assert.equal(result.state.dead, false);
+    assert.equal(result.state.enemies.find(enemy => enemy.id === 'g2-weight-keeper').cargoDrop.phase, 'separating');
+    assert.equal(world.bodyById.has('g2-weight-b'), false, 'the latch separates before the physical weight is released');
+    result = run(world, 24, () => ({}), state => state.enemies.find(enemy => enemy.id === 'g2-weight-keeper').cargoDrop.phase === 'airborne');
     const released = world.bodyById.get('g2-weight-b');
     assert.ok(released && !released.isStatic && released.mass === 6, 'the reclaimed weight is a movable Matter body');
     assert.equal(result.state.plates[0].active, false);
