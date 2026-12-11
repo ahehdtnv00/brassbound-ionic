@@ -1,12 +1,12 @@
 // BRASSBOUND physics. Matter handles contact, mass, friction and hinges;
 // the controller supplies a limited walking force and a unilateral cable.
-import { BossEncounter } from './game-boss.js?v=5.3.1';
+import { BossEncounter } from './game-boss.js?v=5.4.1';
 import { CombatSystem } from './game-combat.js?v=5.2.0';
 import { EnemyDirector } from './game-enemies.js?v=5.2.0';
 import { normaliseRunState } from './game-run.js?v=5.1.0';
 import { getGrappleGrip } from './game-player-motion.js?v=5.2.0';
 import { getDifficulty, WORKSHOP_ITEMS } from './game-difficulty.js?v=5.1.0';
-import { CollapseEscape } from './game-escape.js?v=5.4.0';
+import { CollapseEscape } from './game-escape.js?v=5.4.1';
 
 const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, Number.isFinite(v) ? v : a));
 const finite = (v, fallback = 0) => Number.isFinite(v) ? v : fallback;
@@ -151,7 +151,6 @@ export class PhysicsWorld {
     (this.level.solids || []).forEach((s, i) => {
       const body = M.Bodies.rectangle(s.x, s.y, s.w, s.h, { isStatic: true, angle: finite(s.angle), friction: .48, restitution: .02 });
       this._add(body, { ...s, id: s.id || `solid-${i}`, kind: s.kind || 'stone', w: s.w, h: s.h, magnetic: !!s.magnetic });
-      if (s.oneWay) this.oneWayDecks.push({ body, solidMask: body.collisionFilter.mask });
     });
     for (const portal of this.portals.filter(item => item.kind === 'pipe' && item.pipe)) {
       const { rimY, baseY, width } = portal.pipe;
@@ -250,6 +249,7 @@ export class PhysicsWorld {
     this.bodyById.set(meta.id, body);
     this.collidables.push(body);
     this.M.Composite.add(this.world, body);
+    if (meta.oneWay) this._registerOneWayDeck(body);
     return body;
   }
 
@@ -342,16 +342,41 @@ export class PhysicsWorld {
     return !body.plugin.brassbound?.oneWay || !!(body.collisionFilter.mask & PLAYER_COLLISION_CATEGORY);
   }
 
+  _registerOneWayDeck(body) {
+    if (this.oneWayDecks.some(item => item.body === body)) return;
+    const solidMask = body.collisionFilter.mask;
+    this.oneWayDecks.push({ body, solidMask, previousTop: materialBounds(body).min.y });
+    // A new moving platform must not claim an overlapping player as a rider
+    // before its first relative-contact test.
+    body.collisionFilter.mask = solidMask & ~PLAYER_COLLISION_CATEGORY;
+  }
+
+  _unregisterOneWayDeck(body) {
+    const index = this.oneWayDecks.findIndex(item => item.body === body);
+    if (index < 0) return;
+    body.collisionFilter.mask = this.oneWayDecks[index].solidMask;
+    this.oneWayDecks.splice(index, 1);
+  }
+
+  _prepareOneWayDecks() {
+    // Capture both surfaces before motors carry passengers or move a top face.
+    this.playerFeetBeforeStep = materialBounds(this.player).max.y;
+    for (const item of this.oneWayDecks) item.previousTop = materialBounds(item.body).min.y;
+  }
+
   _updateOneWayDecks() {
-    // Only the repairer can rise through the authored service decks. Other
-    // bodies retain normal contact with both faces of the same solid body.
-    const previousFeet = this.playerFeetBeforeStep ?? materialBounds(this.player).max.y;
-    for (const { body, solidMask } of this.oneWayDecks) {
+    // Only the repairer passes the underside. Props and enemies keep ordinary
+    // solid contact. Include passenger transport in the measured movement so
+    // a descending platform cannot leave its standing rider behind.
+    const feet = materialBounds(this.player).max.y;
+    const previousFeet = this.playerFeetBeforeStep ?? feet;
+    for (const { body, solidMask, previousTop } of this.oneWayDecks) {
       const top = materialBounds(body).min.y;
-      // Test the sole before integration so a descending step that crosses
-      // the surface still lands. A body turning downward while embedded from
-      // below must finish passing through instead of being pushed onto the top.
-      const landFromAbove = this.player.velocity.y >= 0 && previousFeet <= top + 1;
+      const relativeTravel = (feet - previousFeet) - (top - previousTop);
+      // The full material sole must have been above the old top. Merely
+      // turning downward inside a lift, or a lift passing down through a
+      // grounded player's head, cannot promote that player onto its top.
+      const landFromAbove = relativeTravel >= -1e-6 && previousFeet <= previousTop + 1;
       body.collisionFilter.mask = landFromAbove ? solidMask : solidMask & ~PLAYER_COLLISION_CATEGORY;
     }
   }
@@ -837,6 +862,7 @@ export class PhysicsWorld {
     // A stationary player alone would be carried into a gap by a moving belt.
     if (this.cinematic) { this._stepCinematic(dt); return; }
     this.time += dt;
+    this._prepareOneWayDecks();
     this.enemies.beforeStep(dt);
     this.boss?.beforeStep(dt, musicTime);
     this.escape?.beforeStep(dt);
@@ -897,7 +923,6 @@ export class PhysicsWorld {
     }
     const oldGrounded = this.grounded;
     const fallingSpeed = body.velocity.y;
-    this.playerFeetBeforeStep = materialBounds(body).max.y;
     M.Engine.update(this.engine, dt * 1000);
     this.boss?.afterStep(dt, reelInput);
     this.enemies.afterStep(dt);
@@ -1375,6 +1400,8 @@ export class PhysicsWorld {
     if (!this.engine) return;
     this.M.Events.off(this.engine, 'collisionStart', this._onCollision);
     this.M.Events.off(this.engine, 'beforeSolve', this._beforeSolve);
+    for (const { body, solidMask } of this.oneWayDecks) body.collisionFilter.mask = solidMask;
+    this.oneWayDecks = []; this.playerFeetBeforeStep = null;
     this.M.Composite.clear(this.engine.world, false);
     this.M.Engine.clear(this.engine);
     this.rope = null;

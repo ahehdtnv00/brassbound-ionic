@@ -156,6 +156,7 @@ export class BossEncounter {
 
   _removeMaterial(body) {
     if (!body) return;
+    this.world._unregisterOneWayDeck(body);
     this.M.Composite.remove(this.world.world, body);
     for (const list of [this.world.bodies, this.world.collidables]) { const i = list.indexOf(body); if (i >= 0) list.splice(i, 1); }
     const id = body.plugin.brassbound?.id;
@@ -164,7 +165,7 @@ export class BossEncounter {
   _block(id, x, top, w, h, role, lift = false) {
     const body = this.M.Bodies.rectangle(x, top + h / 2, w, h, { isStatic: true, friction: .75, restitution: 0 });
     const item = { id: `${this.id}-${id}`, body, x, y: top + h / 2, w, h, role, active: true, velocity: { x: 0, y: 0 }, baseTop: top };
-    this.world._add(body, { id: item.id, kind: 'bossArena', role, w, h, magnetic: false });
+    this.world._add(body, { id: item.id, kind: 'bossArena', role, w, h, magnetic: false, ...(lift ? { oneWay: true } : {}) });
     (lift ? this.arenaLifts : this.arenaBlocks).push(item); return item;
   }
   _fractureArena() {
