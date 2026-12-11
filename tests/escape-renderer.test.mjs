@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import Matter from 'matter-js';
 import { getEscapeCameraTarget, getEscapeShake, getEscapePrelude, sampleEscapeRain, renderEscapeBackdrop, renderEscapeHazards, renderEscapePrelude, renderEscapeComponent, renderEscapeExit } from '../game-escape-renderer.js';
 import { GameRenderer } from '../game-renderer.js';
 import { createEscapeLevel } from '../game-escape.js';
+import { PhysicsWorld } from '../game-physics.js';
 
 const snapshot = () => ({ active: true, elapsed: 7.4, stage: 2, frontX: 310, shake: .8,
   warnings: [{ id: 'loose-gear', kind: 'gear', x: 700, y: 153, groundY: 620, w: 66, h: 66, progress: .7, remaining: .4 }],
@@ -164,19 +166,122 @@ function verticalRenderer(width = 1280, height = 720, reducedMotion = false) {
   return { renderer, level };
 }
 
-test('each broad cave-in reveals the real lower catch before the floor breaks, across screen shapes', () => {
+test('all four cave-ins retain the running frame through approach, warning and jumps without revealing the catch', () => {
   const level = createEscapeLevel();
   for (const [width, height] of [[1280, 720], [568, 320], [390, 844]]) {
     const { renderer } = verticalRenderer(width, height);
     for (const cave of level.escape.caveIns) {
-      const player = { x: cave.triggerX - 40, y: cave.top - 23, vx: 400, vy: 0, grounded: true };
-      const escape = { active: true, floorY: cave.top, routePhase: 'run', caveInId: cave.id, caveIns: [{ ...cave, state: 'intact' }],
-        cameraBounds: { top: cave.top - 120, bottom: cave.landingY + 70 } };
-      const target = getEscapeCameraTarget(escape, level.escape, player, renderer.width, renderer.height);
-      assert.ok((player.y - 70 - target.y) * target.zoom >= 60, `${cave.id} ${width}: full character clears the upper frame`);
-      assert.ok((cave.landingY + 24 - target.y) * target.zoom < renderer.height - 15, `${cave.id} ${width}: landing is visible before the first break`);
-      assert.ok((cave.landingY - target.y) * target.zoom > renderer.height * .55, 'the catch remains below the player in the same continuous room');
+      const base = getEscapeCameraTarget({ floorY: cave.top, routePhase: 'run', caveIns: [] }, {},
+        { x: cave.triggerX - 700, y: cave.top - 23, vx: 400, vy: 0, grounded: true }, renderer.width, renderer.height);
+      for (const status of ['intact', 'warning', 'collapsing']) for (const offset of [-640, -350, -40, 150, 350]) for (const rise of [0, 75, 185]) {
+        const player = { x: cave.triggerX + offset, y: cave.top - 23 - rise, vx: 400, vy: rise ? 300 : 0, grounded: rise === 0 };
+        // The support resolver can already see the overlapping lower surface;
+        // neither that guide nor stale preview bounds may reveal it early.
+        const escape = { active: true, floorY: cave.landingY, routePhase: rise ? 'fall' : 'run', caveInId: cave.id,
+          caveIns: [{ ...cave, state: status }], cameraBounds: { top: cave.top - 120, bottom: cave.landingY + 70 } };
+        const target = getEscapeCameraTarget(escape, level.escape, player, renderer.width, renderer.height);
+        assert.equal(target.y, base.y, `${cave.id} ${width} ${status}: camera waits for actual downward travel`);
+        assert.equal(target.zoom, base.zoom, 'no zoom-out announces the cave-in');
+        assert.equal(target.vertical, false, 'a jump during the warning is still ordinary running framing');
+        assert.ok((cave.landingY - target.y) * target.zoom > renderer.height, 'the lower catch has not been revealed');
+      }
+      // Missing snapshot IDs must not restore the former approach preview.
+      const fallback = getEscapeCameraTarget({ floorY: cave.top }, level.escape,
+        { x: cave.triggerX - 40, y: cave.top - 23, grounded: true }, renderer.width, renderer.height);
+      assert.equal(fallback.y, base.y); assert.equal(fallback.zoom, base.zoom);
     }
+  }
+});
+
+test('a cave camera travels by the actual fall distance and reaches the lower running frame without a landing cut', () => {
+  const level = createEscapeLevel();
+  for (const [width, height] of [[1280, 720], [568, 320], [390, 844]]) for (const cave of level.escape.caveIns) {
+    const { renderer } = verticalRenderer(width, height);
+    const start = { x: cave.from + 500, y: cave.top - 23, vx: 400, vy: 0, grounded: true };
+    const escape = { active: true, floorY: cave.landingY, routePhase: 'fall', caveInId: cave.id, caveIns: [{ ...cave, state: 'open' }] };
+    const initial = getEscapeCameraTarget(escape, level.escape, start, renderer.width, renderer.height);
+    for (const distance of [0, 1, 10, 60, 180, 350, cave.landingY - cave.top]) {
+      const target = getEscapeCameraTarget(escape, level.escape, { ...start, y: start.y + distance, vy: 900, grounded: false }, renderer.width, renderer.height);
+      assert.ok(Math.abs(target.y - initial.y - distance) < 1e-8, 'camera does not run ahead of the falling character');
+      assert.equal(target.zoom, initial.zoom, 'a cave-in keeps the same readable character scale');
+    }
+    const landed = getEscapeCameraTarget({ floorY: cave.landingY, routePhase: 'run', caveIns: [] }, {},
+      { ...start, y: cave.landingY - 23, grounded: true }, renderer.width, renderer.height);
+    assert.ok(Math.abs(landed.y - initial.y - (cave.landingY - cave.top)) < 1e-8, 'last falling frame and lower running frame meet');
+  }
+});
+
+test('real cave-in bodies fall before the camera moves, then stay visible through each lower-floor landing', () => {
+  for (const [width, height] of [[1280, 720], [568, 320], [390, 844]]) for (const reducedMotion of [false, true]) {
+    for (const cave of createEscapeLevel().escape.caveIns) {
+      const { renderer, level } = verticalRenderer(width, height, reducedMotion);
+      level.spawn = { x: cave.triggerX - 120, y: cave.top - 26 };
+      const world = new PhysicsWorld(Matter, level, { difficulty: 'normal' });
+      let state = world.getState(), fell = false, landed = false;
+      renderer.lastState = state; renderer.snapTo(state.player);
+      const initialY = renderer.camera.y, initialZoom = renderer.camera.zoom;
+      try {
+        for (let frame = 0; frame < 240 && !state.dead; frame++) {
+          state = world.update(1 / 60, { move: 1 });
+          const previousY = renderer.camera.y;
+          renderer.lastState = state; renderer._follow(state.player, 1 / 60);
+          const collapse = state.escape.caveIns.find(item => item.id === cave.id);
+          if (['intact', 'warning'].includes(collapse.state)) {
+            assert.equal(renderer.camera.y, initialY, `${cave.id}: standing on the real warning floor cannot pan down`);
+          }
+          if (!fell && Math.abs(renderer.camera.y - initialY) > 1) {
+            assert.ok(['collapsing', 'open'].includes(collapse.state));
+            assert.ok(state.player.y > cave.top - 23 && state.player.vy > 0, 'the floor breaks and the body descends before the view moves');
+            fell = true;
+          }
+          const zoom = renderer.camera.zoom;
+          assert.equal(zoom, initialZoom);
+          assert.ok(Math.abs((renderer.camera.y - previousY) * zoom) < 30, 'physical descent produces continuous camera travel');
+          assert.ok((state.player.y - 70 - renderer.camera.y) * zoom > 60, 'full character head remains in frame');
+          assert.ok((state.player.y + 24 - renderer.camera.y) * zoom < renderer.height - 60, 'falling boots remain in frame');
+          if (fell && state.player.grounded && Math.abs(state.player.y + 23 - cave.landingY) < 3) { landed = true; break; }
+        }
+        assert.ok(fell && landed && !state.dead, `${cave.id}: the simulated body reaches its real catch floor`);
+      } finally { world.destroy(); }
+    }
+  }
+});
+
+test('lower-room rubble and subsequent jumps cannot reactivate the old cave camera', () => {
+  for (const cave of createEscapeLevel().escape.caveIns) {
+    const { renderer, level } = verticalRenderer();
+    const rubble = level.solids.find(body => body.id.startsWith('escape-rubble') && body.x > cave.from - 200 && body.x < cave.to + 500
+      && Math.abs(body.y + body.h / 2 - cave.landingY) < 1);
+    assert.ok(rubble, `${cave.id}: use actual lower-room rubble`);
+    level.spawn = { x: rubble.x, y: cave.landingY - rubble.h - 90 };
+    const world = new PhysicsWorld(Matter, level, { difficulty: 'normal' });
+    const collapse = world.escape.caveIns.find(item => item.id === cave.id);
+    collapse.started = -3; collapse.state = 'open';
+    const targetY = cave.landingY - renderer.height * .84;
+    let state = world.getState(), landed = false, jumped = false;
+    try {
+      for (let frame = 0; frame < 90 && !state.dead; frame++) {
+        state = world.update(1 / 60, {});
+        if (!state.player.grounded) continue;
+        const target = getEscapeCameraTarget(state.escape, level.escape, state.player, renderer.width, renderer.height);
+        assert.equal(target.y, targetY, 'the very first grounded lower-rubble snapshot uses the lower room');
+        landed = true; break;
+      }
+      assert.ok(landed);
+      // Record the grounded catch before jumping, as the ordinary fixed step
+      // does. The body stays under real gravity and collision throughout.
+      state = world.update(1 / 60, {});
+      assert.equal(state.escape.caveIns.find(item => item.id === cave.id).landed, true);
+      assert.notEqual(state.escape.caveInId, cave.id);
+      for (let frame = 0; frame < 90 && !state.dead; frame++) {
+        state = world.update(1 / 60, { jump: frame === 0 });
+        jumped ||= !state.player.grounded && state.player.vy < -100;
+        const target = getEscapeCameraTarget(state.escape, level.escape, state.player, renderer.width, renderer.height);
+        assert.equal(target.y, targetY, 'jumping back into the old cave bounds retains the lower floor guide');
+        assert.equal(target.zoom, 1);
+      }
+      assert.ok(jumped && !state.dead, 'the lower-room check includes a real physical jump');
+    } finally { world.destroy(); }
   }
 });
 

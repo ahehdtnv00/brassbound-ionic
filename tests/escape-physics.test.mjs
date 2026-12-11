@@ -41,7 +41,7 @@ test('the aftermath has three vertical cycles, real catches, two unsupported cab
 
 // Thirty actual input-driven Matter routes, not browser playthroughs. All use
 // the normal spawn/health, every physical floor and hazard, ordinary run/jump,
-// pump positioning and real range-checked grapple/reel inputs. Nothing moves a
+// continuously held forward input through pumps and real range-checked grapple/reel inputs. Nothing moves a
 // body, suppresses damage, changes time, heals, or skips to a later room.
 for (const difficulty of ['easy', 'normal', 'hard']) for (const [display, schedule] of Object.entries(ESCAPE_DISPLAY_SCHEDULES)) for (const hesitate of [false, true]) {
   test(`${difficulty}, ${display}, ${hesitate ? 'brief releases' : 'continuous controls'}: completes all vertical escape cycles`, t => {
@@ -73,7 +73,7 @@ for (const difficulty of ['easy', 'normal', 'hard']) for (const [display, schedu
       assert.equal(state.won, true, `stopped at ${state.player.x.toFixed(1)},${state.player.y.toFixed(1)}`);
       assert.equal(state.player.grounded, true);
       assert.ok(Math.abs(state.player.y - 597.117) < .25);
-      assert.ok(state.time > 78 && state.time < 95, 'about eighty seconds of active route, with slack for ordinary input changes');
+      assert.ok(state.time > 75 && state.time < 95, 'about eighty seconds of active route, with slack for ordinary input changes');
       assert.equal(state.combat.hp, 2.5);
       assert.equal(damage, 0, 'all half-health runs have a fair damage-free path');
       assert.ok(maxY > 1780 && minY < 480, 'the route traverses deep chambers and returns above them');
@@ -332,7 +332,7 @@ for (const pumpId of ['deep-pump', 'relay-pump', 'balcony-pump', 'last-pump']) t
       assert.equal(world.combat.invulnerableUntil, 0);
       assert.equal(state.combat.dash.active, false);
     }
-    assert.ok(entry && entry.vx > 400 && entry.vy < -700, 'the entry carries genuine running and upward momentum');
+    assert.ok(entry && entry.vx > 200 && entry.vy < -500, 'the current carries genuine forward and upward momentum');
     assert.ok(cleared && Math.abs(cleared.vx) < 3, 'neutral input lets the column hold the horizontal position naturally');
     assert.ok(maxNeutralDrift < 70, `neutral drift was ${maxNeutralDrift.toFixed(1)} px`);
     assert.equal(landed, true);
@@ -362,8 +362,8 @@ test('the public deep-pump airborne release keeps its upward force and drifts le
   } finally { world.destroy(); }
 });
 
-test('air-column neutral drag does not change deliberate steering, inactive air or ordinary airborne motion', () => {
-  for (const scenario of [{ move: -1, active: true }, { move: 1, active: true }, { move: 0, active: false }, { move: 0, active: true, outside: true }]) {
+test('air-column carry leaves leftward escape, inactive air and ordinary airborne motion unchanged', () => {
+  for (const scenario of [{ move: -1, active: true }, { move: 1, active: false }, { move: 0, active: false }, { move: 1, active: true, outside: true }, { move: 0, active: true, outside: true }]) {
     const level = createEscapeLevel();
     level.spawn = { x: scenario.outside ? 9000 : 9401, y: 1461 };
     const ordinaryLevel = { ...level }; delete ordinaryLevel.escape;
@@ -382,4 +382,65 @@ test('air-column neutral drag does not change deliberate steering, inactive air 
       assert.equal(normal.dead, false);
     } finally { escape.destroy(); ordinary.destroy(); }
   }
+});
+
+for (const pumpId of ['deep-pump', 'relay-pump', 'balcony-pump', 'last-pump']) test(`${pumpId}: held forward input rides through charging, late bursts and recovery to the upper floor`, t => {
+  let fastest = Infinity, slowest = 0;
+  // Waits occur on the lower approach before the run begins. Once forward is
+  // held, it stays held through the entire ascent, landing and departure.
+  // All phase differences arise from ordinary elapsed time, never clock edits.
+  for (const delay of [0, .75, 2.7, 3.3, 4]) for (const move of [.35, .65, 1]) {
+    const level = createEscapeLevel(), pump = level.escape.airColumns.find(item => item.id === pumpId);
+    level.spawn = { x: pump.x - pump.w / 2 - 70, y: pump.bottom - 26 };
+    const world = makeWorld('normal', level);
+    let state = world.getState(), previous = state, landed = false, launched = false, minY = state.player.y;
+    try {
+      for (let frame = 0; state.time < 12 && !state.dead && !landed; frame++) {
+        state = world.update(1 / 60, { move: state.time < delay ? 0 : move, dash: true });
+        launched ||= state.events.some(event => event.type === 'escapeAirLaunch' && event.id === pump.id);
+        minY = Math.min(minY, state.player.y);
+        const dt = state.time - previous.time;
+        assert.ok(Math.hypot(state.player.x - previous.player.x, state.player.y - previous.player.y) < 2100 * dt + 2, 'current motion is continuous');
+        assert.equal(world.combat.invulnerableUntil, 0);
+        assert.equal(state.combat.dash.active, false);
+        landed = state.player.grounded && state.player.x > pump.landingX - 35 && Math.abs(state.player.y + 23 - pump.landingY) < 2;
+        previous = state;
+      }
+      assert.equal(state.dead, false, `${delay}s approach / ${move} input died at ${state.player.x},${state.player.y}`);
+      assert.equal(landed, true, `${delay}s approach / ${move} input missed the real landing`);
+      assert.equal(launched, true);
+      assert.ok(minY < pump.landingY - 70, 'the actor rose above the destination under pressure');
+      assert.equal(state.combat.hp, 2.5);
+      const landingX = state.player.x;
+      fastest = Math.min(fastest, state.time - delay); slowest = Math.max(slowest, state.time - delay);
+      for (let frame = 0; frame < 15; frame++) state = world.update(1 / 60, { move });
+      assert.equal(state.dead, false);
+      assert.equal(state.player.grounded, true);
+      assert.ok(state.player.x > landingX + 20, 'the same held input continues running across the upper floor');
+      assert.ok(Math.abs(state.player.y + 23 - pump.landingY) < 2);
+    } finally { world.destroy(); }
+  }
+  t.diagnostic(`15 genuine input approaches; .35/.65/1 forward; five start phases; ${fastest.toFixed(2)}–${slowest.toFixed(2)}s from starting the run to landing.`);
+});
+
+test('a completed lower-floor landing retires the old cave camera target during subsequent jumps', () => {
+  const level = createEscapeLevel(), cave = level.escape.caveIns[0];
+  level.spawn = { x: cave.from + 100, y: cave.top - 26 };
+  const world = makeWorld('normal', level);
+  let state = world.getState();
+  try {
+    while (state.time < 5 && !state.escape.caveIns[0].landed && !state.dead) state = world.update(1 / 120, {});
+    assert.equal(state.dead, false);
+    assert.equal(state.player.grounded, true);
+    assert.equal(state.escape.caveIns[0].landed, true);
+    assert.equal(state.escape.caveInId, null);
+    let jumped = false;
+    for (let frame = 0; frame < 90; frame++) {
+      state = world.update(1 / 120, { move: 1, jump: frame < 2 });
+      jumped ||= state.player.y < cave.landingY - 80;
+      assert.equal(state.escape.caveInId, null, 'lower-room motion does not reacquire the upper cave');
+      assert.equal(state.dead, false);
+    }
+    assert.equal(jumped, true);
+  } finally { world.destroy(); }
 });

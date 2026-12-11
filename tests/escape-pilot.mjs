@@ -7,12 +7,8 @@ export function escapeControls(world, state, memory = {}) {
   const block = level.solids.find(body => body.id.startsWith('escape-rubble') && body.x + body.w / 2 > p.x && body.x - body.w / 2 > p.x - 18
     && body.x - body.w / 2 - p.x < 90 && body.y - body.h / 2 < p.y + 11 && body.y + body.h / 2 > p.y - 100);
   jump = !!(p.grounded && (gap || block));
-  memory.pumpsDone ||= new Set();
-  const pump = route.airColumns.find(column => !memory.pumpsDone.has(column.id) && p.x > column.x - column.w / 2 - 130 && p.x < column.landingX + 100 && p.y > column.top - 250);
-  if (pump) {
-    if (p.y + 23 < pump.landingY - 80) memory.pumpsDone.add(pump.id);
-    else { const dx = pump.x - p.x; move = Math.abs(dx) > 14 ? Math.sign(dx) : 0; jump = false; }
-  }
+  // Pumps must work while running forward. There is no positioning, braking
+  // or release-to-wait logic here: the physical current supplies the ascent.
   const crossing = route.grappleCrossings.find(item => p.x > item.from - 200 && p.x < item.to + 100) || route.finalCrossing;
   if (p.x > crossing.from - 200 && p.x < crossing.to + 80) {
     reel = 1;
@@ -40,12 +36,14 @@ export const ESCAPE_DISPLAY_SCHEDULES = Object.freeze({
   'slow frames': [1 / 60, 1 / 60, 1 / 60, 1 / 15, 1 / 60, 1 / 20, 1 / 30],
 });
 
-// A second human-input pattern releases the controls briefly on real landings
+// A second human-input pattern releases the controls briefly on safe landings
 // and on first seeing each pump charge. It also releases the cable when E is
 // released; the helper never preserves an attachment the real controller loses.
 export function escapeRouteInput(world, state, memory = {}, hesitate = false) {
   if (hesitate) {
-    if (state.player.grounded && !memory.wasGrounded && state.time > 1) {
+    const p = state.player;
+    const ledgeNeedsJump = world.level.escape.gaps.some(([from, to, top]) => p.x > from - 110 && p.x < to && Math.abs(p.y + 23 - top) < 65);
+    if (p.grounded && !memory.wasGrounded && state.time > 1 && !ledgeNeedsJump) {
       memory.releaseUntil = state.time + .16;
       memory.releases = (memory.releases || 0) + 1;
     }

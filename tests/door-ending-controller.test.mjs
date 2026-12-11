@@ -25,17 +25,22 @@ const controller = [
   section('function pause()', 'function openChapters('),
   section('function hudText(', 'function updateCinematic('),
   section('function frame(', 'const gameKeys ='),
+  section('const gameKeys = ', 'function queuePointerAttack('),
+  section("$('ending-replay').addEventListener(", "$('reload-button').addEventListener("),
 ].join('\n');
 const resourceRun = normaliseRunState({ hp: 2.5, maxHp: 5, parts: 9, repairKits: 2, capacitors: 1, difficulty: 'hard', purchases: 3, claimedParts: ['g1-core-a'], seenCinematics: ['freight-guardian'], bossProgress: { engine: 2 } });
 const plain = value => JSON.parse(JSON.stringify(value));
 
 function fixture({ index = 0, practice = false, withoutWorld = false } = {}) {
   let context;
-  const elements = new Map(), calls = [], rendered = [];
+  const elements = new Map(), calls = [], rendered = [], windowHandlers = new Map();
   const element = id => {
-    const attributes = new Map(), classes = new Set();
+    const attributes = new Map(), classes = new Set(), listeners = new Map();
     return {
       id, hidden: false, disabled: false, inert: false, open: false, textContent: '', dataset: {}, style: {},
+      tagName: id.endsWith('-screen') ? 'SECTION' : id === 'game' ? 'CANVAS' : 'BUTTON',
+      listeners, addEventListener: (type, handler) => listeners.set(type, handler),
+      querySelectorAll: () => [], getClientRects: () => [{}],
       classList: { add: name => classes.add(name), remove: name => classes.delete(name), contains: name => classes.has(name), toggle(name, on) { if (on) classes.add(name); else classes.delete(name); } },
       getAttribute: name => attributes.get(name), setAttribute: (name, value) => attributes.set(name, value),
       hasPointerCapture: () => false, releasePointerCapture() {},
@@ -60,14 +65,21 @@ function fixture({ index = 0, practice = false, withoutWorld = false } = {}) {
     createEscapeLevel, bound: (value, low, high) => Math.max(low, Math.min(high, value)),
     sampleDoorTransit, getEndingFrame, ENDING_CREDITS_START, ENDING_DURATION, ENDING_REPAIR_START, ENDING_REPAIR_CUES, ENDING_EXTERIOR_CUES,
     document: { body: { dataset: {} }, hidden: false, activeElement: null, querySelectorAll: () => [] },
+    addEventListener: (type, handler) => windowHandlers.set(type, handler),
     window: { Matter }, canvas: get('game'), $: get,
     requestAnimationFrame() {}, performance: { now: () => 1500 },
     renderer: { resize() {}, resetGuidance() {}, setLevel() {}, snapTo() {}, draw: (state, dt, options) => rendered.push({ state, dt, options }) },
     audio: { setAmbiencePaused() {}, setPaused() {}, setEmitter() {}, unlock() {}, metalHit: () => calls.push('wrench'), checkpoint: () => calls.push('clock'), landing: () => calls.push('landing'), bossOverload: () => calls.push('collapse'), steam: () => calls.push('air') },
     music: { setScene() {}, setPaused() {}, unlock() {}, update() {}, restart: scene => calls.push(`music:${scene}`) },
-    updateHud() {}, refreshDifficulty() {}, persist: () => calls.push('save'), calls, rendered,
+    updateHud() {}, refreshDifficulty() {}, tryAutoGrapple() {}, persist: () => calls.push('save'), calls, rendered,
   };
   vm.createContext(context); vm.runInContext(controller, context);
+  context.key = (type, code, changes = {}) => {
+    const event = { code, repeat: false, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, ...changes };
+    windowHandlers.get(type)?.(event);
+    return event;
+  };
+  context.click = id => get(id).listeners.get('click')?.({ type: 'click' });
   context.destroy = () => context.disposeWorlds();
   return context;
 }
@@ -163,12 +175,14 @@ test('a completed escape jumps directly to the exterior fall and replay cannot r
     assert.equal(c.endingFrame.scene, 'exterior');
     assert.equal(c.$('ending-credits').hidden, true); assert.equal(c.$('ending-card').hidden, true);
     const finishedSave = plain(c.save);
-    c.skipEnding(); assert.equal(c.endingElapsed, ENDING_CREDITS_START);
+    assert.equal(c.document.activeElement.id, 'ending-screen');
+    c.advanceEnding(ENDING_CREDITS_START); assert.equal(c.endingElapsed, ENDING_CREDITS_START);
     assert.equal(c.$('ending-credits').hidden, false);
-    c.skipEnding(); assert.equal(c.endingFrame.complete, true);
+    c.advanceEnding(ENDING_DURATION - ENDING_CREDITS_START); assert.equal(c.endingFrame.complete, true);
     assert.equal(c.$('ending-card').hidden, false); assert.equal(c.$('ending-controls').hidden, true);
     assert.equal(c.document.activeElement.id, 'ending-home');
-    assert.equal(c.calls.filter(call => call === 'wrench' || call === 'clock').length, 0, 'skipping does not pile up sound cues');
+    assert.equal(c.calls.filter(call => call === 'wrench').length, 3);
+    assert.equal(c.calls.filter(call => call === 'clock').length, 1);
     c.ending(); assert.equal(c.endingFrame.scene, 'exterior');
     assert.deepEqual(plain(c.save), finishedSave);
   } finally { c.destroy(); }
@@ -195,15 +209,78 @@ test('ending pause freezes animation and repair sounds, then resumes at the same
   } finally { c.destroy(); }
 });
 
-test('reduced motion keeps all credit text stationary and remains skippable', () => {
+test('held running, jumping and confirm keys cannot skip any ending scene after the escape', () => {
+  const c = fixture({ index: LEVELS.length - 1, practice: true });
+  const held = ['KeyD', 'ArrowRight', 'KeyW', 'ArrowUp', 'Space', 'Enter', 'ShiftLeft', 'KeyK', 'KeyE'];
+  try {
+    c.startEscape({ runState: resourceRun, practice: true });
+    for (const code of held) c.key('keydown', code);
+    c.touchPointers.set(7, 'right'); c.touchPointers.set(8, 'jump');
+    c.world.won = true; c.finishChapter();
+    assert.equal(c.mode, 'ending');
+    assert.equal(c.keys.size, 0); assert.equal(c.touchPointers.size, 0);
+    assert.equal(c.document.activeElement.id, 'ending-screen');
+    const scenes = new Set();
+    for (let frame = 0; frame < ENDING_DURATION * 60; frame++) {
+      if (frame % 6 === 0) for (const code of held) {
+        assert.equal(c.key('keydown', code, { repeat: true }).defaultPrevented, true);
+      }
+      c.advanceEnding(1 / 60);
+      assert.ok(Math.abs(c.endingElapsed - (frame + 1) / 60) < 1e-8, 'inputs cannot advance the ending clock');
+      assert.equal(c.mode, 'ending');
+      scenes.add(c.endingFrame.scene);
+      if (c.endingElapsed < ENDING_CREDITS_START) assert.equal(c.$('ending-credits').hidden, true);
+    }
+    c.advanceEnding(.001);
+    for (const code of held) c.key('keyup', code);
+    assert.deepEqual([...scenes].filter(scene => scene !== 'done'), ['exterior', 'dawn', 'repair', 'city', 'credits']);
+    assert.equal(c.endingFrame.complete, true);
+    assert.equal(c.calls.filter(call => call === 'landing').length, 1);
+    assert.equal(c.calls.filter(call => call === 'wrench').length, 3);
+    assert.equal(c.calls.filter(call => call === 'clock').length, 1);
+    assert.equal(c.mode, 'ending', 'released gameplay keys do not activate the completion menu');
+  } finally { c.destroy(); }
+});
+
+test('ending Escape and the pause button only freeze playback, with no skip control', () => {
+  const c = fixture({ withoutWorld: true });
+  try {
+    c.ending(); c.advanceEnding(2.25);
+    c.key('keydown', 'Escape', { repeat: true });
+    assert.equal(c.mode, 'ending', 'an already-held Escape cannot pause the new scene');
+    for (const code of ['KeyD', 'ArrowRight', 'Space', 'Enter']) {
+      assert.equal(c.key('keydown', code).defaultPrevented, true);
+      c.key('keyup', code);
+    }
+    assert.equal(c.endingElapsed, 2.25);
+    c.key('keydown', 'Escape');
+    assert.equal(c.mode, 'paused');
+    c.advanceEnding(120); assert.equal(c.endingElapsed, 2.25);
+    c.key('keyup', 'Escape'); c.key('keydown', 'Escape');
+    assert.equal(c.mode, 'ending');
+    assert.equal(c.document.activeElement.id, 'ending-screen');
+    c.advanceEnding(.25); assert.equal(c.endingElapsed, 2.5);
+    c.click('ending-pause');
+    assert.equal(c.mode, 'paused');
+    c.advanceEnding(120); assert.equal(c.endingElapsed, 2.5);
+    c.resume(); c.advanceEnding(.25);
+    assert.equal(c.endingElapsed, 2.75);
+    const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+    assert.doesNotMatch(html, /id=["']ending-skip["']/);
+    assert.equal(typeof c.skipEnding, 'undefined');
+  } finally { c.destroy(); }
+});
+
+test('reduced motion keeps credit text stationary and preserves the full ending duration', () => {
   const c = fixture();
   try {
-    c.reducedMotion = true; c.ending(); c.skipEnding();
+    c.reducedMotion = true; c.ending(); c.advanceEnding(ENDING_CREDITS_START);
     assert.equal(c.$('ending-roll').style.transform, 'none');
     assert.equal(c.$('ending-screen').dataset.reducedMotion, 'true');
     c.advanceEnding(4);
     assert.equal(c.$('ending-roll').style.transform, 'none');
-    c.skipEnding(); assert.equal(c.endingFrame.complete, true);
+    assert.equal(c.endingFrame.complete, false);
+    c.advanceEnding(ENDING_DURATION - c.endingElapsed); assert.equal(c.endingFrame.complete, true);
   } finally { c.destroy(); }
 });
 
@@ -241,7 +318,7 @@ test('saved completion exposes an epilogue replay without a world or any save mu
     c.resume(); c.frame(1600);
     assert.equal(c.endingElapsed, .2);
     assert.equal(c.canvas.dataset.phase, 'ending');
-    c.skipEnding(); c.skipEnding();
+    c.advanceEnding(ENDING_DURATION);
     assert.equal(c.endingFrame.complete, true);
     c.ending();
     assert.equal(c.endingElapsed, 0);
