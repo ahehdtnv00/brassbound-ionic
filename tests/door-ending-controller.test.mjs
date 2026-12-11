@@ -19,34 +19,37 @@ function section(start, end) {
 }
 const controller = [
   section('function setMode(', 'function refreshDifficulty('),
+  section('function title()', 'function disposeWorlds()'),
   section('function disposeWorlds()', 'function enterBonus('),
   section('function pause()', 'function openChapters('),
   section('function hudText(', 'function updateCinematic('),
+  section('function frame(', 'const gameKeys ='),
 ].join('\n');
 const resourceRun = normaliseRunState({ hp: 2.5, maxHp: 5, parts: 9, repairKits: 2, capacitors: 1, difficulty: 'hard', purchases: 3, claimedParts: ['g1-core-a'], seenCinematics: ['freight-guardian'], bossProgress: { engine: 2 } });
 const plain = value => JSON.parse(JSON.stringify(value));
 
-function fixture({ index = 0, practice = false } = {}) {
+function fixture({ index = 0, practice = false, withoutWorld = false } = {}) {
   let context;
-  const elements = new Map(), calls = [];
+  const elements = new Map(), calls = [], rendered = [];
   const element = id => {
     const attributes = new Map(), classes = new Set();
     return {
-      id, hidden: false, disabled: false, inert: false, textContent: '', dataset: {}, style: {},
+      id, hidden: false, disabled: false, inert: false, open: false, textContent: '', dataset: {}, style: {},
       classList: { add: name => classes.add(name), remove: name => classes.delete(name), contains: name => classes.has(name), toggle(name, on) { if (on) classes.add(name); else classes.delete(name); } },
       getAttribute: name => attributes.get(name), setAttribute: (name, value) => attributes.set(name, value),
       hasPointerCapture: () => false, releasePointerCapture() {},
+      showModal() { this.open = true; }, close() { this.open = false; },
       focus() { context.document.activeElement = this; },
     };
   };
   const get = id => { if (!elements.has(id)) elements.set(id, element(id)); return elements.get(id); };
-  const world = new PhysicsWorld(Matter, LEVELS[index], { runState: resourceRun });
+  const world = withoutWorld ? null : new PhysicsWorld(Matter, LEVELS[index], { runState: resourceRun });
   const save = { records: {}, difficulty: 'normal', current: 0, currentId: LEVELS[0].id, journey: { levelId: LEVELS[0].id, runState: plain(resourceRun), checkpoint: null, elapsed: 12 } };
   context = {
-    world, state: world.getState(), mode: 'playing', pausedMode: 'playing', chapterIndex: index, practiceMode: practice,
+    world, state: world?.getState() || null, mode: withoutWorld ? 'title' : 'playing', pausedMode: 'playing', chapterIndex: index, practiceMode: practice,
     save, elapsed: 18.5, lastEvent: 0, lastHud: '', sectionIndex: 0, previousFrame: 0, nextAutoAim: 0,
     pipeTransit: null, doorTransit: null, endingFrame: null, endingElapsed: 0, endingScene: '',
-    roomParent: null, pendingRoom: null, roomWorlds: new Map(), noticeUntil: 0, workshopSignature: '',
+    roomParent: null, pendingRoom: null, roomWorlds: new Map(), noticeUntil: 0, hurtUntil: 0, workshopSignature: '', cinematicKey: '',
     keys: new Set(), touchPointers: new Map(), touchQueueOwners: new Map(),
     pointer: null, pointerClient: null, primaryPointer: null, attackPointer: null, grappleSource: null,
     jumpQueued: false, interactQueued: false, pipeQueued: false, attackQueued: false, queuedAttackFacing: null, dashQueued: false, repairQueued: false,
@@ -55,11 +58,11 @@ function fixture({ index = 0, practice = false } = {}) {
     sampleDoorTransit, getEndingFrame, ENDING_CREDITS_START, ENDING_DURATION, ENDING_REPAIR_CUES,
     document: { body: { dataset: {} }, hidden: false, activeElement: null, querySelectorAll: () => [] },
     window: { Matter }, canvas: get('game'), $: get,
-    requestAnimationFrame: fn => fn(), performance: { now: () => 1500 },
-    renderer: { resize() {}, resetGuidance() {}, setLevel() {}, snapTo() {} },
+    requestAnimationFrame() {}, performance: { now: () => 1500 },
+    renderer: { resize() {}, resetGuidance() {}, setLevel() {}, snapTo() {}, draw: (state, dt, options) => rendered.push({ state, dt, options }) },
     audio: { setAmbiencePaused() {}, setPaused() {}, unlock() {}, metalHit: () => calls.push('wrench'), checkpoint: () => calls.push('clock') },
-    music: { setScene() {}, setPaused() {}, unlock() {}, restart: scene => calls.push(`music:${scene}`) },
-    updateHud() {}, persist: () => calls.push('save'), calls,
+    music: { setScene() {}, setPaused() {}, unlock() {}, update() {}, restart: scene => calls.push(`music:${scene}`) },
+    updateHud() {}, refreshDifficulty() {}, persist: () => calls.push('save'), calls, rendered,
   };
   vm.createContext(context); vm.runInContext(controller, context);
   context.destroy = () => context.disposeWorlds();
@@ -192,5 +195,54 @@ test('reduced motion keeps all credit text stationary and remains skippable', ()
     c.advanceEnding(4);
     assert.equal(c.$('ending-roll').style.transform, 'none');
     c.skipEnding(); assert.equal(c.endingFrame.complete, true);
+  } finally { c.destroy(); }
+});
+
+test('saved completion exposes an epilogue replay without a world or any save mutation', () => {
+  const c = fixture({ withoutWorld: true });
+  try {
+    const unfinished = plain(c.save);
+    c.openCredits();
+    assert.equal(c.$('credits-epilogue').hidden, true);
+    assert.equal(c.replaySavedEnding(), false);
+    assert.equal(c.$('credits-dialog').open, true);
+    assert.equal(c.mode, 'title');
+    assert.deepEqual(plain(c.save), unfinished);
+
+    c.save.records[LEVELS.at(-1).id] = { time: 198, cores: 0 };
+    const completed = plain(c.save);
+    c.openCredits();
+    assert.equal(c.$('credits-epilogue').hidden, false);
+    assert.equal(c.replaySavedEnding(), true);
+    assert.equal(c.$('credits-dialog').open, false);
+    assert.equal(c.world, null); assert.equal(c.state, null);
+    c.frame(100);
+    assert.equal(c.rendered.length, 1, 'the real frame loop draws the ending without a simulation');
+    assert.equal(c.rendered[0].state, null);
+    assert.equal(c.rendered[0].options.ending.scene, 'tower');
+    assert.equal(c.canvas.dataset.phase, 'ending');
+    assert.equal(c.canvas.dataset.endingScene, 'tower');
+    assert.equal(c.canvas.dataset.endingElapsed, '0.1');
+
+    c.pause(); c.frame(300);
+    assert.equal(c.endingElapsed, .1);
+    assert.equal(c.rendered.at(-1).dt, 0);
+    assert.equal(c.canvas.dataset.phase, 'paused');
+    assert.equal(c.$('restart-button').disabled, true);
+    c.resume(); c.frame(1600);
+    assert.equal(c.endingElapsed, .2);
+    assert.equal(c.canvas.dataset.phase, 'ending');
+    c.skipEnding(); c.skipEnding();
+    assert.equal(c.endingFrame.complete, true);
+    c.ending();
+    assert.equal(c.endingElapsed, 0);
+    assert.equal(c.canvas.dataset.endingScene, 'tower');
+    c.title();
+    assert.equal(c.world, null); assert.equal(c.state, null);
+    assert.equal(c.canvas.dataset.phase, 'title');
+    assert.equal(c.canvas.dataset.endingScene, '');
+    assert.equal(c.canvas.dataset.endingElapsed, '');
+    assert.deepEqual(plain(c.save), completed, 'existing journey, resources and records are untouched');
+    assert.equal(c.calls.filter(call => call === 'save').length, 0);
   } finally { c.destroy(); }
 });
