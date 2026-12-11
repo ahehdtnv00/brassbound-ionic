@@ -1,13 +1,13 @@
-import { PhysicsWorld, PHYSICS } from './game-physics.js?v=5.3.0';
-import { GameRenderer } from './game-renderer.js?v=5.3.0';
+import { PhysicsWorld, PHYSICS } from './game-physics.js?v=5.3.1';
+import { GameRenderer } from './game-renderer.js?v=5.3.1';
 import { GameAudio } from './game-audio.js?v=5.1.0';
 import { GameMusic } from './game-music.js?v=5.1.0';
-import { LEVELS } from './levels.js?v=5.3.0';
-import { BONUS_ROOMS } from './bonus-rooms.js?v=5.3.0';
+import { LEVELS } from './levels.js?v=5.3.1';
+import { BONUS_ROOMS } from './bonus-rooms.js?v=5.3.1';
 import { normaliseRunState } from './game-run.js?v=5.1.0';
 import { normaliseDifficulty } from './game-difficulty.js?v=5.1.0';
-import { sampleDoorTransit } from './game-transitions.js?v=5.3.0';
-import { getEndingFrame, ENDING_CREDITS_START, ENDING_DURATION, ENDING_REPAIR_CUES } from './game-ending.js?v=5.3.0';
+import { sampleDoorTransit } from './game-transitions.js?v=5.3.1';
+import { getEndingFrame, ENDING_CREDITS_START, ENDING_DURATION, ENDING_REPAIR_CUES } from './game-ending.js?v=5.3.1';
 
 const $ = id => document.getElementById(id);
 const canvas = $('game');
@@ -81,6 +81,7 @@ const screens = ['loading', 'title', 'play', 'pause', 'ending'];
 function setMode(next) {
   mode = next;
   document.body.dataset.mode = next;
+  updatePresentationReadout();
   const inEnding = next === 'ending' || (next === 'paused' && pausedMode === 'ending');
   document.body.dataset.ending = String(inEnding);
   const playVisible = ['playing', 'paused', 'dying', 'travel', 'passage', 'ending'].includes(next);
@@ -482,11 +483,25 @@ function advanceDoorTravel(dt) {
   }
 }
 
+function openCredits() {
+  hudHidden('credits-epilogue', !save.records[LEVELS[LAST_CHAPTER].id]);
+  $('credits-dialog').showModal();
+}
+
+function replaySavedEnding() {
+  if (mode !== 'title' || !save.records[LEVELS[LAST_CHAPTER].id]) return false;
+  $('credits-dialog').close();
+  ending();
+  return true;
+}
+
 function ending() {
   clearInputs(); clearNotice();
   doorTransit = null;
   endingElapsed = 0; endingScene = '';
   endingFrame = getEndingFrame(0, { reducedMotion });
+  audio.setPaused(false);
+  audio.unlock();
   music.restart('title');
   music.unlock();
   setMode('ending');
@@ -496,6 +511,7 @@ function ending() {
 
 function updateEnding() {
   endingFrame = getEndingFrame(endingElapsed, { reducedMotion });
+  updatePresentationReadout();
   const credits = endingFrame.scene === 'credits', done = endingFrame.complete;
   hudHidden('ending-credits', !credits);
   hudHidden('ending-card', !done);
@@ -624,6 +640,12 @@ function hudTransform(id, value) { const node = $(id); if (node.style.transform 
 function hudClass(node, name, value) { if (node.classList.contains(name) !== value) node.classList.toggle(name, value); }
 function hudData(node, key, value) { const text = String(value); if (node.dataset[key] !== text) node.dataset[key] = text; }
 
+function updatePresentationReadout() {
+  hudData(canvas, 'phase', mode);
+  hudData(canvas, 'endingScene', endingFrame?.scene || '');
+  hudData(canvas, 'endingElapsed', endingFrame ? Number(endingElapsed.toFixed(3)) : '');
+}
+
 function updateCinematic() {
   const scene = state?.cinematic;
   const nextKey = scene ? `${scene.id}:${scene.stage}:${scene.lineIndex}` : '';
@@ -745,7 +767,7 @@ function updateHud() {
   // Public readouts also let assistive/debugging tools inspect the live game
   // without exposing or mutating the simulation itself.
   const readout = {
-    level: level.id, campaignChapter: LEVELS[chapterIndex].id, sideRoom: !!roomParent, practice: practiceMode, phase: mode,
+    level: level.id, campaignChapter: LEVELS[chapterIndex].id, sideRoom: !!roomParent, practice: practiceMode,
     playerX: Math.round(state.player.x), playerY: Math.round(state.player.y),
     grounded: state.player.grounded, rope: !!state.rope,
     pushing: state.player.pushing?.bodyId || '',
@@ -790,7 +812,6 @@ function updateHud() {
     attachedLevers: (state.levers || []).filter(lever => lever.parentLiftId).map(lever => `${lever.id}:${Math.round(lever.x)},${Math.round(lever.y)}`).join(','),
     pipeStage: pipeTransit?.stage || '', pipeProgress: pipeTransit ? Number(pipeTransit.progress.toFixed(3)) : '',
     doorStage: doorTransit?.stage || '', doorProgress: doorTransit ? Number(doorTransit.progress.toFixed(3)) : '',
-    endingScene: endingFrame?.scene || '', endingElapsed: endingFrame ? Number(endingElapsed.toFixed(3)) : '',
     pipeReady: (state.portals || []).find(portal => portal.inRange)?.id || '',
   };
   for (const [key, value] of Object.entries(readout)) hudData(canvas, key, value);
@@ -985,7 +1006,9 @@ function frame(now) {
   else if (mode === 'travel') advanceDoorTravel(dt);
   else if (mode === 'passage') advancePipeTravel(dt);
   else if (mode === 'ending') advanceEnding(dt);
-  if (world && state && ['playing', 'paused', 'dying', 'travel', 'passage', 'ending'].includes(mode)) {
+  if (endingFrame && (mode === 'ending' || (mode === 'paused' && pausedMode === 'ending'))) {
+    renderer.draw(null, mode === 'paused' ? 0 : dt, { mode, reducedMotion, ending: endingFrame });
+  } else if (world && state && ['playing', 'paused', 'dying', 'travel', 'passage'].includes(mode)) {
     if (pointerClient) pointer = renderer.toWorld(pointerClient.x, pointerClient.y);
     const candidate = pointer && world.findGrappleTarget(pointer.x, pointer.y);
     const aimTarget = candidate ? { id: candidate.id, kind: candidate.kind, point: { ...candidate.point }, reach: candidate.reach } : null;
@@ -1208,7 +1231,8 @@ $('motion-toggle').addEventListener('change', event => {
 $('continue-button').addEventListener('click', () => startChapter(Math.max(0, LEVELS.findIndex(level => level.id === save.journey?.levelId)), { resumeSave: true }));
 $('chapters-button').addEventListener('click', openChapters);
 $('howto-button').addEventListener('click', () => $('help-dialog').showModal());
-$('credits-button').addEventListener('click', () => $('credits-dialog').showModal());
+$('credits-button').addEventListener('click', openCredits);
+$('credits-epilogue').addEventListener('click', replaySavedEnding);
 $('pause-button').addEventListener('click', pause);
 $('resume-button').addEventListener('click', resume);
 $('restart-button').addEventListener('click', checkpointReset);

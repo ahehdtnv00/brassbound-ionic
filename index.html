@@ -4,7 +4,7 @@
 <title>BRASSBOUND</title><meta name="description" content="멈춘 시계탑의 마지막 수리공. 자석 갈고리와 무게, 관성으로 길을 여는 픽셀 물리 어드벤처. 강서준/Joy K · Ionic Studio.">
 <meta property="og:type" content="website"><meta property="og:title" content="BRASSBOUND"><meta property="og:description" content="렌치로 톱니탄을 반사하고, 갈고리와 화물로 기계를 해제하세요. 여덟 탐험 구역, 두 감독관, 외피를 찢고 깨어나는 통제핵 초침. 강서준/Joy K · Ionic Studio."><meta property="og:image" content="https://ahehdtnv00.github.io/brassbound-ionic/assets/cover.png"><meta property="og:image:width" content="1672"><meta property="og:image:height" content="941"><meta property="og:image:alt" content="붉은 코트의 수리공과 거대한 황동 시계탑"><meta name="twitter:card" content="summary_large_image">
 <link rel="canonical" href="https://ahehdtnv00.github.io/brassbound-ionic/"><meta property="og:url" content="https://ahehdtnv00.github.io/brassbound-ionic/"><meta property="og:image:type" content="image/png"><meta name="twitter:image" content="https://ahehdtnv00.github.io/brassbound-ionic/assets/cover.png"><meta name="twitter:title" content="BRASSBOUND">
-<link rel="icon" type="image/svg+xml" href="./favicon.svg"><link rel="preload" href="./assets/cover.png" as="image"><link rel="stylesheet" href="./style.css?v=5.3.0">
+<link rel="icon" type="image/svg+xml" href="./favicon.svg"><link rel="preload" href="./assets/cover.png" as="image"><link rel="stylesheet" href="./style.css?v=5.3.1">
 </head><body data-mode="loading"><main id="game-shell" aria-label="BRASSBOUND 게임">
 <div class="screen-art" aria-hidden="true"></div>
 <div id="loading-screen" class="loading-screen"><span class="loading-gear" aria-hidden="true">✣</span><p id="loading-label">불러오는 중</p><span id="loading-detail">BRASSBOUND</span><button id="reload-button" hidden>다시 불러오기</button></div>
@@ -21,7 +21,7 @@
     </nav>
     <p id="continue-detail" class="continue-detail"></p>
   </div>
-  <footer class="title-footer"><span>Ionic Studio</span><span>5.3.0</span></footer>
+  <footer class="title-footer"><span>Ionic Studio</span><span>5.3.1</span></footer>
 </section>
 <section id="play-screen" class="play-screen" hidden aria-label="플레이 화면"><div id="game-frame" class="game-frame">
   <canvas id="game" width="1280" height="720" tabindex="0" aria-label="시계탑 게임 화면. A와 D로 이동, Space로 점프, J 또는 Z로 렌치 타격과 탄 반사, Shift 또는 K로 회피, E로 가까운 고리 잡기, W와 S로 줄 길이 조절, F로 가까운 장치 조작, 토관 위에서 S나 아래 방향키로 내려가기. 마우스 왼쪽은 타격, 오른쪽은 갈고리입니다. 볼트 윗판은 밟아 제압하고 가시와 회전날은 피하세요."></canvas>
@@ -103,6 +103,7 @@
 <div class="practice-options"><label for="practice-difficulty">난이도</label><select id="practice-difficulty"><option value="easy">쉬움</option><option value="normal">보통</option><option value="hard">어려움</option></select></div>
 <div id="chapter-list" class="chapter-list"></div><p class="quiet-note">선택한 구간부터 연습합니다. 본편의 진행 상황은 바뀌지 않습니다.</p></dialog>
 <dialog id="credits-dialog" aria-labelledby="credits-title"><form method="dialog"><button class="back-button">← 돌아가기</button></form><h2 id="credits-title">제작진</h2><h3 class="credits-wordmark">BRASSBOUND</h3>
+<button id="credits-epilogue" class="setting-link" type="button" hidden>에필로그 다시 보기 <span aria-hidden="true">→</span></button>
 <dl class="credits-list"><div><dt>기획 · 제작</dt><dd>강서준/Joy K<br>Ionic Studio</dd></div><div><dt>음악</dt><dd>강서준/Joy K · Suno</dd></div><div><dt>이미지</dt><dd>AI 도구 활용</dd></div><div><dt>물리</dt><dd>Matter.js · Liam Brummitt<br>MIT License</dd></div><div><dt>효과음</dt><dd>Kenney · CC0 1.0<br>Ionic Studio</dd></div></dl>
 </dialog>
 <dialog id="music-dialog" class="settings-dialog" aria-labelledby="music-title"><form method="dialog"><button class="back-button">← 돌아가기</button></form><h2 id="music-title">설정</h2>
@@ -115,4 +116,4 @@
 <p id="music-status" class="sr-only" role="status"></p>
 </dialog>
 <noscript>이 게임을 플레이하려면 JavaScript를 켜 주세요.</noscript>
-</main><script src="./vendor/matter.min.js"></script><script type="module" src="./game.js?v=5.3.0"></script></body></html>
+</main><script src="./vendor/matter.min.js"></script><script type="module" src="./game.js?v=5.3.1"></script></body></html>

@@ -2,8 +2,8 @@
 // The renderer never modifies physics state. All object centres, angles and
 // cable endpoints come directly from PhysicsWorld.getState().
 import { getPlayerPose, solveLimb, PLAYER_BOOT, PLAYER_SOLE_OFFSET } from './game-player-motion.js?v=5.2.0';
-import { sampleDoorTransit } from './game-transitions.js?v=5.3.0';
-import { getEndingFrame, renderEnding } from './game-ending.js?v=5.3.0';
+import { sampleDoorTransit } from './game-transitions.js?v=5.3.1';
+import { getEndingFrame, renderEnding } from './game-ending.js?v=5.3.1';
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const TAU = Math.PI * 2;
 const GOLD = '#d7b778';

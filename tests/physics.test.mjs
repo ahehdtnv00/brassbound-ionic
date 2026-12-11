@@ -257,13 +257,17 @@ test('exit completion does not require optional cores and cleans the grapple con
     collectibles: [{ id: 'optional', x: 900, y: 400 }],
     exit: { x: 450, y: 550, w: 70, h: 140 },
   }));
-  world.setGrapple(500, 300);
   Matter.Body.setPosition(world.player, { x: 450, y: 550 });
-  const state = world.update(1 / 120);
+  assert.equal(world.setGrapple(500, 300), true);
+  world.reel(-200); // Leave enough slack to land at the doorway while attached.
+  const events = advance(world, 1);
+  const state = world.getState();
   assert.equal(state.won, true);
+  assert.equal(state.player.grounded, true);
   assert.equal(state.collected.length, 0);
   assert.equal(state.rope, null);
-  assert.ok(state.events.some(e => e.type === 'win'));
+  assert.ok(events.some(e => e.type === 'win'));
+  assert.ok(events.some(e => e.type === 'release'));
   const stopped = { ...world.player.position };
   advance(world, 1, { move: 1, jump: true });
   close(world.player.position.x, stopped.x);

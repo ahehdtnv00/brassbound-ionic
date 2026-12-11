@@ -1,6 +1,6 @@
 // BRASSBOUND physics. Matter handles contact, mass, friction and hinges;
 // the controller supplies a limited walking force and a unilateral cable.
-import { BossEncounter } from './game-boss.js?v=5.3.0';
+import { BossEncounter } from './game-boss.js?v=5.3.1';
 import { CombatSystem } from './game-combat.js?v=5.2.0';
 import { EnemyDirector } from './game-enemies.js?v=5.2.0';
 import { normaliseRunState } from './game-run.js?v=5.1.0';
@@ -1034,7 +1034,11 @@ export class PhysicsWorld {
     }
     const exit = this.level.exit;
     const required = exit?.requires || (this.level.requireCollectibles ? this.collectibles.map(c => c.id) : []);
-    if (exit && (!this.boss || this.boss.defeated) && required.every(id => this.collected.has(id)) && overlaps(contact, boxBounds({ w: 72, h: 110, ...exit }))) {
+    // The tall doorway is visible while a swing passes its lamp or a nearby
+    // upper deck. Begin walking into it only from its actual floor. Eight
+    // pixels cover contact slop and the heart doorway's 5px inset threshold.
+    const atExitFloor = exit && this.grounded && Math.abs(materialBounds(this.player).max.y - (exit.y + finite(exit.h, 110) / 2)) <= 8;
+    if (atExitFloor && (!this.boss || this.boss.defeated) && required.every(id => this.collected.has(id)) && overlaps(contact, boxBounds({ w: 72, h: 110, ...exit }))) {
       this.won = true;
       this.releaseGrapple();
       this.M.Body.setVelocity(this.player, { x: 0, y: 0 });
