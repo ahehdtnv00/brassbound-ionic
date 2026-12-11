@@ -39,6 +39,7 @@ export class CombatSystem {
     return true;
   }
   queueInput(input) {
+    if (this.world.level.escape) { input = { ...input, dash: false, dashPressed: false }; this.dashQueued = false; this.dashHeld = false; this.lastDashPressed = false; }
     this.attackFacing = Number.isFinite(input.attackFacing) && input.attackFacing !== 0 ? Math.sign(input.attackFacing) : null;
     if (input.repairPressed && !this.lastRepairPressed) this.useRepairKit();
     this.lastRepairPressed = !!input.repairPressed;
@@ -52,6 +53,7 @@ export class CombatSystem {
   }
 
   beforeStep(dt, move) {
+    if (this.world.level.escape) { this.dashQueued = false; this.dashHeld = false; this.dashRemaining = 0; }
     this.attackCooldown = Math.max(0, this.attackCooldown - dt);
     this.dashCooldown = Math.max(0, this.dashCooldown - dt);
     this.dashRemaining = Math.max(0, this.dashRemaining - dt);
@@ -221,7 +223,7 @@ export class CombatSystem {
     return {
       hp: this.hp, maxHp: this.maxHp, inventory: { ...this.inventory }, invulnerableFor: Math.max(0, this.invulnerableUntil - this.world.time), attackCooldown: this.attackCooldown,
       attack: attack ? { id: attack.id, x: attack.x, y: attack.y, facing: attack.facing, range: attack.range, height: attack.height, combo: attack.combo, style: attack.style, power: attack.power, airborne: attack.airborne, active: attack.active, parry: attack.parry, progress: clamp(attack.age / attack.duration) } : null,
-      dash: { active: this.dashRemaining > 0, progress: this.dashRemaining > 0 ? 1 - this.dashRemaining / .18 : 0, cooldown: this.dashCooldown, ready: this.dashCooldown <= 0 && (this.world.grounded || !this.airDashUsed), direction: this.dashDirection },
+      dash: { enabled: !this.world.level.escape, active: !this.world.level.escape && this.dashRemaining > 0, progress: this.dashRemaining > 0 ? 1 - this.dashRemaining / .18 : 0, cooldown: this.dashCooldown, ready: !this.world.level.escape && this.dashCooldown <= 0 && (this.world.grounded || !this.airDashUsed), direction: this.dashDirection },
       projectiles: this.projectiles.map(({ body, ...shot }) => ({ ...shot, x: body.position.x, y: body.position.y, vx: body.velocity.x * 60, vy: body.velocity.y * 60, angle: shot.age * (shot.team === 'player' ? -14 : 10), remaining: Math.max(0, shot.ttl - shot.age) })),
     };
   }

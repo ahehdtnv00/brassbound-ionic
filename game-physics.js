@@ -1,12 +1,12 @@
 // BRASSBOUND physics. Matter handles contact, mass, friction and hinges;
 // the controller supplies a limited walking force and a unilateral cable.
 import { BossEncounter } from './game-boss.js?v=5.4.1';
-import { CombatSystem } from './game-combat.js?v=5.2.0';
+import { CombatSystem } from './game-combat.js?v=5.5.0';
 import { EnemyDirector } from './game-enemies.js?v=5.2.0';
 import { normaliseRunState } from './game-run.js?v=5.1.0';
 import { getGrappleGrip } from './game-player-motion.js?v=5.2.0';
 import { getDifficulty, WORKSHOP_ITEMS } from './game-difficulty.js?v=5.1.0';
-import { CollapseEscape } from './game-escape.js?v=5.4.1';
+import { CollapseEscape } from './game-escape.js?v=5.5.0';
 
 const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, Number.isFinite(v) ? v : a));
 const finite = (v, fallback = 0) => Number.isFinite(v) ? v : fallback;
@@ -339,7 +339,7 @@ export class PhysicsWorld {
   }
 
   _playerCollidesWith(body) {
-    return !body.plugin.brassbound?.oneWay || !!(body.collisionFilter.mask & PLAYER_COLLISION_CATEGORY);
+    return !!(body.collisionFilter.mask & PLAYER_COLLISION_CATEGORY);
   }
 
   _registerOneWayDeck(body) {
