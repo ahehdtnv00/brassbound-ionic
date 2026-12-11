@@ -834,7 +834,7 @@ export default LEVELS;
 const clearCollectiblePositions = {
   'g1-core-d': [2110, 520],
   'g2-core-d': [3090, 225], 'g2-core-e': [3215, 370], 'g2-core-f': [3285, 455],
-  'g3-core-e': [3190, 580], 'g3-core-f': [3305, 585],
+  'g3-core-e': [3190, 580], 'g3-core-f': [3340, 410],
   'fr-core-b': [1610, 440], 'fr-core-c': [2620, 245], 'fr-core-d': [2835, 290], 'fr-core-e': [3035, 385], 'fr-core-f': [3115, 425],
   'fo-core-f': [2965, 575], 'bo-core-f': [4450, 515],
   'g4-core-c': [2780, 285],
