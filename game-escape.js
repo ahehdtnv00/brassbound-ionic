@@ -146,10 +146,10 @@ export class CollapseEscape {
     return clamp(.32 + (this.stage - 1) * .24 + .18 * clamp((this.world.player.position.x - from) / Math.max(1, to - from)) + this.surge * .08);
   }
 
-  beforeStep(dt) {
+  beforeStep(dt, move = 0) {
     const world = this.world, M = world.M, p = world.player.position;
     this.elapsed += dt;
-    this._updateVertical(dt);
+    this._updateVertical(dt, move);
     this.shake = Math.max(0, this.shake - dt * 1.4);
     this.surge = Math.max(0, this.surge - dt * .9);
     const sections = this.definition.sections || ESCAPE_SECTIONS;
@@ -236,7 +236,7 @@ export class CollapseEscape {
     for (const item of [...this.debris]) if (item.age > 3.6 || item.landedAge > .85 || item.body.position.y > 2650 || item.body.position.x < p.x - 1250) this._remove(item);
   }
 
-  _updateVertical(dt) {
+  _updateVertical(dt, move) {
     const world = this.world, M = world.M, p = world.player.position;
     for (const cave of this.caveIns) {
       if (cave.started === null && p.x >= cave.triggerX && p.x < cave.to + 200 && p.y < cave.top + 180) {
@@ -276,7 +276,11 @@ export class CollapseEscape {
       const edge = clamp((pump.w / 2 - Math.abs(p.x - pump.x)) / 45);
       const target = -clamp((p.y - pump.landingY + 150) * .035, 7, 20);
       const force = (-.0015 + clamp((target - world.player.velocity.y) * .0016, -.008, .008)) * edge;
-      M.Body.applyForce(world.player, p, { x: 0, y: force * world.player.mass });
+      // Releasing horizontal input in a strong column should arrest the run-in
+      // drift. This is local wind drag, not centering: deliberate steering
+      // remains unchanged and the player still rises under the same force.
+      const drag = move === 0 ? clamp(-world.player.velocity.x * .00055, -.006, .006) * edge : 0;
+      M.Body.applyForce(world.player, p, { x: drag * world.player.mass, y: force * world.player.mass });
       if (pump.launchedCycle !== cycle && world.player.velocity.y < -5) { pump.launchedCycle = cycle; world._emit('escapeAirLaunch', { id: pump.id, x: p.x, y: p.y, landingX: pump.landingX, landingY: pump.landingY }); }
     }
   }
