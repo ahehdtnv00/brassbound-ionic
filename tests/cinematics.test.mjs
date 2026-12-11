@@ -33,7 +33,7 @@ function skipScene(world) {
   return result;
 }
 
-test('the freight arrival leads to four player-advanced lines and a separate release', () => {
+test('the freight arrival leads to seven player-advanced lines and a separate release', () => {
   const world = new PhysicsWorld(Matter, room());
   try {
     const first = startScene(world);
@@ -47,7 +47,7 @@ test('the freight arrival leads to four player-advanced lines and a separate rel
     const waited = advance(world, 12, { move: 1, jump: true, attack: true, dash: true }).state;
     assert.equal(waited.cinematic.stage, 'dialogue');
     assert.equal(waited.cinematic.lineIndex, 0, 'reading never auto-advances a line');
-    assert.equal(waited.cinematic.lineCount, 4);
+    assert.equal(waited.cinematic.lineCount, 7);
     assert.equal(waited.cinematic.text, level('freight').cinematics.warden.lines[0].text);
     assert.deepEqual({ x: waited.player.x, y: waited.player.y, time: world.time }, at);
     assert.equal(waited.inputLocked, true);
@@ -55,11 +55,11 @@ test('the freight arrival leads to four player-advanced lines and a separate rel
     assert.equal(world.killPlayer('pit'), false);
     assert.equal(waited.combat.hp, 5);
     assert.equal(world.setGrapple(550, 320), false);
-    for (let index = 0; index < 4; index++) {
+    for (let index = 0; index < 7; index++) {
       assert.equal(world.getState().cinematic.lineIndex, index);
       assert.equal(world.advanceCinematic(), true);
       assert.equal(world.advanceCinematic(), false, 'one press cannot erase two lines');
-      if (index < 3) advance(world, .18);
+      if (index < 6) advance(world, .18);
     }
     assert.equal(world.getState().cinematic.stage, 'release');
     advance(world, .3);
