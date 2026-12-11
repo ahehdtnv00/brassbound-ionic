@@ -44,22 +44,38 @@ function combatControls(world, state, memory = {}) {
   }
   if (['shell', 'heart', 'crown'].includes(boss.stage)) {
     if (boss.attackState === 'warning' || boss.attackState === 'active') goal = memory.side > 0 ? 1000 : 800;
-    if (boss.core.open) { goal = boss.core.x + (player.x < boss.core.x ? -62 : 62); attack = true; }
+    if (boss.core.open) {
+      goal = boss.core.x + (player.x < boss.core.x ? -62 : 62); attack = true;
+      if (['heart', 'crown'].includes(boss.stage)) {
+        // A recovery may finish while the boss is still below the deck. Do
+        // not immediately walk back into that pit to chase its open core.
+        const deck = world.boss.centralDeck;
+        goal = Math.max(deck.x - deck.w / 2 + 35, Math.min(deck.x + deck.w / 2 - 35, goal));
+      }
+    }
     if (boss.pattern === 'sweep' && boss.pistons.some(piston => piston.state === 'sweeping' && Math.abs(player.x - piston.x) < 230) && player.grounded) jump = true;
     if (boss.pattern === 'vent' && boss.attackState !== 'recover') goal = boss.steamJets[0]?.x < 900 ? 1050 : 750;
     if (boss.pattern === 'debris' && boss.safeLanes.length && boss.attackState !== 'recover') goal = boss.safeLanes.find(lane => lane.x > 900)?.x ?? 1044;
-    if (boss.stage === 'heart' && player.y > 560 && player.x > 740 && player.x < 1060) memory.climbing = true;
-    if (boss.stage === 'heart' && memory.climbing) {
-      const lift = boss.arena.lifts[0]; goal = lift.x;
-      if (player.grounded && player.y > 600 && Math.abs(player.x - lift.x) < 75 && lift.y > 580) jump = true;
-      if (player.y < 535) { goal = 800; jump = player.grounded; }
-      if (player.x > 760 && player.y < 510) memory.climbing = false;
-      attack = false;
-    }
-    if (boss.stage === 'crown' && player.y > 450) {
-      goal = boss.arena.lifts[player.x < 900 ? 0 : 1].x;
-      if (player.grounded && player.y < 460) goal = 900;
-      attack = false;
+    if (['heart', 'crown'].includes(boss.stage)) {
+      const floor = boss.stage === 'heart' ? 520 : 390;
+      if (memory.climbing?.stage !== boss.stage) memory.climbing = null;
+      if (!memory.climbing && player.y > floor + 25) memory.climbing = { stage: boss.stage, side: player.x < 900 ? 0 : 1, mode: 'board' };
+      if (memory.climbing) {
+        const route = memory.climbing, lift = boss.arena.lifts[route.side], top = lift.y - lift.h / 2;
+        const aboard = player.grounded && world._standsOn(world.player, world.bodyById.get(lift.id));
+        // Passing through the underside is not a landing. Stay over the lift
+        // until actually supported, ride it, then jump toward the upper deck.
+        // The former y-only shortcut hopped on every contact and walked off
+        // mid-jump; the solid underside happened to interrupt those hops.
+        goal = lift.x; attack = false;
+        if (route.mode === 'board' && !aboard && player.grounded && Math.abs(player.x - lift.x) < 75 && top > player.y - 100) jump = true;
+        if (aboard && top <= floor + 20) { route.mode = 'return'; jump = true; }
+        if (route.mode === 'return') {
+          goal = route.side === 0 ? 800 : 1000;
+          if (player.grounded && world._standsOn(world.player, world.boss.centralDeck.body)) memory.climbing = null;
+          else if (player.y > floor + 70) route.mode = 'board';
+        }
+      }
     }
   }
   if (['heart', 'crown'].includes(boss.stage) && boss.attackState === 'active' && ['orbit', 'dive'].includes(boss.pattern) && Math.abs(player.x - boss.x) < 140 && Math.abs(player.y - boss.y) < 160 && state.combat.dash.ready) {

@@ -310,9 +310,13 @@ test('the relay rejects wrench blows and only a physically reflected cog complet
  const world=new PhysicsWorld(Matter,arena());try{
   play(world,s=>s.boss.mechanisms.some(m=>m.kind==='counterweight'&&m.latched));
   assert.equal(world.boss.relay.charged,false);
+  // A one-way lift also permits latching during an airborne pull outside the
+  // relay deck. Put this isolated target-contact check within actual wrench
+  // reach; the complete journey still travels and charges it with normal input.
+  stand(world,835);
   // The rising held attack can parry briefly, but the isolated relay shot has
   // not launched yet. Subsequent held swings do not renew the reflection window.
-  const blows=advance(world,.65,{attack:true,move:-.001,musicTime:undefined});
+  const blows=advance(world,.65,{attack:true,move:.001,musicTime:undefined});
   assert.equal(world.boss.relay.charged,false);
   assert.ok(blows.some(event=>event.type==='armorHit'&&event.id===world.boss.relay.id),'real wrench contact is rejected by the relay itself');
   const hpBeforeRelay=world.boss.hp;
