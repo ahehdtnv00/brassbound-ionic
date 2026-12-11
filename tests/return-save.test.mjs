@@ -37,7 +37,7 @@ function setup({ checkpoint = true, practice = false } = {}) {
   const context = {
     world: annex, state: annex.getState(), roomParent: { world: main, level, elapsed: 12 },
     elapsed: 48, sectionIndex: 0, chapterIndex: 0, lastEvent: 0, lastHud: '',
-    practiceMode: practice, save: { journey: structuredClone(before) },
+    practiceMode: practice, collapsePrelude: null, escapeContext: null, save: { journey: structuredClone(before) },
     LEVELS: [level], normaliseRunState,
     clearInputs() { context.world.clearInputState(); context.world.releaseGrapple(false); },
     persist() { saved.push(JSON.parse(JSON.stringify(context.save.journey))); },
@@ -138,7 +138,7 @@ for (const phase of [2, 3]) test(`the real death journal resumes boss phase ${ph
   const world = new PhysicsWorld(Matter, arena);
   let resumed;
   const saved = [];
-  const context = { world, roomParent: null, practiceMode: false, chapterIndex: 0, elapsed: 40, LEVELS: [arena], normaliseRunState, save: { journey: { levelId: arena.id } }, persist() { saved.push(JSON.parse(JSON.stringify(context.save.journey))); } };
+  const context = { world, roomParent: null, practiceMode: false, collapsePrelude: null, escapeContext: null, chapterIndex: 0, elapsed: 40, LEVELS: [arena], normaliseRunState, save: { journey: { levelId: arena.id } }, persist() { saved.push(JSON.parse(JSON.stringify(context.save.journey))); } };
   vm.createContext(context); vm.runInContext(journal, context);
   try {
     world.boss.resumePhase(phase);

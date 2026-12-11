@@ -10,6 +10,7 @@ import { LEVELS } from '../levels.js';
 import { normaliseRunState } from '../game-run.js';
 import { sampleDoorTransit, DOOR_DURATIONS } from '../game-transitions.js';
 import { getEndingFrame, ENDING_CREDITS_START, ENDING_DURATION, ENDING_REPAIR_CUES } from '../game-ending.js';
+import { createEscapeLevel } from '../game-escape.js';
 
 const source = readFileSync(new URL('../game.js', import.meta.url), 'utf8');
 function section(start, end) {
@@ -49,12 +50,14 @@ function fixture({ index = 0, practice = false, withoutWorld = false } = {}) {
     world, state: world?.getState() || null, mode: withoutWorld ? 'title' : 'playing', pausedMode: 'playing', chapterIndex: index, practiceMode: practice,
     save, elapsed: 18.5, lastEvent: 0, lastHud: '', sectionIndex: 0, previousFrame: 0, nextAutoAim: 0,
     pipeTransit: null, doorTransit: null, endingFrame: null, endingElapsed: 0, endingScene: '',
+    collapsePrelude: null, escapeContext: null,
     roomParent: null, pendingRoom: null, roomWorlds: new Map(), noticeUntil: 0, hurtUntil: 0, workshopSignature: '', cinematicKey: '',
     keys: new Set(), touchPointers: new Map(), touchQueueOwners: new Map(),
     pointer: null, pointerClient: null, primaryPointer: null, attackPointer: null, grappleSource: null,
     jumpQueued: false, interactQueued: false, pipeQueued: false, attackQueued: false, queuedAttackFacing: null, dashQueued: false, repairQueued: false,
     reducedMotion: false, screens: ['loading', 'title', 'play', 'pause', 'ending'],
     PHYSICS, LEVELS, LAST_CHAPTER: LEVELS.length - 1, PhysicsWorld, normaliseRunState,
+    createEscapeLevel, bound: (value, low, high) => Math.max(low, Math.min(high, value)),
     sampleDoorTransit, getEndingFrame, ENDING_CREDITS_START, ENDING_DURATION, ENDING_REPAIR_CUES,
     document: { body: { dataset: {} }, hidden: false, activeElement: null, querySelectorAll: () => [] },
     window: { Matter }, canvas: get('game'), $: get,
@@ -144,14 +147,15 @@ test('a practice departure leaves the campaign checkpoint and resources unchange
   } finally { c.destroy(); }
 });
 
-test('the last doorway opens the wordless epilogue and a replay cannot restore a completed campaign', () => {
+test('a completed escape opens the dawn epilogue and replay cannot restore a completed campaign', () => {
   const c = fixture({ index: LEVELS.length - 1 });
   try {
+    c.startEscape({ runState: resourceRun, inheritedElapsed: 120, completionCores: 2 });
     c.world.won = true; c.finishChapter();
     assert.equal(c.save.journey, null);
     c.advanceDoorTravel(2);
     assert.equal(c.mode, 'ending'); assert.equal(c.doorTransit, null);
-    assert.equal(c.endingFrame.scene, 'tower');
+    assert.equal(c.endingFrame.scene, 'dawn');
     assert.equal(c.$('ending-credits').hidden, true); assert.equal(c.$('ending-card').hidden, true);
     const finishedSave = plain(c.save);
     c.skipEnding(); assert.equal(c.endingElapsed, ENDING_CREDITS_START);
@@ -245,4 +249,116 @@ test('saved completion exposes an epilogue replay without a world or any save mu
     assert.deepEqual(plain(c.save), completed, 'existing journey, resources and records are untouched');
     assert.equal(c.calls.filter(call => call === 'save').length, 0);
   } finally { c.destroy(); }
+});
+
+test('boss defeat begins collapse once and saves the escape before any room swap', () => {
+  const c = fixture({ index: LEVELS.length - 1 });
+  try {
+    assert.equal(c.beginCollapse(), false, 'a live boss cannot be bypassed');
+    c.world.boss.defeated = true;
+    c.world.combat.hp = .5;
+    c.state = c.world.getState();
+    assert.equal(c.beginCollapse(), true);
+    assert.equal(c.mode, 'collapse');
+    assert.equal(c.save.journey.stage, 'escape');
+    assert.equal(c.save.journey.runState.hp, 2.5, 'one recovery floor at the end of the fight');
+    assert.equal(c.save.records.engine, undefined, 'the campaign is not completed before escaping');
+    const saved = plain(c.save);
+    assert.equal(c.beginCollapse(), false);
+    c.storeJourney();
+    assert.deepEqual(plain(c.save), saved, 'pause cannot overwrite the durable aftermath with the dead boss room');
+    c.advanceCollapse(.9);
+    c.pause(); const before = c.collapsePrelude.elapsed;
+    c.advanceCollapse(30); assert.equal(c.collapsePrelude.elapsed, before);
+    assert.equal(c.$('restart-button').disabled, true);
+    c.resume(); assert.equal(c.mode, 'collapse');
+    c.document.hidden = true; c.advanceCollapse(30); assert.equal(c.collapsePrelude.elapsed, before);
+    c.document.hidden = false; c.advanceCollapse(2);
+    assert.equal(c.world.level.id, 'tower-escape');
+    assert.equal(c.world.boss, null);
+    assert.equal(c.mode, 'travel');
+    assert.equal(c.world.escape.elapsed, 0, 'hazards wait while the player emerges');
+    c.advanceDoorTravel(1);
+    assert.equal(c.mode, 'playing');
+    assert.equal(c.world.combat.hp, 2.5);
+    assert.equal(c.state.combat.inventory.parts, resourceRun.parts);
+    assert.equal(c.elapsed, 18.5);
+  } finally { c.destroy(); }
+});
+
+test('leaving and resuming an escape restores the aftermath without resurrecting the boss', () => {
+  const c = fixture({ index: LEVELS.length - 1 });
+  try {
+    c.startEscape({ runState: resourceRun, inheritedElapsed: 83, completionCores: 2 });
+    c.world.combat.hp = 1.5;
+    c.world.combat.inventory.repairKits = 0;
+    c.elapsed += 4;
+    c.storeJourney();
+    const saved = plain(c.save.journey);
+    c.title();
+    c.startChapter(LEVELS.length - 1, { resumeSave: true });
+    assert.equal(c.world.level.id, 'tower-escape');
+    assert.equal(c.world.boss, null);
+    assert.equal(c.world.escape.elapsed, 0);
+    assert.equal(c.world.combat.hp, 1.5, 'reloading is not a second victory heal');
+    assert.equal(c.world.combat.inventory.repairKits, 0);
+    assert.equal(c.elapsed, 87);
+    assert.equal(c.escapeContext.cores, Math.min(2, LEVELS.at(-1).collectibles.length));
+    assert.deepEqual(plain(c.save.journey.runState), saved.runState);
+  } finally { c.destroy(); }
+});
+
+test('an escape death restarts the collapse and keeps used supplies and reached boss progress', () => {
+  const c = fixture({ index: LEVELS.length - 1 });
+  try {
+    c.startEscape({ runState: { ...resourceRun, bossProgress: { engine: 3 } }, inheritedElapsed: 100 });
+    c.world.combat.inventory.repairKits = 0;
+    c.world.update(1, { move: 1 });
+    c.world.killPlayer('collapse');
+    c.state = c.world.getState();
+    c.storeJourney({ afterDeath: true });
+    assert.equal(c.save.journey.stage, 'escape');
+    c.mode = 'dying'; c.checkpointReset();
+    assert.equal(c.world.boss, null);
+    assert.equal(c.world.escape.elapsed, 0);
+    assert.equal(c.world.combat.hp, 2.5);
+    assert.equal(c.world.combat.inventory.repairKits, 0);
+    assert.equal(c.world.exportRunState().bossProgress.engine, 3);
+    assert.equal(c.world.dead, false); assert.equal(c.mode, 'playing');
+  } finally { c.destroy(); }
+});
+
+test('standalone escape practice cannot replace a boss record or campaign save', () => {
+  const c = fixture();
+  try {
+    c.save.records.engine = { time: 198, cores: 2 };
+    const saved = plain(c.save);
+    c.startEscape({ practice: true });
+    c.world.won = true; c.elapsed = 36; c.finishChapter();
+    c.advanceDoorTravel(2);
+    assert.equal(c.mode, 'ending'); assert.equal(c.endingFrame.scene, 'dawn');
+    assert.deepEqual(plain(c.save), saved);
+  } finally { c.destroy(); }
+});
+
+test('hiding or blurring during death leaves the retried escape paused with no pursuing collapse', () => {
+  for (const hidden of [false, true]) {
+    const c = fixture();
+    try {
+      c.startEscape({ runState: resourceRun });
+      c.world.killPlayer('collapse'); c.state = c.world.getState();
+      c.mode = 'dying'; c.respawnAt = 1000;
+      c.document.hidden = hidden;
+      if (!hidden) c.pause();
+      c.frame(2000); c.frame(2250);
+      assert.equal(c.mode, 'paused');
+      assert.equal(c.world.dead, false);
+      assert.equal(c.world.escape.elapsed, 0);
+      assert.equal(c.world.player.position.x, c.world.level.spawn.x);
+      assert.equal(c.world.combat.hp, 2.5);
+      c.document.hidden = false; c.resume();
+      assert.equal(c.mode, 'playing');
+      assert.equal(c.world.escape.elapsed, 0, 'the first input begins after explicit resume');
+    } finally { c.destroy(); }
+  }
 });
