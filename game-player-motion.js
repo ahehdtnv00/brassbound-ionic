@@ -52,7 +52,7 @@ export function getGrappleGrip(player, target, facing = player?.facing || 1, att
   // The same rear arm carries the launcher before, during and after a strike.
   // An attacking torso moves its shoulder, so physics samples that shared pose
   // instead of leaving a fixed front-shoulder attachment outside arm reach.
-  const pose = getPlayerPose({ ...player, facing, grounded: true, vx: 0, vy: 0 }, { attack });
+  const pose = getPlayerPose({ ...player, facing, grounded: true, vx: 0, vy: 0 }, { attack, pushing: null });
   const side = pose.facing, anchor = pose.arms[0].start;
   const shoulder = point(anchor.x * side, anchor.y);
   const angle = Math.atan2(target.y - player.y - shoulder.y, target.x - player.x - shoulder.x);
@@ -76,7 +76,12 @@ export function getPlayerStrike(player, attack) {
 
 export function getPlayerPose(player, options = {}) {
   const { rope = null, attack = null, dash = null } = options;
-  const facing = attack?.facing || rope?.facing || player.facing || 1;
+  const contact = options.pushing === undefined ? player.pushing : options.pushing;
+  const canPush = contact && player.grounded && !rope && !attack && !dash?.active && !options.deathProgress
+    && [contact.upperContact?.x, contact.upperContact?.y, contact.lowerContact?.x, contact.lowerContact?.y].every(Number.isFinite);
+  const pushWeight = canPush ? ease(options.pushBlend ?? 1) : 0;
+  const effort = pushWeight ? clamp(contact.effort ?? .6) : 0;
+  const facing = attack?.facing || rope?.facing || (pushWeight > 0 ? contact.direction : 0) || player.facing || 1;
   const f = facing < 0 ? -1 : 1, time = options.time || 0;
   const speed = clamp(Math.abs(player.vx || 0) / 240), airborne = !player.grounded;
   const phase = (options.distance || 0) / 56 * Math.PI * 2;
@@ -84,12 +89,13 @@ export function getPlayerPose(player, options = {}) {
   // display-only offsets must not pull those joints away from the shared rope
   // or strike. Normal unconstrained landing/hit reactions remain available.
   // Physical knockback still moves the player and the complete attack together.
-  const constrained = !!attack || !!rope;
+  const constrained = !!attack || !!rope || pushWeight > 0;
   const land = constrained ? 0 : clamp(options.land || 0), recoil = constrained ? 0 : clamp(options.recoil || 0);
   const a = attack ? getAttackMotion(attack) : null;
-  const bob = airborne || a || rope ? 0 : Math.cos(phase * 2) * .65 * speed;
+  const bob = airborne || a || rope ? 0 : Math.cos(phase * 2) * .65 * speed * (1 - pushWeight);
   const death = ease(options.deathProgress || 0);
-  const lean = mix((a?.lean ?? (dash?.active ? .24 : clamp((player.vx || 0) * f / 3500, -.08, .08))) - recoil * .18, 1.28, death);
+  const ordinaryLean = a?.lean ?? (dash?.active ? .24 : clamp((player.vx || 0) * f / 3500, -.08, .08));
+  const lean = mix(mix(ordinaryLean, .20 + effort * .18, pushWeight) - recoil * .18, 1.28, death);
   const planted = (side, phaseOffset) => {
     const cycle = ((phase + phaseOffset) / (Math.PI * 2) % 1 + 1) % 1;
     const swing = cycle >= .5, t = swing ? (cycle - .5) * 2 : cycle * 2;
@@ -116,14 +122,34 @@ export function getPlayerPose(player, options = {}) {
     frontFoot = point(18, STANCE_Y - 7); backFoot = point(-18, STANCE_Y - 4);
     frontHand = point(20, -10); backHand = point(-16, -8);
   }
+  if (pushWeight > 0) {
+    const travel = clamp(Math.abs(contact.speed || 0) / 35);
+    const pushPhase = (options.pushDistance ?? options.distance ?? 0) / 32 * Math.PI * 2;
+    const pushFoot = (side, offset) => {
+      const cycle = ((pushPhase + offset) / (Math.PI * 2) % 1 + 1) % 1;
+      const swing = cycle >= .5, t = swing ? (cycle - .5) * 2 : cycle * 2;
+      // A 16px stance travels back by 16px as the body advances. The shorter
+      // cycle reads as deliberate shuffling, with no time-driven moonwalk
+      // when the load is too heavy to move.
+      const stride = swing ? mix(-8, 8, ease(t)) : mix(8, -8, t);
+      const stepping = point(side * 3 + stride, STANCE_Y - (swing ? Math.sin(Math.PI * t) * 3.5 : 0));
+      return blend(point(side > 0 ? 7 : -11, STANCE_Y), stepping, travel);
+    };
+    frontFoot = blend(frontFoot, pushFoot(1, 0), pushWeight);
+    backFoot = blend(backFoot, pushFoot(-1, Math.PI), pushWeight);
+    // Walking and pushing have different step lengths. During the handoff,
+    // keep one sole planted even when their swing halves briefly overlap.
+    const settle = Math.min(STANCE_Y - frontFoot.y, STANCE_Y - backFoot.y);
+    frontFoot.y += settle; backFoot.y += settle;
+  }
   // A 31px leg used to carry the pelvis only 21px above the ankle. The
   // resulting permanent knee bend read as crouching. Stand almost at full
   // extension, then yield only enough at the stride extremes to keep both
   // physical soles planted. A strike lowers into its authored brace smoothly.
   const attackBrace = a ? ease(a.progress / .18) * ease((1 - a.progress) / .18) : 0;
   const rise = 9.5 * (1 - attackBrace) * (1 - death);
-  const hipX = (a?.hipTravel || 0) - recoil * 3 + death * 7;
-  let hipY = -3 - rise + bob + land * 2.4 + death * 18;
+  const hipX = mix(a?.hipTravel || 0, -1.5 * effort, pushWeight) - recoil * 3 + death * 7;
+  let hipY = mix(-3 - rise + bob, -10.5 + effort * 1.2, pushWeight) + land * 2.4 + death * 18;
   if (!a && !airborne && !rope && !dash?.active && death === 0) {
     for (const [foot, side] of [[backFoot, -1], [frontFoot, 1]]) {
       const dx = foot.x - (hipX + side * 4);
@@ -154,6 +180,11 @@ export function getPlayerPose(player, options = {}) {
     backFoot = point(-11 + a.hipTravel * .3, STANCE_Y);
     backHand = point(-10 - a.drive * 5, -3 - a.drive * 10);
   }
+  if (pushWeight > 0) {
+    const local = p => point((p.x - player.x) * f, p.y - player.y);
+    frontHand = blend(frontHand, local(contact.upperContact), pushWeight);
+    backHand = blend(backHand, local(contact.lowerContact), pushWeight);
+  }
   if (death > 0) {
     frontFoot = blend(frontFoot, point(17, STANCE_Y), death); backFoot = blend(backFoot, point(-9, STANCE_Y), death);
     frontHand = blend(frontHand, point(38, 19), death); backHand = blend(backHand, point(5, 20), death);
@@ -173,6 +204,7 @@ export function getPlayerPose(player, options = {}) {
   const scarfAngle = -.22 + Math.sin(time * 6 - speed * 1.7) * (.06 + speed * .11) - clamp((player.vy || 0) / 2500, -.2, .2);
   const world = p => point(player.x + p.x * f, player.y + p.y);
   return { facing: f, hip, chest, neck, head, lean, arms, legs, feet, launcher, scarfAngle, attack: a,
+    pushing: pushWeight > 0 ? { bodyId: contact.bodyId, weight: pushWeight, effort, normal: contact.normal, hands: arms.map(limb => limb.end) } : null,
     weapon: a && !a.kick ? { grip: frontHand, angle: a.weaponAngle, length: 40 } : null,
     world, strike: a ? getPlayerStrike(player, attack) : null };
 }

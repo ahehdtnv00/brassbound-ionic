@@ -1,10 +1,10 @@
 // BRASSBOUND physics. Matter handles contact, mass, friction and hinges;
 // the controller supplies a limited walking force and a unilateral cable.
 import { BossEncounter } from './game-boss.js?v=5.1.2';
-import { CombatSystem } from './game-combat.js?v=5.1.0';
-import { EnemyDirector } from './game-enemies.js?v=5.1.0';
+import { CombatSystem } from './game-combat.js?v=5.2.0';
+import { EnemyDirector } from './game-enemies.js?v=5.2.0';
 import { normaliseRunState } from './game-run.js?v=5.1.0';
-import { getGrappleGrip } from './game-player-motion.js?v=5.1.0';
+import { getGrappleGrip } from './game-player-motion.js?v=5.2.0';
 import { getDifficulty, WORKSHOP_ITEMS } from './game-difficulty.js?v=5.1.0';
 
 const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, Number.isFinite(v) ? v : a));
@@ -37,7 +37,7 @@ const copyProgress = snapshot => ({
   levers: (snapshot.levers || []).map(([id, active]) => [id, active]),
   sequences: (snapshot.sequences || []).map(([id, state]) => [id, { ...state }]),
   pressureCircuits: (snapshot.pressureCircuits || []).map(([id, state]) => [id, { ...state }]),
-  enemies: snapshot.enemies ? { ...snapshot.enemies, defeated: [...(snapshot.enemies.defeated || [])], introduced: [...(snapshot.enemies.introduced || [])] } : null,
+  enemies: snapshot.enemies ? { ...snapshot.enemies, defeated: [...(snapshot.enemies.defeated || [])], introduced: [...(snapshot.enemies.introduced || [])], cargoDrops: (snapshot.enemies.cargoDrops || []).map(drop => ({ ...drop })) } : null,
   collected: [...(snapshot.collected || [])],
 });
 
@@ -82,6 +82,7 @@ export class PhysicsWorld {
     this.death = null;
     this.won = false;
     this.grounded = false;
+    this.pushing = null;
     this.facing = 1;
     this.coyote = 0;
     this.jumpBuffer = 0;
@@ -264,6 +265,60 @@ export class PhysicsWorld {
     }
     if (p.velocity) M.Body.setVelocity(body, p.velocity);
     if (p.angularVelocity) M.Body.setAngularVelocity(body, p.angularVelocity);
+    return body;
+  }
+
+  _pushSurface(body, y, direction) {
+    let nearest = null;
+    const vertices = body.vertices;
+    for (let index = 0; index < vertices.length; index++) {
+      const a = vertices[index], b = vertices[(index + 1) % vertices.length];
+      const dx = b.x - a.x, dy = b.y - a.y;
+      if (Math.abs(dy) < .001 || y < Math.min(a.y, b.y) || y > Math.max(a.y, b.y)) continue;
+      const x = a.x + dx * (y - a.y) / dy;
+      const length = Math.hypot(dx, dy);
+      let normal = { x: dy / length, y: -dx / length };
+      if (normal.x * direction > 0) normal = { x: -normal.x, y: -normal.y };
+      if (Math.abs(normal.x) < .55) continue;
+      if (!nearest || x * direction < nearest.x * direction) {
+        nearest = { x, y, normal, tangent: { x: -normal.y * direction, y: normal.x * -direction } };
+      }
+    }
+    return nearest;
+  }
+
+  _updatePushing(move) {
+    this.pushing = null;
+    if (Math.abs(move) < .1 || !this.grounded || this.rope || this.inputLocked || this.dead || this.won || this.combat.attack || this.combat.dashRemaining > 0) return;
+    const direction = Math.sign(move), player = this.player;
+    const contacts = new Set();
+    for (const pair of this.engine.pairs.list) {
+      if (!pair.isActive || pair.isSensor || pair.bodyA.isSensor || pair.bodyB.isSensor || Math.abs(pair.collision.normal.x) < .55) continue;
+      const a = pair.bodyA.parent, b = pair.bodyB.parent;
+      if (a === player) contacts.add(b);
+      else if (b === player) contacts.add(a);
+    }
+    for (const body of contacts) {
+      if (body.isStatic || body.isSensor || !this.props.includes(body) || (body.position.x - player.position.x) * direction < 4) continue;
+      const bounds = materialBounds(body);
+      // Standing on a crate or brushing a low tile with the sole is not a
+      // two-handed push. Both hands must reach the actual side material.
+      if (bounds.min.y > player.position.y - 12 || bounds.max.y < player.position.y - 16) continue;
+      const upper = this._pushSurface(body, clamp(player.position.y - 28, bounds.min.y + 4, bounds.max.y - 4), direction);
+      const lower = this._pushSurface(body, clamp(player.position.y - 17, bounds.min.y + 4, bounds.max.y - 4), direction);
+      if (!upper || !lower || Math.max(Math.abs(upper.x - player.position.x), Math.abs(lower.x - player.position.x)) > 42) continue;
+      const contact = this._pushSurface(body, (upper.y + lower.y) / 2, direction);
+      if (!contact) continue;
+      const speed = body.velocity.x * 60;
+      this.pushing = {
+        bodyId: body.plugin.brassbound.id, direction,
+        contact: { x: contact.x, y: contact.y },
+        upperContact: { x: upper.x, y: upper.y }, lowerContact: { x: lower.x, y: lower.y },
+        normal: contact.normal, tangent: contact.tangent,
+        effort: clamp(.35 + body.mass / 12 - Math.abs(speed) / 750, .25, 1), speed,
+      };
+      break;
+    }
   }
 
   _standsOn(body, surface) {
@@ -676,7 +731,8 @@ export class PhysicsWorld {
       if (this.time - (this.lastImpact.get(key) ?? -100) < .1) continue;
       this.lastImpact.set(key, this.time);
       const p = pair.collision.supports.find(Boolean) || a.position;
-      this._emit('impact', { x: p.x, y: p.y, speed, strength: clamp(speed / 12), bodyId: a === this.player ? b.label : a.label });
+      const cargo = [a, b].find(body => body.plugin.brassbound?.dropSourceId);
+      this._emit('impact', { x: p.x, y: p.y, speed, strength: clamp(speed / 12), bodyId: a === this.player ? b.label : a.label, cargoId: cargo?.label || null });
     }
   }
 
@@ -719,6 +775,7 @@ export class PhysicsWorld {
 
   _step(move, reelInput, musicTime) {
     const M = this.M, dt = PHYSICS.step, body = this.player;
+    this.pushing = null;
     if (this.cinematicEndedThisUpdate) return;
     this._startPendingCinematic();
     // Dialogue has its own presentation clock. Freeze the entire simulation,
@@ -793,6 +850,7 @@ export class PhysicsWorld {
     // contact steps, rather than teleporting through the thin stage pieces.
     if (Math.abs(body.velocity.x) > 24 || Math.abs(body.velocity.y) > 28) M.Body.setVelocity(body, { x: clamp(body.velocity.x, -24, 24), y: clamp(body.velocity.y, -28, 28) });
     this.grounded = this.time > this.ignoreGroundUntil && this._isGrounded();
+    this._updatePushing(move);
     if (this.grounded && !oldGrounded && fallingSpeed > 1.4) this._emit('land', { x: body.position.x, y: body.position.y + PHYSICS.playerHeight / 2, strength: clamp(fallingSpeed / 13) });
     this._checkProgress();
   }
@@ -1165,7 +1223,7 @@ export class PhysicsWorld {
     const p = this.player;
     const support = p && this.grounded ? this.collidables.find(body => !body.isSensor && this._standsOn(p, body)) : null;
     return {
-      player: p ? { x: p.position.x, y: p.position.y, vx: p.velocity.x * 60, vy: p.velocity.y * 60, angle: p.angle, grounded: this.grounded, groundKind: support?.plugin.brassbound?.kind || 'stone', facing: this.facing, w: PHYSICS.playerWidth, h: PHYSICS.playerHeight, hp: this.combat?.hp, maxHp: this.combat?.maxHp } : null,
+      player: p ? { x: p.position.x, y: p.position.y, vx: p.velocity.x * 60, vy: p.velocity.y * 60, angle: p.angle, grounded: this.grounded, groundKind: support?.plugin.brassbound?.kind || 'stone', facing: this.facing, w: PHYSICS.playerWidth, h: PHYSICS.playerHeight, hp: this.combat?.hp, maxHp: this.combat?.maxHp, pushing: this.dead || this.won || this.inputLocked || !this.grounded || this.rope || this.combat?.attack || this.combat?.dashRemaining > 0 ? null : this.pushing } : null,
       bodies: this.bodies.map(body => ({ ...body.plugin.brassbound, x: body.position.x, y: body.position.y, vx: body.velocity.x * 60, vy: body.velocity.y * 60, angle: body.angle, isStatic: body.isStatic, mass: body.mass, vertices: body.vertices.map(v => ({ x: v.x, y: v.y })) })),
       anchors: [...this.anchors.map(a => ({ ...a })), ...(this.boss?.anchors() || [])],
       grappleRules: { anchorRange: PHYSICS.grappleRange, propRange: PHYSICS.propGrappleRange },
