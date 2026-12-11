@@ -6,6 +6,7 @@ import { EnemyDirector } from './game-enemies.js?v=5.2.0';
 import { normaliseRunState } from './game-run.js?v=5.1.0';
 import { getGrappleGrip } from './game-player-motion.js?v=5.2.0';
 import { getDifficulty, WORKSHOP_ITEMS } from './game-difficulty.js?v=5.1.0';
+import { CollapseEscape } from './game-escape.js?v=5.4.0';
 
 const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, Number.isFinite(v) ? v : a));
 const finite = (v, fallback = 0) => Number.isFinite(v) ? v : fallback;
@@ -122,6 +123,7 @@ export class PhysicsWorld {
     this.fragiles = [];
     this.steamJets = [];
     this.boss = null;
+    this.escape = null;
     this.combat = null;
     this.enemies = null;
     this.ridingLift = null;
@@ -228,6 +230,7 @@ export class PhysicsWorld {
     M.Events.on(this.engine, 'beforeSolve', this._beforeSolve);
     this.combat = new CombatSystem(this);
     this.enemies = new EnemyDirector(this, this.level.enemies || []);
+    if (this.level.escape) this.escape = new CollapseEscape(this, this.level.escape);
     if (this.level.boss) {
       this.boss = new BossEncounter(this, this.level.boss);
       const phase = this.bossProgress[this.level.id || this.boss.id] || 1;
@@ -836,6 +839,7 @@ export class PhysicsWorld {
     this.time += dt;
     this.enemies.beforeStep(dt);
     this.boss?.beforeStep(dt, musicTime);
+    this.escape?.beforeStep(dt);
     this._startPendingCinematic();
     if (this.cinematic) { this._stepCinematic(dt); return; }
     if (this.inputLocked) {
@@ -898,6 +902,7 @@ export class PhysicsWorld {
     this.boss?.afterStep(dt, reelInput);
     this.enemies.afterStep(dt);
     this.combat.afterStep(dt);
+    this.escape?.afterStep(dt);
     // Capsule stays upright; high-speed travel stays bounded between fixed
     // contact steps, rather than teleporting through the thin stage pieces.
     if (Math.abs(body.velocity.x) > 24 || Math.abs(body.velocity.y) > 28) M.Body.setVelocity(body, { x: clamp(body.velocity.x, -24, 24), y: clamp(body.velocity.y, -28, 28) });
@@ -1296,6 +1301,7 @@ export class PhysicsWorld {
       fragiles: this.fragiles.map(({ body, ...fragile }) => ({ ...fragile, x: body.position.x, y: body.position.y, angle: body.angle })),
       steamJets: this.steamJets.map(jet => ({ ...jet })),
       boss: this.boss?.getState() || null,
+      escape: this.escape?.getState() || null,
       combat: this.combat?.getState() || null,
       difficulty: this.difficulty.id, shop: this.getShopState(),
       enemies: this.enemies?.getState() || [],

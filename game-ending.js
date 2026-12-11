@@ -90,25 +90,88 @@ function cover(ctx, image, width, height, focus = .5, dim = 0) {
   if (dim) { ctx.fillStyle = `rgba(7,18,26,${dim})`; ctx.fillRect(0, 0, width, height); }
 }
 
-function clockFace(renderer, x, y, radius, time, { dial = '#e2d7ae', second = true, casing = true } = {}) {
-  const ctx = renderer.ctx;
-  if (casing) renderer._object(9, x, y, radius * 2.6, radius * 2.6);
-  ctx.fillStyle = '#263739'; ctx.beginPath(); ctx.arc(x, y, radius + 3, 0, TAU); ctx.fill();
-  ctx.fillStyle = dial; ctx.beginPath(); ctx.arc(x, y, radius, 0, TAU); ctx.fill();
-  ctx.strokeStyle = '#675c43'; ctx.lineWidth = 1;
-  for (let i = 0; i < 12; i++) {
-    const a = i * TAU / 12;
-    ctx.beginPath(); ctx.moveTo(x + Math.sin(a) * radius * .78, y - Math.cos(a) * radius * .78);
-    ctx.lineTo(x + Math.sin(a) * radius * .9, y - Math.cos(a) * radius * .9); ctx.stroke();
+// The painted dials remain part of the same atlas as their housings. Only
+// narrow hands move; drawing them on whole logical pixels avoids a smooth
+// vector circle sitting on top of the textured world.
+function pixelLine(ctx, ax, ay, bx, by, color, thickness = 1) {
+  let x = Math.round(ax), y = Math.round(ay);
+  const endX = Math.round(bx), endY = Math.round(by);
+  const dx = Math.abs(endX - x), dy = -Math.abs(endY - y);
+  const sx = x < endX ? 1 : -1, sy = y < endY ? 1 : -1;
+  let error = dx + dy;
+  ctx.fillStyle = color;
+  for (let n = 0; n < 1024; n++) {
+    ctx.fillRect(x, y, thickness, thickness);
+    if (x === endX && y === endY) break;
+    const twice = 2 * error;
+    if (twice >= dy) { error += dy; x += sx; }
+    if (twice <= dx) { error += dx; y += sy; }
   }
-  const hand = (angle, length, width, color) => {
-    ctx.strokeStyle = color; ctx.lineWidth = width; ctx.beginPath(); ctx.moveTo(x, y);
-    ctx.lineTo(x + Math.sin(angle) * length, y - Math.cos(angle) * length); ctx.stroke();
+}
+
+function clockHands(ctx, x, y, radius, time, second = true) {
+  const tick = Math.floor(Math.max(0, time));
+  const hand = (angle, length, color, width = 1) => {
+    const end = { x: x + Math.sin(angle) * length, y: y - Math.cos(angle) * length };
+    pixelLine(ctx, x + 1, y + 1, end.x + 1, end.y + 1, '#998361', width);
+    pixelLine(ctx, x, y, end.x, end.y, color, width);
   };
-  hand(.65 + time * TAU / 43200, radius * .48, Math.max(2, radius * .08), '#34423d');
-  hand(3.6 + time * TAU / 3600, radius * .72, Math.max(1.5, radius * .055), '#34423d');
-  if (second) hand(time * TAU / 60, radius * .78, 1, '#9c603f');
-  ctx.fillStyle = '#b08d51'; ctx.fillRect(x - 2, y - 2, 4, 4);
+  hand(.65 + tick * TAU / 43200, radius * .50, '#253331', radius > 15 ? 2 : 1);
+  hand(3.6 + tick * TAU / 3600, radius * .75, '#263632');
+  if (second) hand(tick * TAU / 60, radius * .78, '#955d3e');
+  ctx.fillStyle = '#ccb27b'; ctx.fillRect(Math.round(x), Math.round(y), 1, 1);
+}
+
+function clockSprite(renderer, index, target) {
+  const image = renderer.assets.endingClocks;
+  const frame = renderer.assets.endingClocksMeta?.cellFrames?.[index];
+  if (!ready(image) || !frame) return null;
+  const [sx, sy] = frame.sourceRect, [bx, by, bw, bh] = frame.opaqueBounds;
+  const width = Math.round(target.width), height = Math.round(target.height);
+  const left = Math.round(target.left), top = Math.round(target.top);
+  renderer.ctx.drawImage(image, sx + bx, sy + by, bw, bh, left, top, width, height);
+  const point = ([x, y]) => ({ x: left + (x - bx) / bw * width, y: top + (y - by) / bh * height });
+  return { frame, point, dial: point(frame.dialCenter), radius: frame.dialRadius / bw * width, width, height };
+}
+
+function streetClock(renderer, x, y, radius, time) {
+  const frame = renderer.assets.endingClocksMeta?.cellFrames?.[1];
+  if (frame && ready(renderer.assets.endingClocks)) {
+    const [, , w, h] = frame.opaqueBounds, [bx, by] = frame.opaqueBounds;
+    const scale = radius / frame.dialRadius;
+    const sprite = clockSprite(renderer, 1, { left: x - (frame.dialCenter[0] - bx) * scale,
+      top: y - (frame.dialCenter[1] - by) * scale, width: w * scale, height: h * scale });
+    clockHands(renderer.ctx, sprite.dial.x, sprite.dial.y, sprite.radius, time);
+    return;
+  }
+  // A missing optional atlas retains the game's existing painted gauge art.
+  renderer._mechanism(5, x, y + radius * .35, radius * 2.45, radius * 3.2);
+  clockHands(renderer.ctx, x, y, radius, time);
+}
+
+function benchClock(renderer, time) {
+  const ctx = renderer.ctx;
+  // This crop registers the actual brass winding knob at (490, 377), the
+  // same shaft used by the repairer's two hands and the animated wrench.
+  ctx.fillStyle = 'rgba(8,17,19,.45)'; ctx.fillRect(491, 384, 42, 3);
+  const sprite = clockSprite(renderer, 0, { left: 489, top: 322, width: 45, height: 64 });
+  if (!sprite) {
+    renderer._mechanism(5, 512, 350, 43, 56);
+    clockHands(ctx, 512, 344, 13, time);
+    return;
+  }
+  clockHands(ctx, sprite.dial.x, sprite.dial.y, sprite.radius, time);
+  const pivot = sprite.point(sprite.frame.pendulumPivot);
+  const window = sprite.frame.pendulumWindow;
+  const start = sprite.point(window), end = sprite.point([window[0] + window[2], window[1] + window[3]]);
+  const length = (end.y - start.y) * .67;
+  const angle = time > 0 ? -Math.cos(time * TAU) * .20 : -.20;
+  const bob = { x: Math.round(pivot.x + Math.sin(angle) * length), y: Math.round(pivot.y + Math.cos(angle) * length) };
+  ctx.save(); ctx.beginPath(); ctx.rect(start.x, start.y, end.x - start.x, end.y - start.y); ctx.clip();
+  pixelLine(ctx, pivot.x, pivot.y, bob.x, bob.y, '#a18b58');
+  // A small original brass axle gives the bob the same worn metal highlights.
+  renderer._object(9, bob.x, bob.y, 4, 4);
+  ctx.restore();
 }
 
 function tower(renderer, frame) {
@@ -132,10 +195,9 @@ function tower(renderer, frame) {
   // independent animation clock that can keep them moving while paused.
   ctx.strokeStyle = '#778174'; ctx.lineWidth = 7;
   ctx.beginPath(); ctx.moveTo(351, 429); ctx.lineTo(351, 462); ctx.lineTo(614, 462); ctx.stroke();
-  clockFace(renderer, 481, 392, 18, 0, { second: false, casing: false });
-  ctx.strokeStyle = '#8f583d'; ctx.lineWidth = 2;
-  ctx.beginPath(); ctx.moveTo(481, 392); const a = -2.1 + frame.pressure * 3.6;
-  ctx.lineTo(481 + Math.cos(a) * 13, 392 + Math.sin(a) * 13); ctx.stroke();
+  renderer._mechanism(5, 481, 399, 47, 62);
+  const a = -2.1 + frame.pressure * 3.6;
+  pixelLine(ctx, 481, 392, 481 + Math.cos(a) * 13, 392 + Math.sin(a) * 13, '#8f583d', 2);
   ctx.restore();
 }
 
@@ -148,9 +210,10 @@ function street(renderer, frame) {
   // Street clocks are already free to run when the repairer leaves the tower.
   // The small clock on the bench is a separate, still-stopped repair job.
   for (const [x, y, radius] of [[360, 246, 24], [612, 207, 29], [795, 268, 20]]) {
-    ctx.fillStyle = '#263d45'; ctx.fillRect(x - 2, y + radius + 10, 4, 430 - y - radius - 10);
-    ctx.fillStyle = '#b3a06f'; ctx.fillRect(x - 6, y + radius + 7, 12, 4);
-    clockFace(renderer, x, y, radius, frame.cityClockTime, { dial: '#c9cbb0' });
+    const mountY = y + radius * 1.42, poleHeight = 430 - mountY;
+    renderer._object(7, x, mountY + poleHeight / 2, poleHeight, 7, Math.PI / 2);
+    renderer._object(7, x, 428, 22, 5);
+    streetClock(renderer, x, y, radius * .78, frame.cityClockTime);
   }
   renderer._stone({ x: 180, y: 334, w: 150, h: 192 });
   renderer._object(7, 180, 242, 176, 19);
@@ -159,16 +222,7 @@ function street(renderer, frame) {
   const door = { x: 190, y: 355, w: 94, h: 150 };
   renderer._presentationDoor(door, frame.doorOpen, false);
   renderer._object(11, 516, 398, 142, 64);
-  // A little pendulum cabinet sits on the existing workbench sprite.
-  ctx.fillStyle = '#78623f'; ctx.fillRect(484, 318, 52, 67);
-  ctx.fillStyle = '#172d31'; ctx.fillRect(489, 323, 42, 57);
-  ctx.fillStyle = '#b29c67'; ctx.fillRect(482, 381, 56, 5);
-  clockFace(renderer, 510, 345, 19, frame.clockTime, { casing: false });
-  const pendulum = frame.clockTime > 0 ? -Math.cos(frame.clockTime * Math.PI * 2) * .18 : -.18;
-  ctx.strokeStyle = '#b49f6e'; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(510, 365); ctx.lineTo(510 + Math.sin(pendulum) * 11, 365 + Math.cos(pendulum) * 11); ctx.stroke();
-  ctx.fillStyle = '#b9a36c'; ctx.fillRect(507 + Math.sin(pendulum) * 11, 373 + Math.cos(pendulum) * 3, 6, 5);
-  ctx.fillStyle = '#b9a36c'; ctx.fillRect(480, 375, 10, 3);
-  ctx.fillStyle = '#473d2a'; ctx.fillRect(488, 375, 4, 4);
+  benchClock(renderer, frame.clockTime);
   const { player, pose } = getEndingRepairer(frame);
   ctx.save();
   if (frame.actor.clipped) {
@@ -180,7 +234,15 @@ function street(renderer, frame) {
   if (frame.actor.clipped) renderer._presentationDoor(door, frame.doorOpen, true);
   // The bench's near edge passes in front of the cabinet and hands only at
   // the work surface, keeping the repair action anchored in the scenery.
-  ctx.fillStyle = '#8c7952'; ctx.fillRect(488, 385, 88, 3);
+  const bench = renderer.assets.objectsMeta?.cellFrames?.[11], image = renderer.assets.objects;
+  if (bench && ready(image)) {
+    const [sx, sy] = bench.sourceRect, [bx, by, bw, bh] = bench.opaqueBounds;
+    // Reuse the original wood-and-rivet front rail, rather than laying a flat
+    // color strip over the clock feet and the repairer's hands.
+    ctx.save(); ctx.beginPath(); ctx.rect(488, 385, 88, 4); ctx.clip();
+    ctx.drawImage(image, sx + bx, sy + by, bw, bh, 445, 366, 142, 64);
+    ctx.restore();
+  }
   ctx.restore();
 }
 
