@@ -531,7 +531,7 @@ for (const difficulty of ['normal', 'easy']) for (const level of LEVELS.filter(l
     const bot = pilot(level, undefined, { difficulty });
     try {
       bot.wait(30); routes[level.id](bot); bot.finish();
-      const approachRewards = { counterweight: ['g2-core-e', 'g2-core-f'], pendulums: ['g3-core-e', 'g3-core-f'], freight: ['fr-core-e', 'fr-core-f'], foundry: ['fo-core-e', 'fo-core-f'], boiler: ['bo-core-f'], observatory: ['ob-core-d', 'ob-core-e', 'ob-core-f'] };
+      const approachRewards = { counterweight: ['g2-core-e', 'g2-core-f'], pendulums: ['g3-core-e'], freight: ['fr-core-e', 'fr-core-f'], foundry: ['fo-core-e', 'fo-core-f'], boiler: ['bo-core-f'], observatory: ['ob-core-d', 'ob-core-e', 'ob-core-f'] };
       if (process.env.ROUTE_LOOT_REPORT) console.log(`${level.id}/${difficulty} collected: ${[...bot.visited.collected.keys()].join(',')}; missed: ${level.collectibles.filter(c => !bot.visited.collected.has(c.id)).map(c => c.id).join(',')}`);
       for (const id of approachRewards[level.id] || []) {
         assert.ok(bot.visited.collected.get(id)?.beforeExit, `${id}: the ordinary forward route collects the approach reward before automatic exit contact`);
@@ -589,7 +589,7 @@ for (const level of LEVELS.filter(level => level.portals?.length)) {
     const bot = pilot(level, undefined, { visitService: true });
     try {
       bot.wait(30); routes[level.id](bot); bot.finish();
-      for (const id of ({ counterweight: ['g2-core-d'], freight: ['fr-core-c'] }[level.id] || [])) {
+      for (const id of ({ counterweight: ['g2-core-d'], pendulums: ['g3-core-f'], freight: ['fr-core-c'] }[level.id] || [])) {
         assert.ok(bot.visited.collected.get(id)?.beforeExit, `${id}: the ordinary pipe approach reaches the visible reward above its support`);
       }
     }

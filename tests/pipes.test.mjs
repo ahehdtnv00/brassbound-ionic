@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import Matter from 'matter-js';
-import { PhysicsWorld } from '../game-physics.js';
+import { PhysicsWorld, PHYSICS } from '../game-physics.js';
 
-const fixture = ({ raised = false } = {}) => ({
+const fixture = ({ raised = false, width = 104 } = {}) => ({
   id: 'pipe-contact', width: 1200, height: 900, spawn: { x: 300, y: 580 },
   solids: [
     { id: 'floor', x: 600, y: 670, w: 1200, h: 100 },
@@ -13,7 +13,7 @@ const fixture = ({ raised = false } = {}) => ({
   levers: [{ id: 'switch', x: 300, y: 580, radius: 95 }],
   portals: [{ id: 'service-pipe', kind: 'pipe', x: 500, y: (raised ? 472 : 562) - 23,
     // A large legacy radius must never override the physical mouth test.
-    radius: 300, roomId: 'annex', pipe: { rimY: raised ? 472 : 562, baseY: raised ? 530 : 620, width: 104, height: 58 } }],
+    radius: 300, roomId: 'annex', pipe: { rimY: raised ? 472 : 562, baseY: raised ? 530 : 620, width, height: 58 } }],
 });
 const advance = (world, frames, input = {}) => {
   const events = [];
@@ -74,6 +74,29 @@ test('F and down each enter once from the same centred top contact; down never t
       assert.equal(events.filter(event => event.type === 'portal').length, 1);
       assert.equal(world.portalPending, true);
     } finally { world.destroy(); }
+  }
+});
+
+test('both mouth edges admit a fully supported body and reject overhang for each pipe width', () => {
+  for (const width of [88, 104, 128]) for (const direction of [-1, 1]) {
+    const clearance = (width - PHYSICS.playerWidth) / 2;
+    for (const margin of [-.25, 0, .25]) for (const action of ['interactPressed', 'pipePressed']) {
+      const world = new PhysicsWorld(Matter, fixture({ raised: true, width }));
+      try {
+        world.arriveAtPortal('service-pipe');
+        const offset = direction * (clearance + margin), expected = margin <= 0;
+        Matter.Body.translate(world.player, { x: offset, y: 0 });
+        advance(world, 3);
+        const state = world.getState();
+        assert.ok(state.player.grounded, 'the range check is made after real contact settles on the rim');
+        assert.ok(Math.abs(state.player.x - (500 + offset)) < 1e-6, 'entry does not depend on silently centring the body');
+        assert.equal(state.portals[0].inRange, expected, `width ${width}, offset ${offset}: whole-body containment determines readiness`);
+        const events = advance(world, 3, { [action]: true });
+        assert.equal(events.filter(event => event.type === 'portal').length, expected ? 1 : 0,
+          `${action} at offset ${offset} must agree with the displayed readiness`);
+        assert.equal(world.portalPending, expected);
+      } finally { world.destroy(); }
+    }
   }
 });
 
