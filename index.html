@@ -4,7 +4,7 @@
 <title>BRASSBOUND</title><meta name="description" content="멈춘 시계탑의 마지막 수리공. 자석 갈고리와 무게, 관성으로 길을 여는 픽셀 물리 어드벤처. 강서준/Joy K · Ionic Studio.">
 <meta property="og:type" content="website"><meta property="og:title" content="BRASSBOUND"><meta property="og:description" content="멈춘 시계탑을 오르는 마지막 수리공. 렌치와 갈고리로 길을 열고, 무너지는 탑을 빠져나오세요. 강서준/Joy K · Ionic Studio."><meta property="og:image" content="https://ahehdtnv00.github.io/brassbound-ionic/assets/cover.png"><meta property="og:image:width" content="1672"><meta property="og:image:height" content="941"><meta property="og:image:alt" content="붉은 코트의 수리공과 거대한 황동 시계탑"><meta name="twitter:card" content="summary_large_image">
 <link rel="canonical" href="https://ahehdtnv00.github.io/brassbound-ionic/"><meta property="og:url" content="https://ahehdtnv00.github.io/brassbound-ionic/"><meta property="og:image:type" content="image/png"><meta name="twitter:image" content="https://ahehdtnv00.github.io/brassbound-ionic/assets/cover.png"><meta name="twitter:title" content="BRASSBOUND">
-<link rel="icon" type="image/svg+xml" href="./favicon.svg"><link rel="preload" href="./assets/cover.png" as="image"><link rel="stylesheet" href="./style.css?v=5.4.1">
+<link rel="icon" type="image/svg+xml" href="./favicon.svg"><link rel="preload" href="./assets/cover.png" as="image"><link rel="stylesheet" href="./style.css?v=5.5.0">
 </head><body data-mode="loading"><main id="game-shell" aria-label="BRASSBOUND 게임">
 <div class="screen-art" aria-hidden="true"></div>
 <div id="loading-screen" class="loading-screen"><span class="loading-gear" aria-hidden="true">✣</span><p id="loading-label">불러오는 중</p><span id="loading-detail">BRASSBOUND</span><button id="reload-button" hidden>다시 불러오기</button></div>
@@ -21,7 +21,7 @@
     </nav>
     <p id="continue-detail" class="continue-detail"></p>
   </div>
-  <footer class="title-footer"><span>Ionic Studio</span><span>5.4.1</span></footer>
+  <footer class="title-footer"><span>Ionic Studio</span><span>5.5.0</span></footer>
 </section>
 <section id="play-screen" class="play-screen" hidden aria-label="플레이 화면"><div id="game-frame" class="game-frame">
   <canvas id="game" width="1280" height="720" tabindex="0" aria-label="시계탑 게임 화면. A와 D로 이동, Space로 점프, J 또는 Z로 렌치 타격과 탄 반사, Shift 또는 K로 회피, E로 가까운 고리 잡기, W와 S로 줄 길이 조절, F로 가까운 장치 조작, 토관 위에서 S나 아래 방향키로 내려가기. 마우스 왼쪽은 타격, 오른쪽은 갈고리입니다. 볼트 윗판은 밟아 제압하고 가시와 회전날은 피하세요."></canvas>
@@ -92,7 +92,7 @@
   <div><dt>이동</dt><dd><kbd>A</kbd><kbd>D</kbd> 또는 <kbd>←</kbd><kbd>→</kbd></dd></div>
   <div><dt>점프</dt><dd><kbd>Space</kbd> 짧게 누르면 낮게 뜁니다.</dd></div>
   <div><dt>공격</dt><dd><kbd>J</kbd> / 왼쪽 클릭. 날아오는 탄을 맞춰 반사할 수 있습니다.</dd></div>
-  <div><dt>회피</dt><dd><kbd>Shift</kbd> / <kbd>K</kbd></dd></div>
+  <div data-ability="dash"><dt>회피</dt><dd><kbd>Shift</kbd> / <kbd>K</kbd></dd></div>
   <div><dt>갈고리</dt><dd><kbd>E</kbd> 또는 고리를 오른쪽 클릭. <kbd>W</kbd> 감기 · <kbd>S</kbd> 풀기</dd></div>
   <div><dt>장치</dt><dd><kbd>F</kbd> 토관에서는 <kbd>↓</kbd>로 내려갑니다.</dd></div>
   <div><dt>수리</dt><dd><kbd>H</kbd> 수리 키트 1개로 체력 2칸 회복</dd></div>
@@ -116,4 +116,4 @@
 <p id="music-status" class="sr-only" role="status"></p>
 </dialog>
 <noscript>이 게임을 플레이하려면 JavaScript를 켜 주세요.</noscript>
-</main><script src="./vendor/matter.min.js"></script><script type="module" src="./game.js?v=5.4.1"></script></body></html>
+</main><script src="./vendor/matter.min.js"></script><script type="module" src="./game.js?v=5.5.0"></script></body></html>

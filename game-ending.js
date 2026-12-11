@@ -1,6 +1,6 @@
 // The aftermath is sampled from one clock. Pausing, seeking and replaying
 // produce the same pose without advancing the combat world underneath it.
-import { getPlayerPose, solveLimb, PLAYER_SOLE_OFFSET } from './game-player-motion.js?v=5.2.0';
+import { getPlayerPose, solveLimb, PLAYER_SOLE_OFFSET, PLAYER_BOOT } from './game-player-motion.js?v=5.2.0';
 
 const clamp = (value, a = 0, b = 1) => Math.max(a, Math.min(b, Number.isFinite(value) ? value : a));
 const smooth = value => { const p = clamp(value); return p * p * (3 - 2 * p); };
@@ -9,56 +9,150 @@ const mix = (a, b, p) => a + (b - a) * p;
 const TAU = Math.PI * 2;
 const ready = image => !!image && (image.naturalWidth || image.width) > 0;
 
-export const ENDING_CREDITS_START = 26;
-export const ENDING_DURATION = 42;
+export const ENDING_CREDITS_START = 31;
+export const ENDING_DURATION = 47;
+export const ENDING_REPAIR_START = 16;
 export const ENDING_CREDITS = Object.freeze(['Ionic Studio에서 제작', '강서준/Joy K 제작']);
 export const ENDING_REPAIR_CUES = Object.freeze({ turns: Object.freeze([3.2, 4.3, 5.4]), restart: 6.8 });
+// Absolute times on the same ending clock, also used by the controller's audio.
+export const ENDING_EXTERIOR_CUES = Object.freeze({ launch: .55, landing: 2.5, rollEnd: 3.35, stand: 4.8, collapse: 5.15, depart: 8.2 });
 export const ENDING_SCENES = Object.freeze([
-  Object.freeze({ id: 'tower', start: 0, duration: 4 }),
-  Object.freeze({ id: 'dawn', start: 4, duration: 7 }),
-  Object.freeze({ id: 'repair', start: 11, duration: 10 }),
-  Object.freeze({ id: 'city', start: 21, duration: 5 }),
+  Object.freeze({ id: 'exterior', start: 0, duration: 10 }),
+  Object.freeze({ id: 'dawn', start: 10, duration: 6 }),
+  Object.freeze({ id: 'repair', start: ENDING_REPAIR_START, duration: 10 }),
+  Object.freeze({ id: 'city', start: 26, duration: 5 }),
   Object.freeze({ id: 'credits', start: ENDING_CREDITS_START, duration: 16 }),
 ]);
+
+function exteriorActor(time) {
+  const { launch, landing, rollEnd, stand, depart } = ENDING_EXTERIOR_CUES;
+  const flightTime = landing - launch, flight = clamp((time - launch) / flightTime);
+  const run = clamp(time / launch), roll = smooth((time - landing) / (rollEnd - landing));
+  const leave = smooth((time - depart) / 1.8), fallSeconds = flight * flightTime;
+  const gravity = 2 * (430 - 188 + 90 * flightTime) / (flightTime * flightTime);
+  const grounded = time < launch || time >= landing;
+  const x = time < launch ? mix(300, 355, run) : time < landing ? mix(355, 535, flight) : mix(535, 590, roll) + 42 * leave;
+  const floorY = time < launch ? 188 : time < landing ? 188 - 90 * fallSeconds + .5 * gravity * fallSeconds * fallSeconds : 430;
+  const speed = time < launch ? 55 / launch : time < landing ? 180 / flightTime : time < rollEnd ? 55 * slope((time - landing) / (rollEnd - landing)) / (rollEnd - landing) : 42 * slope((time - depart) / 1.8) / 1.8;
+  const vy = grounded ? 0 : -90 + gravity * fallSeconds;
+  const looking = smooth((time - stand) / .45) * (1 - smooth((time - 7.95) / .45));
+  const turn = time < 7.95 ? clamp((time - stand) / .45) : 1 - clamp((time - 7.95) / .45);
+  return { x, floorY, scale: 1, widthScale: 1 - .25 * Math.sin(turn * Math.PI), clipped: false,
+    speed, vy, grounded, facing: turn > .5 ? -1 : 1, walking: time < launch || time > depart && speed > .1,
+    distance: x - 300, reach: 0, torque: 0, look: -.19 * looking, lookBack: looking,
+    phase: time < launch ? 'exit' : time < landing ? 'fall' : time < rollEnd ? 'land' : time < stand ? 'recover' : time < depart ? 'look' : 'leave',
+    landingReady: smooth((time - landing + .36) / .36),
+    curl: smooth((time - landing - .10) / .22) * (1 - smooth((time - rollEnd) / (stand - rollEnd))),
+    compression: (.24 + .76 * smooth((time - landing) / .18)) * (1 - smooth((time - rollEnd) / (stand - rollEnd))),
+    rotation: TAU * smooth((time - landing - .18) / (rollEnd - landing - .18)) };
+}
 
 export function getEndingFrame(value = 0, { reducedMotion = false } = {}) {
   const elapsed = clamp(value, 0, ENDING_DURATION), complete = elapsed >= ENDING_DURATION;
   const beat = ENDING_SCENES.find(item => elapsed < item.start + item.duration) || ENDING_SCENES.at(-1);
   const sceneElapsed = clamp(elapsed - beat.start, 0, beat.duration);
-  const scene = complete ? 'done' : beat.id;
-  const sceneProgress = sceneElapsed / beat.duration;
-  const streetTime = Math.max(0, elapsed - 4), repairTime = Math.max(0, elapsed - 11);
-  const emerge = smooth(streetTime / 1.65), dawnWalk = smooth((streetTime - 1.65) / 4.3);
-  const walkToBench = smooth(repairTime / 2.2);
+  const scene = complete ? 'done' : beat.id, sceneProgress = sceneElapsed / beat.duration;
+  const streetTime = Math.max(0, elapsed - 10), repairTime = Math.max(0, elapsed - ENDING_REPAIR_START);
+  const dawnWalk = smooth(streetTime / 6), walkToBench = smooth(repairTime / 2.2);
   const reach = smooth((repairTime - 2.2) / .6) * (1 - smooth((repairTime - 6.2) / .8));
   const cycle = (Math.max(0, repairTime - 2.8) % 1.1) / .8;
   const torque = repairTime >= 2.8 && repairTime < 6.1 ? Math.sin(clamp(cycle) * Math.PI) : 0;
-  const cityWalk = smooth((elapsed - 21.8) / 4.2);
-  const x = elapsed < 11 ? mix(190, 232, emerge) + dawnWalk * 188 : mix(420, 462, walkToBench) + cityWalk * 188;
-  const speed = elapsed < 4 ? 0 : elapsed < 11 ? 34 * slope(streetTime / 1.65) / 1.65 + 188 * slope((streetTime - 1.65) / 4.3) / 4.3
-    : 42 * slope(repairTime / 2.2) / 2.2 + 188 * slope((elapsed - 21.8) / 4.2) / 4.2;
-  const distance = elapsed < 11 ? emerge * 34 + dawnWalk * 188 : 222 + walkToBench * 42 + cityWalk * 188;
+  const cityWalk = smooth((elapsed - 26.8) / 4.2);
+  const x = elapsed < ENDING_REPAIR_START ? mix(260, 420, dawnWalk) : mix(420, 462, walkToBench) + cityWalk * 188;
+  const speed = elapsed < ENDING_REPAIR_START ? 160 * slope(streetTime / 6) / 6
+    : 42 * slope(repairTime / 2.2) / 2.2 + 188 * slope((elapsed - 26.8) / 4.2) / 4.2;
+  const distance = elapsed < ENDING_REPAIR_START ? dawnWalk * 160 : 160 + walkToBench * 42 + cityWalk * 188;
   const clockTime = Math.max(0, repairTime - ENDING_REPAIR_CUES.restart);
-  let focus = elapsed < 11 ? mix(206, 446, smooth(streetTime / 6.6)) : mix(446, 500, smooth(repairTime / 2.2));
-  if (elapsed >= 21) focus = mix(500, 680, cityWalk);
-  if (reducedMotion && elapsed >= 4) focus = elapsed >= 21 ? 600 : 350;
-  const fade = elapsed < 4 ? Math.max(1 - smooth(elapsed / .4), smooth((elapsed - 3.65) / .35))
-    : elapsed < 4.35 ? 1 - smooth((elapsed - 4) / .35) : 0;
+  let focus = elapsed < ENDING_REPAIR_START ? mix(310, 446, dawnWalk) : mix(446, 500, smooth(repairTime / 2.2));
+  if (elapsed >= 26) focus = mix(500, 680, cityWalk);
+  if (reducedMotion && elapsed >= 10) focus = elapsed >= 26 ? 600 : 350;
+  // The cut moves from the exterior landing to the street; no second door
+  // traversal or intact-machine stop shot interrupts the escape's momentum.
+  const fade = elapsed < 10 ? Math.max(1 - smooth(elapsed / .16), smooth((elapsed - 9.65) / .35))
+    : elapsed < 10.35 ? 1 - smooth((elapsed - 10) / .35) : 0;
+  const actor = elapsed < 10 ? exteriorActor(elapsed) : { x, floorY: 430, scale: 1, widthScale: 1,
+    clipped: false, speed, vy: 0, grounded: true, facing: 1, walking: speed > .1, distance, reach, torque,
+    look: elapsed >= 23 ? -.12 * smooth((elapsed - 23) / 3) * (1 - cityWalk) : 0 };
   return { elapsed, scene, sceneElapsed, sceneProgress, creditsProgress: clamp((elapsed - ENDING_CREDITS_START) / 16), complete, reducedMotion,
-    fade, focus, dawn: smooth(streetTime / 7), pressure: 1 - smooth(elapsed / 3),
-    gearAngle: 1.8 * (Math.min(elapsed, 3) - Math.min(elapsed, 3) ** 2 / 6),
-    actor: { x, floorY: 430 - (1 - emerge) * 10, scale: mix(.62, 1, emerge), widthScale: mix(.84, 1, emerge),
-      clipped: streetTime < 1.65, speed, walking: speed > .1, distance, reach, torque, look: elapsed >= 18 ? -.12 * smooth((elapsed - 18) / 3) * (1 - cityWalk) : 0 },
-    doorOpen: smooth(streetTime / .65), clockTime, cityClockTime: Math.max(0, elapsed - 6),
+    fade, focus, dawn: smooth(streetTime / 6), pressure: 1 - smooth(elapsed / 3),
+    gearAngle: 1.8 * (Math.min(elapsed, 3) - Math.min(elapsed, 3) ** 2 / 6), actor,
+    exterior: elapsed < 10 ? { phase: actor.phase, collapse: smooth((elapsed - ENDING_EXTERIOR_CUES.collapse) / 3),
+      ledgeDrop: smooth((elapsed - .8) / 1.4), grounded: actor.grounded } : null,
+    doorOpen: 1, clockTime, cityClockTime: 4 + streetTime,
     creditShade: .44 * smooth((elapsed - ENDING_CREDITS_START) / 1.2) };
+}
+
+// A narrow screen retains the whole jump and landing instead of cropping the
+// repairer to fit the tower. Reduced motion uses one fixed shot for the action.
+export function getEndingExteriorFraming(frame, width, height) {
+  const scale = Math.min(height / 540, width / 460);
+  const focus = frame.reducedMotion ? 450 : mix(410, 450, smooth(frame.elapsed / 3.7));
+  const floor = height * (width / height < .8 ? .76 : .84);
+  return { scale, focus, x: width / 2 - focus * scale, y: floor - 430 * scale, floor };
+}
+
+function landingPose(idle, c, curl, rotation = 0) {
+  const pose = { ...idle };
+  const hip = { x: 0, y: mix(idle.hip.y, 6, c) }, lean = .38 * c;
+  pose.hip = hip;
+  pose.chest = { x: hip.x + Math.sin(lean) * 14, y: hip.y - Math.cos(lean) * 14 };
+  pose.neck = { x: pose.chest.x + Math.sin(lean) * 5, y: pose.chest.y - Math.cos(lean) * 5 };
+  pose.head = { x: pose.neck.x + 2, y: pose.neck.y - 8 + curl * 3 };
+  pose.lean = lean;
+  pose.legs = [-1, 1].map((side, i) => solveLimb({ x: hip.x + side * 4, y: hip.y },
+    { x: mix(idle.legs[i].end.x, side * 11, curl), y: mix(idle.legs[i].end.y, 2 + (i ? -2 : 0), curl) }, 16, 15, -1));
+  pose.arms = [-1, 1].map((side, i) => solveLimb({ x: pose.chest.x + side * 4, y: pose.chest.y + 1 },
+    { x: mix(idle.arms[i].end.x, side * 10, c), y: mix(idle.arms[i].end.y, -5 + (i ? 1 : 0), c) }, 15, 15, 1));
+  const rotate = p => ({ x: p.x * Math.cos(rotation) - p.y * Math.sin(rotation), y: p.x * Math.sin(rotation) + p.y * Math.cos(rotation) });
+  for (const name of ['hip', 'chest', 'neck', 'head']) pose[name] = rotate(pose[name]);
+  for (const name of ['arms', 'legs']) pose[name] = pose[name].map(limb => ({ start: rotate(limb.start), joint: rotate(limb.joint), end: rotate(limb.end) }));
+  pose.feet = pose.legs.map(limb => ({ point: limb.end, angle: rotation }));
+  pose.headAngle = rotation + .1 * c;
+  pose.scarfAngle = -.32;
+  pose.presentationTool = { from: pose.arms[1].end, to: rotate({ x: -4, y: -19 }) };
+  return pose;
+}
+
+function exteriorRepairer(frame, measureBottom) {
+  const actor = frame.actor, player = { x: actor.x, y: actor.floorY - PLAYER_SOLE_OFFSET, w: 36, h: 50,
+    vx: actor.speed, vy: actor.vy, grounded: actor.grounded, facing: actor.facing, pipeTransit: true };
+  let pose = getPlayerPose(player, { time: frame.elapsed, distance: actor.distance, pushing: null });
+  const idle = getPlayerPose({ ...player, grounded: true, vx: 0, vy: 0 }, { time: frame.elapsed, distance: 0, pushing: null });
+  const restBottom = measureBottom ? measureBottom(idle) : PLAYER_SOLE_OFFSET;
+  if (actor.phase === 'fall') {
+    // Extend into the landing before contact, instead of changing the boot
+    // height on the exact frame that switches grounded on.
+    const p = actor.landingReady, prepared = landingPose(idle, .24, 0);
+    for (const name of ['hip', 'chest', 'neck', 'head']) pose[name] = { x: mix(pose[name].x, prepared[name].x, p), y: mix(pose[name].y, prepared[name].y, p) };
+    for (const name of ['arms', 'legs']) pose[name] = pose[name].map((limb, i) => solveLimb(
+      { x: mix(limb.start.x, prepared[name][i].start.x, p), y: mix(limb.start.y, prepared[name][i].start.y, p) },
+      { x: mix(limb.end.x, prepared[name][i].end.x, p), y: mix(limb.end.y, prepared[name][i].end.y, p) }, name === 'legs' ? 16 : 15, 15, name === 'legs' ? -1 : 1));
+    pose.feet = pose.legs.map((limb, i) => ({ point: limb.end, angle: mix(pose.feet[i].angle, 0, p) }));
+    pose.scarfAngle = mix(-.75, -.32, p);
+    pose.headAngle = mix(-.06, prepared.headAngle, p); pose.frame = actor.vy < 0 ? 5 : 6;
+    const hand = pose.arms[1].end;
+    pose.presentationTool = { from: hand, to: { x: mix(hand.x + 7, prepared.presentationTool.to.x, p), y: mix(hand.y + 19, prepared.presentationTool.to.y, p) } };
+  } else if (actor.phase === 'land' || actor.phase === 'recover') {
+    pose = landingPose(idle, actor.compression, actor.curl, actor.rotation);
+    // Use the same painted hulls as ordinary character rendering during the
+    // shoulder roll. Every contact is with this floor, never a y teleport.
+    const bottom = measureBottom ? measureBottom(pose) : Math.max(...pose.legs.map(limb => limb.end.y + PLAYER_BOOT.sole), pose.head.y + 11, pose.hip.y + 15);
+    player.y -= (bottom - restBottom) * smooth((frame.elapsed - ENDING_EXTERIOR_CUES.landing) / .18);
+    pose.frame = 0;
+  } else {
+    pose.headAngle = actor.look; pose.frame = actor.walking ? [1, 2, 3, 4][Math.floor(actor.distance / 29) % 4] : 0;
+  }
+  pose.world = point => ({ x: player.x + point.x * pose.facing, y: player.y + point.y });
+  return { player, pose };
 }
 
 // Both palms and the wrench are posed against a fixed winding shaft. The
 // rig's grounded hips, knees and boot soles remain the ordinary standing pose.
-export function getEndingRepairer(frame) {
+export function getEndingRepairer(frame, { measureBottom } = {}) {
+  if (frame.scene === 'exterior') return exteriorRepairer(frame, measureBottom);
   const actor = frame.actor;
   const player = { x: actor.x, y: actor.floorY - PLAYER_SOLE_OFFSET, w: 36, h: 50,
-    vx: actor.speed, vy: 0, grounded: true, facing: 1, pipeTransit: true };
+    vx: actor.speed, vy: 0, grounded: true, facing: actor.facing || 1, pipeTransit: true };
   const pose = getPlayerPose(player, { time: frame.elapsed, distance: actor.distance, pushing: null });
   pose.frame = actor.walking ? [1, 2, 3, 4][Math.floor(actor.distance / 29) % 4] : 0;
   pose.headAngle = actor.look + actor.reach * .12;
@@ -174,32 +268,98 @@ function benchClock(renderer, time) {
   ctx.restore();
 }
 
-function tower(renderer, frame) {
-  const { ctx, width, height } = renderer;
-  cover(ctx, renderer.assets.interior, width, height, .66, .22);
-  const scale = height / 540, focus = width < 600 ? 455 : 480;
-  ctx.save(); ctx.translate(width / 2, height * .78); ctx.scale(scale, scale); ctx.translate(-focus, -430);
-  renderer._stone({ x: 490, y: 474, w: 720, h: 88 });
-  ctx.fillStyle = '#11232a'; ctx.fillRect(326, 196, 318, 237);
-  ctx.fillStyle = '#576159'; ctx.fillRect(332, 201, 4, 223); ctx.fillRect(634, 201, 4, 223);
-  renderer._object(7, 486, 206, 326, 17);
-  renderer._object(9, 449, 312, 210, 210, frame.gearAngle);
-  renderer._object(9, 569, 257, 92, 92, -frame.gearAngle * 2.1);
-  renderer._object(9, 585, 365, 84, 84, frame.gearAngle * 2.3);
-  renderer._object(7, 486, 420, 330, 23);
-  for (let i = 0; i < 3; i++) {
-    const lit = frame.pressure > (2 - i) * .28;
-    ctx.fillStyle = lit ? '#a4cdb3' : '#3c504b'; ctx.fillRect(469 + i * 13, 221, 7, 4);
+// Whole tiles come from the original painted facade. Their breakup is sampled
+// from the ending clock, so a pause freezes rubble as well as the repairer.
+export function getEndingTowerPieces(frame) {
+  const pieces = [];
+  for (let row = 0; row < 4; row++) for (let column = 0; column < 3; column++) {
+    const w = 93, h = 152, originX = 115 + column * 93, originY = -102 + row * h;
+    const starts = ENDING_EXTERIOR_CUES.collapse + (3 - row) * .18 + column * .075;
+    const age = Math.max(0, frame.elapsed - starts), settle = smooth(age / 1.45);
+    const direction = column === 2 ? 1 : -1;
+    const angle = direction * (.28 + .09 * ((row + column) % 3)) * settle;
+    const halfHeight = Math.abs(Math.sin(angle)) * w / 2 + Math.abs(Math.cos(angle)) * h / 2;
+    const x = originX + direction * (18 + row * 12 + column * 7) * settle;
+    const y = Math.min(originY + 122 * age * age, 430 - halfHeight);
+    pieces.push({ id: `facade-${row}-${column}`, row, column, x, y, w, h, angle, age,
+      source: { x: 0, y: row / 4, w: .027, h: 1 / 4 }, origin: { x: originX, y: originY },
+      grounded: y >= 430 - halfHeight - .001 });
   }
-  // The pressure needle and hanging drive settle with the gears; there is no
-  // independent animation clock that can keep them moving while paused.
-  ctx.strokeStyle = '#778174'; ctx.lineWidth = 7;
-  ctx.beginPath(); ctx.moveTo(351, 429); ctx.lineTo(351, 462); ctx.lineTo(614, 462); ctx.stroke();
-  renderer._mechanism(5, 481, 399, 47, 62);
-  const a = -2.1 + frame.pressure * 3.6;
-  pixelLine(ctx, 481, 392, 481 + Math.cos(a) * 13, 392 + Math.sin(a) * 13, '#8f583d', 2);
+  return pieces;
+}
+
+function exteriorBackdrop(renderer) {
+  const { ctx, width, height } = renderer, image = renderer.assets.roof;
+  if (!ready(image)) { cover(ctx, image, width, height, .5); return; }
+  const iw = image.naturalWidth || image.width, ih = image.naturalHeight || image.height;
+  // The open city between the painted foreground pillars is an exterior
+  // skyline, not a second intact clock tower behind the collapsing facade.
+  const sx = iw * .16, sy = ih * .06, sw = iw * .48, sh = ih * .94;
+  const scale = Math.max(width / sw, height / sh), dw = sw * scale, dh = sh * scale;
+  ctx.drawImage(image, sx, sy, sw, sh, (width - dw) / 2, (height - dh) * .32, dw, dh);
+  ctx.fillStyle = 'rgba(12,29,38,.16)'; ctx.fillRect(0, 0, width, height);
+}
+
+function exterior(renderer, frame) {
+  const { ctx, width, height } = renderer, shot = getEndingExteriorFraming(frame, width, height);
+  exteriorBackdrop(renderer);
+  ctx.save(); ctx.translate(shot.x, shot.y); ctx.scale(shot.scale, shot.scale);
+  const pieces = getEndingTowerPieces(frame), facade = renderer.assets.roof;
+  for (const piece of pieces) {
+    ctx.save(); ctx.translate(piece.x, piece.y); ctx.rotate(piece.angle);
+    ctx.save(); ctx.beginPath(); ctx.rect(-piece.w / 2, -piece.h / 2, piece.w, piece.h);
+    // Window voids and the broken side exit are cut out of the masonry, not
+    // dark stickers on it. They expose the city behind the actual structure.
+    for (const opening of [{ x: 190, y: 171, w: 36, h: 64 }, { x: 190, y: 319, w: 36, h: 67 }, { x: 266, y: 99, w: 73, h: 90 }])
+      ctx.rect(opening.x - piece.origin.x, opening.y - piece.origin.y, opening.w, opening.h);
+    ctx.clip('evenodd');
+    renderer._stone({ x: 0, y: 0, w: piece.w, h: piece.h, collapseFloor: true, id: `ending-pier-${piece.row * 3 + piece.column}` });
+    if (ready(facade) && piece.column !== 1) {
+      const iw = facade.naturalWidth || facade.width, ih = facade.naturalHeight || facade.height;
+      // Existing painted iron-and-stone edge ties give the thick masonry its
+      // original tower material without moving any sky along with the chunks.
+      const edge = piece.column === 0 ? -piece.w / 2 : piece.w / 2 - 19;
+      ctx.drawImage(facade, piece.source.x * iw, piece.source.y * ih,
+        piece.source.w * iw, piece.source.h * ih, edge, -piece.h / 2, 19, piece.h);
+    }
+    ctx.restore();
+    if (piece.column === 1) renderer._object(7, 0, 68, 292, 17);
+    if (piece.row === 1 && piece.column === 1) {
+      streetClock(renderer, 0, -10, 38, 0);
+      renderer._object(9, 0, 47, 34, 34, .3 + piece.angle);
+    }
+    ctx.restore();
+  }
+  // The exit lip starts behind the running repairer and drops only once the
+  // outward jump is clear. It uses the same riveted platform as the escape.
+  const lipAge = Math.max(0, frame.elapsed - .8), lip = frame.exterior.ledgeDrop;
+  const lipAngle = .75 * lip;
+  const lipY = Math.min(196 + 108 * lipAge * lipAge, 430 - Math.abs(Math.sin(lipAngle)) * 58 - 6);
+  renderer._object(7, 326 + 26 * lip, lipY, 116, 15, lipAngle);
+  const loose = Math.max(0, frame.elapsed - 5.3);
+  if (loose > 0) for (let i = 0; i < 8; i++) {
+    const age = Math.max(0, loose - i * .13), x = 150 + i * 19 + Math.sin(i * 1.7) * Math.min(age, 1.2) * 55;
+    const y = Math.min(118 + i * 23 + 155 * age * age, 424);
+    renderer._object(i % 3 ? 7 : 9, x, y, i % 3 ? 18 + i * 2 : 23, i % 3 ? 8 : 23, age * (i % 2 ? 1.1 : -.8));
+  }
+  renderer._stone({ x: 490, y: 466, w: 1250, h: 72 });
+  if (frame.exterior.collapse > 0) {
+    // Low, translucent dust softens contact without obscuring the character or
+    // replacing the visible falling masonry with a full-screen flash.
+    const dust = ctx.createLinearGradient(0, 370, 0, 432);
+    dust.addColorStop(0, 'rgba(122,118,101,0)'); dust.addColorStop(1, `rgba(122,118,101,${.28 * frame.exterior.collapse})`);
+    ctx.fillStyle = dust; ctx.fillRect(60, 370, 340, 62);
+  }
+  const measureBottom = renderer.assets.repairerRigMeta?.parts ? pose => renderer._repairerMeshBottom(pose) : undefined;
+  const { player, pose } = getEndingRepairer(frame, { measureBottom });
+  ctx.fillStyle = `rgba(4,13,18,${player.grounded ? .36 : .12})`;
+  ctx.beginPath(); ctx.ellipse(player.x, actorFloor(frame) + 2, player.grounded ? 20 : 13, 3, 0, 0, TAU); ctx.fill();
+  ctx.save(); ctx.translate(player.x, 0); ctx.scale(frame.actor.widthScale, 1); ctx.translate(-player.x, 0);
+  renderer._player(player, null, false, 1, pose); ctx.restore();
   ctx.restore();
 }
+
+function actorFloor(frame) { return frame.actor.phase === 'exit' ? 188 : 430; }
 
 function street(renderer, frame) {
   const { ctx, width, height } = renderer;
@@ -250,7 +410,7 @@ export function renderEnding(renderer, frame) {
   const { ctx, width, height } = renderer;
   ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; ctx.imageSmoothingEnabled = false;
   ctx.fillStyle = '#10212b'; ctx.fillRect(0, 0, width, height);
-  if (frame.scene === 'tower') tower(renderer, frame); else street(renderer, frame);
+  if (frame.scene === 'exterior') exterior(renderer, frame); else street(renderer, frame);
   const vignette = ctx.createLinearGradient(0, 0, 0, height);
   vignette.addColorStop(0, 'rgba(5,14,20,.24)'); vignette.addColorStop(.35, 'rgba(5,14,20,0)'); vignette.addColorStop(1, 'rgba(5,14,20,.34)');
   ctx.fillStyle = vignette; ctx.fillRect(0, 0, width, height);

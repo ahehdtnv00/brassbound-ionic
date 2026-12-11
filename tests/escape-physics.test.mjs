@@ -4,272 +4,309 @@ import Matter from 'matter-js';
 import { PhysicsWorld } from '../game-physics.js';
 import { LEVELS } from '../levels.js';
 import { createEscapeLevel, ESCAPE_ID, ESCAPE_DEBRIS_LIMIT } from '../game-escape.js';
+import { escapeControls, escapeRouteInput, ESCAPE_DISPLAY_SCHEDULES } from './escape-pilot.mjs';
 
 const initialRun = () => ({ hp: 2.5, maxHp: 5, parts: 11, repairKits: 2, capacitors: 0, bossProgress: { engine: 3 }, seenCinematics: ['engine-intro', 'engine-phase-2', 'engine-phase-3'] });
-// This pilot uses the visible floor/gap boundaries and ordinary movement and
-// jump input. It never moves a body, overrides health or deletes a hazard.
-function runInput(state, level) {
-  const p = state.player;
-  const gap = level.escape.gaps.find(([a]) => p.x < a + 20 && a - p.x < 105);
-  const block = level.solids.find(body => !body.id.startsWith('wall-') && body.x + body.w / 2 > p.x && body.x - body.w / 2 > p.x - 18
-    && body.x - body.w / 2 - p.x < 90 && body.y - body.h / 2 < p.y + 23 - 12);
-  return { move: 1, jump: !!(p.grounded && (gap || block)) };
-}
-const makeWorld = (difficulty = 'normal') => new PhysicsWorld(Matter, createEscapeLevel(), { difficulty, runState: initialRun() });
+const makeWorld = (difficulty = 'normal', level = createEscapeLevel()) => new PhysicsWorld(Matter, level, { difficulty, runState: initialRun() });
 
-test('the aftermath is independent of chapter records and has an unobstructed grounded final threshold', () => {
-  const level = createEscapeLevel();
+test('the aftermath has three vertical cycles, real catches, two unsupported cable spans and no chapter record', () => {
+  const level = createEscapeLevel(), route = level.escape;
   assert.equal(level.id, ESCAPE_ID);
   assert.equal(LEVELS.some(item => item.id === ESCAPE_ID), false);
   assert.equal(level.boss, undefined);
   assert.equal(level.collectibles.length, 0);
   assert.equal(level.checkpoints.length, 0);
+  assert.equal(route.caveIns.length, 4);
+  assert.equal(route.airColumns.length, 4);
+  assert.equal(route.sections.length, 3);
+  assert.equal(route.grappleCrossings.length, 2);
   assert.equal(level.exit.y + level.exit.h / 2, 620);
-  assert.ok(level.solids.some(body => body.x - body.w / 2 < level.exit.x - 40 && body.x + body.w / 2 > level.exit.x + 40 && body.y - body.h / 2 === 620));
+  for (const cave of route.caveIns) {
+    assert.ok(cave.landingY - cave.top >= 600, 'a cave-in crosses actual floors, not a shallow dip');
+    assert.ok(route.surfaces.some(surface => surface.top === cave.landingY && surface.from < cave.from && surface.to > cave.to));
+    assert.equal(level.hazards.some(hazard => Math.abs(hazard.x - (cave.from + cave.to) / 2) < hazard.w / 2 && hazard.y < cave.landingY), false);
+  }
+  for (const crossing of route.grappleCrossings) {
+    assert.ok(crossing.to - crossing.from >= 900);
+    assert.equal(level.solids.some(body => body.x - body.w / 2 < crossing.to - 1 && body.x + body.w / 2 > crossing.from + 1 && body.y > crossing.top - 100), false, 'no hidden bridge under the rings');
+    assert.ok(crossing.anchorIds.every(id => level.anchors.some(anchor => anchor.id === id)));
+  }
+  assert.equal(level.fragiles.some(item => item.x > route.finalCrossing.from), false, 'the old long final bridge is gone');
   const other = createEscapeLevel();
-  level.escape.drops[0].x = -1;
-  assert.notEqual(other.escape.drops[0].x, -1, 'new attempts own their authored data');
+  route.caveIns[0].from = -1; route.airColumns[0].x = -1; route.drops[0].x = -1;
+  assert.notEqual(other.escape.caveIns[0].from, -1);
+  assert.notEqual(other.escape.airColumns[0].x, -1);
+  assert.notEqual(other.escape.drops[0].x, -1);
 });
 
-for (const difficulty of ['easy', 'normal', 'hard']) for (const hz of [30, 60, 144]) {
-  test(`${difficulty} ${hz} Hz: ordinary movement escapes all three sections from the real spawn`, t => {
-    const world = makeWorld(difficulty), level = world.level;
-    let state = world.getState(), maxDebris = 0, maxDistance = 0, previous = state.player, previousFront = state.escape.frontX, previousTime = 0;
-    const events = [], stages = new Set([state.escape.stage]);
-    const sectionStats = [1, 2, 3].map(() => ({ first: null, last: 0, drops: 0, airborne: 0, live: 0, nearestFront: Infinity }));
+// Thirty actual input-driven Matter routes, not browser playthroughs. All use
+// the normal spawn/health, every physical floor and hazard, ordinary run/jump,
+// pump positioning and real range-checked grapple/reel inputs. Nothing moves a
+// body, suppresses damage, changes time, heals, or skips to a later room.
+for (const difficulty of ['easy', 'normal', 'hard']) for (const [display, schedule] of Object.entries(ESCAPE_DISPLAY_SCHEDULES)) for (const hesitate of [false, true]) {
+  test(`${difficulty}, ${display}, ${hesitate ? 'brief releases' : 'continuous controls'}: completes all vertical escape cycles`, t => {
+    const world = makeWorld(difficulty), level = world.level, memory = {};
+    let state = world.getState(), previous = state, maxDebris = 0, minY = Infinity, maxY = -Infinity, damage = 0;
+    const events = [], rings = new Set(), stages = new Set([1]), sections = [1, 2, 3].map(() => ({ from: null, to: 0, drops: 0, airborne: 0 }));
     try {
-      for (let frame = 0; frame < hz * 85 && !state.dead && !state.won; frame++) {
-        state = world.update(1 / hz, runInput(state, level));
+      for (let frame = 0; state.time < 125 && !state.dead && !state.won; frame++) {
+        state = world.update(schedule[frame % schedule.length], escapeRouteInput(world, state, memory, hesitate));
         events.push(...state.events);
+        if (state.rope) rings.add(state.rope.targetId);
         stages.add(state.escape.stage);
-        const stats = sectionStats[state.escape.stage - 1];
-        stats.first ??= state.time; stats.last = state.time;
-        stats.airborne = Math.max(stats.airborne, state.escape.debris.filter(item => !item.landed).length);
-        stats.live = Math.max(stats.live, state.escape.debris.length);
-        stats.nearestFront = Math.min(stats.nearestFront, state.player.x - state.escape.frontX);
-        for (const event of state.events) if (event.type === 'escapeDrop') sectionStats[event.stage - 1].drops++;
+        const section = sections[state.escape.stage - 1]; section.from ??= state.time; section.to = state.time;
+        section.airborne = Math.max(section.airborne, state.escape.debris.filter(item => !item.landed).length);
+        for (const event of state.events) {
+          if (event.type === 'escapeDrop') sections[event.stage - 1].drops++;
+          if (event.type === 'playerHit') damage++;
+        }
         maxDebris = Math.max(maxDebris, state.escape.debris.length);
-        maxDistance = Math.max(maxDistance, Math.hypot(state.player.x - previous.x, state.player.y - previous.y));
-        assert.ok(state.escape.frontX >= previousFront && state.escape.frontX - previousFront < 600 * (state.time - previousTime) + .1, 'the visible collapse front advances continuously on fixed physics steps');
-        previous = state.player; previousFront = state.escape.frontX; previousTime = state.time;
+        minY = Math.min(minY, state.player.y); maxY = Math.max(maxY, state.player.y);
+        const dt = state.time - previous.time;
+        assert.ok(state.escape.frontX >= previous.escape.frontX - 1e-8 && state.escape.frontX - previous.escape.frontX < 601 * dt + .01, 'the collapse advances continuously rather than snapping ahead');
+        assert.ok(Math.hypot(state.player.x - previous.player.x, state.player.y - previous.player.y) < 2500 * dt + 10, 'the actor travels through simulated space without warping');
+        assert.equal(state.combat.dash.enabled, false);
+        assert.equal(state.combat.dash.active, false);
+        previous = state;
       }
-      assert.equal(state.dead, false);
-      assert.equal(state.won, true, `stopped at ${state.player.x},${state.player.y}`);
+      assert.equal(state.dead, false, `died at ${state.player.x.toFixed(1)},${state.player.y.toFixed(1)}: ${state.death?.source}`);
+      assert.equal(state.won, true, `stopped at ${state.player.x.toFixed(1)},${state.player.y.toFixed(1)}`);
       assert.equal(state.player.grounded, true);
       assert.ok(Math.abs(state.player.y - 597.117) < .25);
+      assert.ok(state.time > 78 && state.time < 95, 'about eighty seconds of active route, with slack for ordinary input changes');
+      assert.equal(state.combat.hp, 2.5);
+      assert.equal(damage, 0, 'all half-health runs have a fair damage-free path');
+      assert.ok(maxY > 1780 && minY < 480, 'the route traverses deep chambers and returns above them');
       assert.deepEqual([...stages], [1, 2, 3]);
-      assert.ok(state.time > 55 && state.time < 70, 'a clean run lasts about a minute without artificial waiting');
-      assert.equal(state.combat.hp, 2.5, 'all required jumps can be cleared without forced damage');
-      assert.ok(maxDistance < 1100 * Math.max(1 / hz, 1 / 120), 'only ordinary simulated movement');
-      assert.ok(maxDebris <= ESCAPE_DEBRIS_LIMIT);
-      assert.deepEqual(sectionStats.map(item => item.drops), [30, 50, 105]);
-      assert.ok(sectionStats[1].airborne > sectionStats[0].airborne && sectionStats[2].airborne > sectionStats[1].airborne, 'simultaneously falling real parts increase by section');
-      const density = sectionStats.map(item => item.drops / (item.last - item.first));
-      assert.ok(density[1] > density[0] * 1.25 && density[2] > density[1] * 1.65, 'the collapse accelerates rather than only stretching the same room');
-      assert.ok(sectionStats[2].nearestFront < 300 && sectionStats[2].nearestFront > 150, 'late rear collapse stays visibly close with input slack');
-      assert.ok(events.filter(event => event.type === 'escapeWarning').length >= 185);
-      assert.ok(events.filter(event => event.type === 'escapeImpact').length >= 120);
-      assert.ok(events.filter(event => event.type === 'break').length >= 68, 'the bridges actually lose physical support behind the runner');
-      assert.ok(events.some(event => event.type === 'escapeChain'));
+      assert.deepEqual(new Set(events.filter(event => event.type === 'escapeCaveBreak').map(event => event.id)), new Set(level.escape.caveIns.map(item => item.id)));
+      assert.deepEqual(new Set(events.filter(event => event.type === 'escapeAirLaunch').map(event => event.id)), new Set(level.escape.airColumns.map(item => item.id)));
+      assert.equal(rings.size, 14, 'both the relay cable and the final ten-ring span are actually traversed');
+      assert.equal(events.filter(event => event.type === 'break' && event.id.startsWith('escape-chain')).length, level.fragiles.length);
       assert.equal(state.escape.chains[0].progress, 1);
-      assert.equal(world.fragiles.length, 0, 'fallen bridge supports are also cleaned out of physics');
-      assert.ok(world.bodies.length < level.solids.length, 'old collapsing floor tiles are removed from physics');
+      assert.ok(state.escape.caveIns.every(item => item.state === 'open'));
+      assert.ok(maxDebris <= ESCAPE_DEBRIS_LIMIT);
+      assert.ok(events.filter(event => event.type === 'escapeDrop').length > 140);
+      assert.equal(new Set(events.filter(event => event.type === 'escapeDrop').map(event => event.kind)).size, 7);
+      assert.ok(world.bodies.length < level.solids.length / 2, 'old collapsing architecture is removed from physics');
+      assert.equal(world.fragiles.length, 0);
       assert.deepEqual(world.exportRunState().bossProgress, { engine: 3 });
       assert.equal(world.combat.inventory.parts, 11);
       assert.equal(world.combat.inventory.repairKits, 2);
-      const wonFrame = state.escape;
-      world.update(5, { move: -1 });
-      assert.deepEqual(world.getState().escape, wonFrame, 'the door transition freezes the completed collapse');
-      t.diagnostic(`Input-only Matter route: ${state.time.toFixed(2)}s, HP ${state.combat.hp}; real airborne concurrency ${sectionStats.map(item => item.airborne).join('/')}; parts/s ${density.map(value => value.toFixed(2)).join('/')}. Not a browser playthrough.`);
+      if (hesitate) assert.ok(memory.releases >= 30, 'many real landing and pump-arrival hesitations are exercised');
+      const frozen = structuredClone(state.escape);
+      world.update(1, { move: -1, dash: true });
+      assert.deepEqual(world.getState().escape, frozen);
+      t.diagnostic(`${state.time.toFixed(2)}s; HP${state.combat.hp}; ${memory.releases || 0} input releases; 14rings; peak ${maxDebris} loose parts. Sections: ${sections.map(item => `${(item.to - item.from).toFixed(1)}s/${item.drops}drops/${item.airborne}airborne`).join(', ')}. Input simulation, not browser play.`);
     } finally { world.destroy(); }
   });
 }
 
-for (const difficulty of ['easy', 'normal', 'hard']) test(`${difficulty}: loose parts are visible, warn, fall physically and cause at most one contact hit`, () => {
-  const world = makeWorld(difficulty);
-  let state = world.getState(), warningAt, firstDropAt, hitAt, impactAt, hitCount = 0, previousY;
-  let sawAcceleration = false, sawLanded = false;
+for (const difficulty of ['easy', 'normal', 'hard']) test(`${difficulty}: falling components warn, accelerate, hit once and settle at the physical floor`, () => {
+  const level = createEscapeLevel();
+  // Focus this contact rule on the first real gear; the full route above starts
+  // at the entrance and never changes a spawn or live body.
+  level.spawn = { x: 800, y: 594 };
+  const world = makeWorld(difficulty, level), id = 'escape-cluster-0-part-0';
+  let state = world.getState(), warningAt, droppedAt, hitAt, impactAt, hitCount = 0, previousY, accelerating = false, settled = false;
   try {
-    assert.equal(state.escape.hangings.length, 185);
-    for (let frame = 0; frame < 4.5 * 120 && !state.dead; frame++) {
-      const dx = 840 - state.player.x;
-      state = world.update(1 / 120, { move: Math.abs(dx) > 4 ? Math.sign(dx) : 0 });
+    for (let frame = 0; frame < 3.6 * 120 && !state.dead; frame++) {
+      state = world.update(1 / 120, {});
       for (const event of state.events) {
-        if (event.type === 'escapeWarning' && event.id === 'escape-cluster-0-0-part-0') warningAt = event.time;
-        if (event.type === 'playerHit' && event.source === 'debris') { hitCount++; hitAt = event.time; }
-        if (event.type === 'escapeImpact' && event.id === 'escape-cluster-0-0-part-0') impactAt = event.time;
+        if (event.type === 'escapeWarning' && event.id === id) warningAt = event.time;
+        if (event.type === 'escapeDrop' && event.id === id) droppedAt = event.time;
+        if (event.type === 'playerHit' && event.source === 'debris') { hitAt = event.time; hitCount++; }
+        if (event.type === 'escapeImpact' && event.id === id) { impactAt = event.time; assert.equal(event.groundY, 620); }
       }
-      const item = state.escape.debris.find(part => part.id === 'escape-cluster-0-0-part-0');
+      const item = state.escape.debris.find(part => part.id === id);
       if (item) {
-        firstDropAt ??= state.time;
-        if (previousY !== undefined && !item.landed && item.y - previousY > 4) sawAcceleration = true;
-        previousY = item.y;
-        sawLanded ||= item.landed;
+        if (previousY !== undefined && !item.landed && item.y - previousY > 4) accelerating = true;
+        previousY = item.y; settled ||= item.landed;
       }
-      if (state.time < (warningAt ?? Infinity) + 1.04) assert.equal(hitCount, 0);
     }
-    assert.ok(firstDropAt - warningAt >= 1.04, 'even hard mode gives at least 1.05 seconds before detachment');
-    assert.ok(hitAt - firstDropAt > .35 && hitAt - firstDropAt < .65, 'a detached component falls quickly through actual physical space');
+    assert.ok(droppedAt - warningAt >= 1.04);
+    assert.ok(hitAt - droppedAt > .3 && hitAt - droppedAt < .8);
     assert.ok(impactAt > hitAt);
-    assert.equal(sawAcceleration, true);
-    assert.equal(sawLanded, true);
-    assert.equal(hitCount, 1, 'settled parts do not repeatedly damage or pin the player');
+    assert.equal(hitCount, 1);
+    assert.equal(accelerating, true);
+    assert.equal(settled, true);
     assert.equal(state.combat.hp, difficulty === 'easy' ? 2 : 1.5);
-    assert.equal(state.escape.debris.some(item => item.id === 'escape-cluster-0-0-part-0'), false, 'settled debris is cleaned up');
+    assert.equal(state.escape.debris.some(item => item.id === id), false);
   } finally { world.destroy(); }
 });
 
-test('pause samples freeze the front, hanging warnings, bridge supports and debris together', () => {
-  const world = makeWorld();
+test('cave supports detach under gravity, expose the lower catch and never grant invulnerability', () => {
+  const level = createEscapeLevel(), cave = level.escape.caveIns[0];
+  level.spawn = { x: cave.from + 100, y: cave.top - 26 };
+  const world = makeWorld('normal', level);
+  let state = world.getState(), firstFall, landed = false, previous = state.player.y;
   try {
-    let state = world.getState();
-    while (state.time < 2.65) state = world.update(1 / 60, runInput(state, world.level));
-    assert.ok(state.escape.debris.length > 0);
-    const before = structuredClone(state.escape), position = { ...state.player };
-    for (let n = 0; n < 60; n++) world.update(0, {});
-    assert.deepEqual(world.getState().escape, before);
-    assert.deepEqual(world.getState().player, position);
+    for (let frame = 0; frame < 5 * 120 && !state.dead && !landed; frame++) {
+      state = world.update(1 / 120, {});
+      if (state.player.y > cave.top + 50) firstFall ??= state.time;
+      landed = state.player.grounded && state.player.y > cave.landingY - 40;
+      assert.ok(Math.abs(state.player.y - previous) < 20);
+      assert.equal(world.combat.invulnerableUntil, 0);
+      previous = state.player.y;
+    }
+    assert.equal(state.dead, false);
+    assert.equal(landed, true);
+    assert.ok(firstFall > cave.warning);
+    assert.ok(Math.abs(state.player.y + 23 - cave.landingY) < 1);
+    assert.equal(state.combat.hp, 2.5);
+    assert.equal(state.escape.caveIns[0].state, 'open');
+    assert.ok(state.escape.cameraBounds.bottom >= state.player.y + 100);
   } finally { world.destroy(); }
 });
 
-test('being overtaken retries the escape with half health, persistent inventory and no boss replay', () => {
-  const world = makeWorld();
+test('a pressure burst lifts through the real column while horizontal steering remains available', () => {
+  const level = createEscapeLevel(), pump = level.escape.airColumns[0];
+  level.spawn = { x: pump.x - 80, y: pump.bottom - 26 };
+  const world = makeWorld('normal', level);
+  let state = world.getState(), launched = false, ascent = 0, previousY = state.player.y, minY = state.player.y;
+  try {
+    for (let frame = 0; frame < 3.3 * 120 && !state.dead; frame++) {
+      state = world.update(1 / 120, { move: frame > 90 && frame < 125 ? -1 : frame >= 125 && frame < 160 ? 1 : 0 });
+      launched ||= state.events.some(event => event.type === 'escapeAirLaunch' && event.id === pump.id);
+      if (state.player.vy < -500) ascent++;
+      assert.ok(Math.abs(state.player.y - previousY) < 20, 'the burst applies force rather than placing the actor on the balcony');
+      previousY = state.player.y; minY = Math.min(minY, state.player.y);
+      assert.equal(world.combat.invulnerableUntil, 0);
+    }
+    assert.equal(launched, true);
+    assert.ok(ascent > 40);
+    assert.ok(minY < pump.landingY - 50);
+    assert.ok(Math.abs(state.player.x - level.spawn.x) > 5, 'lateral input remains physical');
+    assert.equal(state.dead, false);
+    assert.equal(state.combat.hp, 2.5);
+  } finally { world.destroy(); }
+});
+
+for (const scene of ['cave warning', 'air charging', 'falling debris']) test(`paused samples freeze ${scene} and all collapse clocks`, () => {
+  const level = createEscapeLevel();
+  level.spawn = scene === 'cave warning' ? { x: 2400, y: 594 } : scene === 'air charging' ? { x: 9400, y: 1794 } : { x: 800, y: 594 };
+  const world = makeWorld('normal', level);
   try {
     let state = world.getState();
-    for (let frame = 0; frame < 12 * 60 && !state.dead; frame++) state = world.update(1 / 60, {});
+    const until = scene === 'falling debris' ? 1.3 : .3;
+    while (state.time < until) state = world.update(1 / 120, {});
+    const snapshot = structuredClone({ escape: state.escape, player: state.player, bodies: state.bodies, time: state.time });
+    for (let frame = 0; frame < 60; frame++) world.update(0, {});
+    state = world.getState();
+    assert.deepEqual({ escape: state.escape, player: state.player, bodies: state.bodies, time: state.time }, snapshot);
+    world.update(1 / 120, {});
+    assert.ok(world.getState().escape.elapsed > snapshot.escape.elapsed);
+  } finally { world.destroy(); }
+});
+
+test('escape rejects held, pressed and directly queued dashes without granting dash invulnerability', () => {
+  const world = makeWorld();
+  try {
+    let state = world.update(.1, {});
+    for (const input of [{ dash: true }, { dashPressed: true }, { dash: true, dashPressed: true }]) {
+      state = world.update(.02, { ...input, move: 1 });
+      assert.equal(state.combat.dash.enabled, false);
+      assert.equal(state.combat.dash.active, false);
+      assert.equal(state.combat.dash.ready, false);
+      assert.equal(state.events.some(event => event.type === 'playerDash'), false);
+      assert.equal(world.combat.invulnerableUntil, 0);
+    }
+    world.combat.queueInput({ dashPressed: true });
+    assert.equal(world.combat.dashQueued, false);
+    world.combat.dashQueued = true;
+    world.combat.dashRemaining = .18;
+    world.combat.beforeStep(1 / 120, 1);
+    assert.equal(world.combat.dashQueued, false);
+    assert.equal(world.combat.dashRemaining, 0);
+    assert.equal(world.combat.invulnerableUntil, 0);
+  } finally { world.destroy(); }
+  const ordinary = new PhysicsWorld(Matter, { id: 'dash-rule-control', width: 1600, height: 800, spawn: { x: 130, y: 594 }, solids: [{ x: 800, y: 670, w: 1600, h: 100 }], exit: { x: 1500, y: 545, w: 80, h: 150 } });
+  try {
+    ordinary.update(.1, {});
+    const state = ordinary.update(.02, { move: 1, dashPressed: true });
+    assert.equal(state.combat.dash.enabled, true);
+    assert.equal(state.combat.dash.active, true);
+    assert.ok(state.events.some(event => event.type === 'playerDash'));
+    assert.ok(ordinary.combat.invulnerableUntil > ordinary.time);
+  } finally { ordinary.destroy(); }
+});
+
+for (const crossingIndex of [0, 1]) test(`unsupported cable span ${crossingIndex + 1} cannot be skipped with ordinary walking or one jump`, () => {
+  const level = createEscapeLevel(), crossing = level.escape.grappleCrossings[crossingIndex];
+  level.spawn = { x: crossing.from - 115, y: crossing.top - 26 };
+  const world = makeWorld('normal', level);
+  try {
+    let state = world.update(.1, {});
+    for (let frame = 0; frame < 7 * 60 && !state.dead; frame++) state = world.update(1 / 60, { move: 1, jump: true, dash: true });
+    assert.equal(state.dead, true);
+    assert.ok(['pit', 'fall'].includes(state.death.source));
+    assert.ok(state.player.x < crossing.to);
+    assert.equal(state.rope, null);
+  } finally { world.destroy(); }
+});
+
+test('the rear remains visibly advancing while waiting near the final rings, and eventually overtakes', () => {
+  const level = createEscapeLevel();
+  level.spawn = { x: level.escape.finalCrossing.from - 150, y: 594 };
+  const world = makeWorld('normal', level);
+  // A focused already-arrived state tests the vertical-station grace; the full
+  // routes above advance this front naturally from its real starting location.
+  world.escape.frontX = level.spawn.x - 500; world.escape.elapsed = 4;
+  let state = world.getState(), previous = state.escape.frontX;
+  try {
+    for (let frame = 0; frame < 14 * 60 && !state.dead; frame++) {
+      state = world.update(1 / 60, {});
+      assert.ok(state.escape.frontX > previous);
+      previous = state.escape.frontX;
+    }
     assert.equal(state.dead, true);
     assert.equal(state.death.source, 'collapse');
-    assert.ok(state.time > 3.5, 'the player has a visible opening grace period');
-    const deadEscape = structuredClone(state.escape);
-    world.update(1, { move: 1 });
-    assert.deepEqual(world.getState().escape, deadEscape);
+    assert.ok(state.time > 7 && state.time < 11, 'ordinary stops have slack, indefinite waiting does not');
+  } finally { world.destroy(); }
+});
+
+test('death retries only the aftermath with half health, actual consumed inventory and fresh cave/pump clocks', () => {
+  const world = makeWorld();
+  try {
+    assert.equal(world.combat.useRepairKit(), true);
+    let state = world.getState();
+    for (let frame = 0; frame < 15 * 60 && !state.dead; frame++) state = world.update(1 / 60, {});
+    assert.equal(state.dead, true);
+    assert.equal(state.death.source, 'collapse');
+    const frozen = structuredClone(state.escape); world.update(1, { move: 1 });
+    assert.deepEqual(world.getState().escape, frozen);
     state = world.retryAfterDeath();
-    assert.equal(world.level.id, ESCAPE_ID);
-    assert.equal(state.boss, null);
     assert.equal(state.dead, false);
+    assert.equal(state.boss, null);
+    assert.equal(world.level.id, ESCAPE_ID);
     assert.equal(state.combat.hp, 2.5);
     assert.equal(state.player.x, world.level.spawn.x);
     assert.equal(state.escape.elapsed, 0);
     assert.equal(state.escape.frontX, -320);
-    assert.equal(state.escape.hangings.length, 185);
+    assert.ok(state.escape.caveIns.every(item => item.state === 'intact' && item.started === null));
+    assert.ok(state.escape.airColumns.every(item => item.phase === 'idle' && item.started === null));
     assert.equal(state.escape.debris.length, 0);
     assert.equal(world.combat.inventory.parts, 11);
-    assert.equal(world.combat.inventory.repairKits, 2);
+    assert.equal(world.combat.inventory.repairKits, 1);
     assert.deepEqual(world.exportRunState().bossProgress, { engine: 3 });
   } finally { world.destroy(); }
 });
 
-test('missing an authored jump remains a real fall and restarts only the escape', () => {
-  const world = makeWorld();
+test('a missed ordinary gap remains lethal and elapsed duration alone never kills', () => {
+  const world = makeWorld(), memory = {};
   try {
     let state = world.getState();
     for (let frame = 0; frame < 10 * 60 && !state.dead; frame++) {
-      // Jump the single earlier beam, then deliberately walk into the gap.
-      const p = state.player;
-      state = world.update(1 / 60, { move: 1, jump: p.grounded && p.x > 930 && p.x < 1060 });
+      const input = escapeControls(world, state, memory);
+      if (state.player.x > 1200) input.jump = false;
+      state = world.update(1 / 60, input);
     }
     assert.equal(state.dead, true);
     assert.ok(['pit', 'fall'].includes(state.death.source));
-    state = world.retryAfterDeath();
-    assert.equal(state.escape.elapsed, 0);
-    assert.equal(state.combat.hp, 2.5);
-    assert.equal(state.boss, null);
-  } finally { world.destroy(); }
-});
-
-test('elapsed time alone never kills a player who remains ahead of the visible collapse', () => {
-  const world = makeWorld();
-  try {
-    // Isolate this rule from the route: no body, health or hazard is moved.
-    world.escape.elapsed = 100;
-    const state = world.update(1 / 120, { move: 1 });
+    world.retryAfterDeath();
+    world.escape.elapsed = 300;
+    state = world.update(1 / 120, { move: 1 });
     assert.equal(state.escape.remaining, 0);
     assert.equal(state.dead, false);
     assert.equal(state.combat.hp, 2.5);
-    assert.ok(state.player.x > state.escape.frontX + 24);
-  } finally { world.destroy(); }
-});
-
-test('the first overhead ring offers a real grapple crossing without requiring a new control', () => {
-  const world = makeWorld();
-  try {
-    let state = world.getState(), attached = false, released = false, landed = false;
-    for (let frame = 0; frame < 10 * 60 && !state.dead && !landed; frame++) {
-      const p = state.player;
-      let jump = p.grounded && p.x > 930 && p.x < 1060;
-      if (!attached && p.x > 1760) { attached = world.setGrapple(1980, 315); jump = true; }
-      if (attached && !released && p.x > 2030) { world.releaseGrapple(); released = true; }
-      state = world.update(1 / 60, { move: 1, jump });
-      landed = released && state.player.grounded && state.player.x > 2080;
-    }
-    assert.equal(attached, true);
-    assert.equal(released, true);
-    assert.equal(landed, true);
-    assert.equal(state.dead, false);
-    assert.equal(state.combat.hp, 2.5);
-    assert.ok(Math.abs(state.player.y - 597.117) < .25);
-  } finally { world.destroy(); }
-});
-
-for (const difficulty of ['easy', 'normal', 'hard']) test(`${difficulty}: brief releases after landings still leave a fair escape route`, t => {
-  const world = makeWorld(difficulty);
-  let state = world.getState(), wasGrounded = false, releaseUntil = 0, releases = 0, hits = 0;
-  try {
-    for (let frame = 0; frame < 85 * 60 && !state.dead && !state.won; frame++) {
-      if (state.player.grounded && !wasGrounded && state.time > 1) { releaseUntil = state.time + .13; releases++; }
-      wasGrounded = state.player.grounded;
-      state = world.update(1 / 60, state.time < releaseUntil ? {} : runInput(state, world.level));
-      hits += state.events.filter(event => event.type === 'playerHit').length;
-    }
-    assert.equal(state.dead, false);
-    assert.equal(state.won, true);
-    assert.ok(releases >= 19, 'landing input changes are exercised throughout the route');
-    assert.ok(state.time > 63 && state.time < 70);
-    assert.ok(state.combat.hp >= 1.5, 'one mistimed impact is recoverable at half starting health');
-    assert.ok(hits <= 1);
-    assert.equal(world.combat.inventory.repairKits, 2, 'the route does not require spending a kit');
-    t.diagnostic(`${releases} actual 0.13s input releases: ${state.time.toFixed(2)}s, HP ${state.combat.hp}; not a browser playthrough.`);
-  } finally { world.destroy(); }
-});
-
-test('the final bridge tears away in sequence even when its panels were not stepped on', () => {
-  const level = createEscapeLevel();
-  // Isolate the set-piece from the full traversal: the actor starts on the
-  // permanent far bank, while every final bridge panel is still untouched.
-  level.spawn = { x: 22550, y: 594 };
-  const world = new PhysicsWorld(Matter, level, { runState: initialRun() });
-  try {
-    let state = world.getState();
-    const breaks = [];
-    for (let frame = 0; frame < 12 * 60 && !state.dead; frame++) {
-      state = world.update(1 / 60, {});
-      for (const event of state.events) if (event.type === 'break' && event.id.startsWith('escape-bridge-4-')) breaks.push({ x: event.x, time: event.time });
-    }
-    assert.equal(state.dead, false);
-    assert.equal(state.escape.chains[0].progress, 1);
-    assert.equal(breaks.length, level.fragiles.filter(item => item.chainId).length);
-    assert.ok(breaks.at(-1).time - breaks[0].time > 7.5, 'support failure travels across the actual long bridge');
-    assert.ok(breaks.every((item, i) => i === 0 || item.x > breaks[i - 1].x && item.time > breaks[i - 1].time));
-    assert.equal(world.fragiles.filter(item => item.chainId).length, 0);
-  } finally { world.destroy(); }
-});
-
-test('section pacing follows the authored section boundaries rather than the old room length', () => {
-  const level = createEscapeLevel();
-  level.escape.sections = [0, 1000, 2000];
-  const world = new PhysicsWorld(Matter, level, { runState: initialRun() });
-  try {
-    let state = world.getState();
-    const stageChanges = [];
-    for (let frame = 0; frame < 10 * 60 && state.player.x < 2100 && !state.dead; frame++) {
-      state = world.update(1 / 60, runInput(state, level));
-      for (const event of state.events) if (event.type === 'escapeSection') stageChanges.push(event);
-    }
-    assert.equal(state.dead, false);
-    assert.deepEqual(stageChanges.map(event => event.stage), [2, 3]);
-    assert.ok(stageChanges[0].x >= 1000 && stageChanges[0].x < 1010);
-    assert.ok(stageChanges[1].x >= 2000 && stageChanges[1].x < 2010);
-    assert.ok(state.escape.intensity >= 0 && state.escape.intensity <= 1);
-    assert.ok(state.escape.surge >= 0 && state.escape.surge <= 1);
   } finally { world.destroy(); }
 });

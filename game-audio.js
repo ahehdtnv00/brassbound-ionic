@@ -713,7 +713,11 @@ export class GameAudio {
     const nearest = (items, volume) => items.map(item => ({ item, gain: volume(item) })).filter(row => row.gain > 0).sort((a, b) => b.gain * this.spatial(b.item).gain - a.gain * this.spatial(a.item).gain)[0];
     const lift = nearest([...(state.lifts || []), ...(state.boss?.arena?.lifts || [])], item => item.active ? clamp(Math.hypot(item.velocity?.x || 0, item.velocity?.y || 0) / 110, 0, 1) * .028 : 0);
     const belt = nearest(state.conveyors || [], item => item.active === false ? 0 : clamp(Math.abs(item.speed || 0) / 180) * .019);
-    const jet = nearest([...(state.steamJets || []), ...(state.boss?.steamJets || [])], item => item.active ? .035 * clamp(item.pressure || 1) : item.warmup ? .009 : 0);
+    const pressureColumns = !state.dead && !state.won ? (state.escape?.airColumns || []).map(column => ({
+      ...column, y: clamp(player?.y ?? column.bottom, column.top, column.bottom),
+      warmup: column.phase === 'charging',
+    })) : [];
+    const jet = nearest([...(state.steamJets || []), ...(state.boss?.steamJets || []), ...pressureColumns], item => item.active ? .035 * clamp(item.pressure || 1) : item.warmup ? .009 : 0);
     const crate = nearest((state.bodies || []).filter(body => body.kind === 'crate' && !body.isStatic), body => Math.abs(body.vy || 0) < 45 && Math.abs(body.vx || 0) > 10 ? clamp(Math.abs(body.vx) / 190) * .032 : 0);
     this._bed('lift', lift?.gain || 0, 180 + Math.hypot(lift?.item.velocity?.x || 0, lift?.item.velocity?.y || 0), lift?.item);
     this._bed('belt', belt?.gain || 0, 220 + Math.abs(belt?.item.speed || 0) * .7, belt?.item);
