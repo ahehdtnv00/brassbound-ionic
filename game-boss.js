@@ -176,7 +176,7 @@ export class BossEncounter {
     this.arenaMode = 'fractured'; this.combatFloorY = this.baseFloorY - 100; this.arenaStarted = this.world.time;
     this._block('left-apron', 250, this.baseFloorY, 500, 100, 'apron');
     this._block('right-apron', 1550, this.baseFloorY, 500, 100, 'apron');
-    this._block('catch-floor', this.shellX, this.baseFloorY + 100, 800, 90, 'lower-floor');
+    this.catchFloor = this._block('catch-floor', this.shellX, this.baseFloorY + 100, 800, 90, 'lower-floor');
     this.centralDeck = this._block('central-deck', this.shellX, this.baseFloorY, 320, 30, 'relay-deck');
     if (this.stage === 'hatching') this.fractureSlabs = [620, 1180].map((x, index) => this._block(`falling-deck-${index}`, x, this.baseFloorY, 240, 40, 'falling-floor'));
     for (const x of [this.shellX - 275, this.shellX + 275]) this._block(`lift-${x}`, x, this.baseFloorY, 190, 24, 'relay-lift', true);
@@ -240,7 +240,11 @@ export class BossEncounter {
     }
     if (this.arenaMode === 'rooftop' && this.centralDeck) {
       const u = this.stage === 'ascending' ? this.transitionProgress : 1;
-      this._moveBlock(this.centralDeck, this.baseFloorY - 100 - 130 * (u * u * (3 - 2 * u)) + this.centralDeck.h / 2, dt);
+      const progress = u * u * (3 - 2 * u);
+      this._moveBlock(this.centralDeck, this.baseFloorY - 100 - 130 * progress + this.centralDeck.h / 2, dt);
+      // The old heart pit rises with the upper arena, meeting the side
+      // aprons and lift bases. A fallen player can walk to either lift.
+      if (this.catchFloor) this._moveBlock(this.catchFloor, this.baseFloorY + 100 * (1 - progress) + this.catchFloor.h / 2, dt);
     }
     for (const lift of this.arenaLifts) {
       const height = this.arenaMode === 'rooftop' ? 230 : 220;
@@ -813,6 +817,7 @@ export class BossEncounter {
       this._raiseArena();
       this._releaseCrown(0, { cinematic: false });
       if (this.centralDeck) this._moveBlock(this.centralDeck, this.combatFloorY + this.centralDeck.h / 2, 1 / 120);
+      if (this.catchFloor) this._moveBlock(this.catchFloor, this.baseFloorY + this.catchFloor.h / 2, 1 / 120);
     }
     const spawn = phase >= 3 ? { x: this.shellX, y: this.combatFloorY - 30 } : { x: 250, y: this.baseFloorY - 30 };
     this.M.Body.setPosition(this.world.player, spawn);

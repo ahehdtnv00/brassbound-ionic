@@ -64,7 +64,17 @@ body[data-mode='paused'] .scene-dialogue{visibility:hidden}
 .ending-screen[data-reduced-motion='true'] .ending-credits{display:flex;align-items:center;justify-content:center;padding:62px 20px}.ending-screen[data-reduced-motion='true'] .ending-roll{position:relative;top:auto;left:auto;right:auto;will-change:auto}.ending-screen[data-reduced-motion='true'] .ending-credit-group{margin-top:24px}.ending-screen[data-reduced-motion='true'] .ending-credit-group:last-child{padding-bottom:0}
 body[data-ending='true'] :is(.game-hud,.boss-hud,.control-strip,.touch-controls,.interact-button,.scene-dialogue,.field-notice,#run-time){display:none}
 body[data-mode='travel'] :is(.control-strip,.touch-controls,.interact-button,.field-notice){visibility:hidden}
-@media(max-height:500px){.ending-screen[data-reduced-motion='true'] .ending-credit-group{margin-top:10px;font-size:15px}.ending-screen[data-reduced-motion='true'] .ending-credit-small{font-size:11px}.ending-screen[data-reduced-motion='true'] .ending-credit-small h3{margin-bottom:2px;font-size:10px}.ending-screen[data-reduced-motion='true'] .ending-wordmark{font-size:26px}.ending-controls{bottom:8px}.ending-card .ending-wordmark{margin-bottom:18px}.ending-actions{margin-top:24px}}
+@media(max-height:500px){
+ .ending-screen[data-reduced-motion='true'] .ending-credits{padding:20px 24px 64px}
+ .ending-screen[data-reduced-motion='true'] .ending-roll{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px 12px;width:min(680px,100%)}
+ .ending-screen[data-reduced-motion='true'] .ending-wordmark,.ending-screen[data-reduced-motion='true'] .ending-credit-group:not(.ending-credit-small){grid-column:1/-1}
+ .ending-screen[data-reduced-motion='true'] .ending-credit-group{margin-top:0;font-size:15px}
+ .ending-screen[data-reduced-motion='true'] .ending-credit-small{font-size:11px}
+ .ending-screen[data-reduced-motion='true'] .ending-credit-small h3{margin-bottom:2px;font-size:10px}
+ .ending-screen[data-reduced-motion='true'] .ending-credit-small p{margin:0}
+ .ending-screen[data-reduced-motion='true'] .ending-wordmark{font-size:26px}
+ .ending-controls{bottom:8px}.ending-card .ending-wordmark{margin-bottom:18px}.ending-actions{margin-top:24px}
+}
 @keyframes arrive{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:translateY(0)}}@keyframes clock-turn{to{transform:rotate(360deg)}}
 .play-screen { position: fixed; inset: 0; display: grid; place-items: center; background: #050b11; overflow: hidden; }
 .game-frame {
