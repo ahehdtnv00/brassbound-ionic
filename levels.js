@@ -594,8 +594,8 @@ for (const entrance of pipeEntrances) {
   const { levelId, roomId, x, floorY, fromX, toX, supportId, landingX, approachX, approachFloorY, fixture, label, connectedMachineId, pipePath } = entrance;
   const level = room(levelId);
   const support = level.solids.find(solid => solid.id === supportId);
-  if (support) Object.assign(support, { x: (fromX + toX) / 2, y: floorY + 9, w: toX - fromX, h: 18, kind: 'metal' });
-  else level.solids.push({ id: supportId, x: (fromX + toX) / 2, y: floorY + 9, w: toX - fromX, h: 18, kind: 'metal' });
+  if (support) Object.assign(support, { x: (fromX + toX) / 2, y: floorY + 9, w: toX - fromX, h: 18, kind: 'metal', oneWay: true });
+  else level.solids.push({ id: supportId, x: (fromX + toX) / 2, y: floorY + 9, w: toX - fromX, h: 18, kind: 'metal', oneWay: true });
   const pipe = { rimY: floorY - 58, baseY: floorY, width: 104, height: 58 };
   level.portals = [{ id: `${levelId}-service-pipe`, kind: 'pipe', x, y: pipe.rimY - 23, w: pipe.width, h: pipe.height, radius: 60, pipe, roomId, label, supportId, connectedMachineId, pipePath,
     branch: { side: 'rear', fromX, toX, floorY, headerY: floorY - 175, landingX, approachX, approachFloorY, fixture } }];
@@ -796,34 +796,34 @@ for (const [id, [focus, signature, optional]] of Object.entries(chapterRoles)) {
 // machinery and live telegraphs, not in an opponent reciting its own solution.
 room('freight').cinematics = {
   warden: { id: 'freight-intro', lines: [
-    { speaker: '운송반장', text: '운송은 끝났다. 이 길은 닫는다.' },
-    { speaker: '수리공', text: '아래 사람들은 아직 부품을 기다려.' },
-    { speaker: '운송반장', text: '내가 지키는 동안은 못 지나간다.' },
-    { speaker: '수리공', text: '그 명령, 누가 내렸는데?' },
+    { speaker: '운송반장', text: '멈춰. 더는 화물 안 보낸다.' },
+    { speaker: '수리공', text: '아래에선 아직 부품을 기다리고 있어.' },
+    { speaker: '운송반장', text: '명령이야. 아무도 못 지나가.' },
+    { speaker: '수리공', text: '누가 그런 명령을 내렸는데?' },
   ] },
 };
 room('observatory').cinematics = {
   observer: { id: 'observatory-intro', lines: [
-    { speaker: '감시기', text: '아래층의 기계가 다시 움직이고 있다.' },
-    { speaker: '수리공', text: '멈춰 둔다고 고쳐지진 않아.' },
-    { speaker: '감시기', text: '그 움직임이 탑을 무너뜨린다.' },
-    { speaker: '수리공', text: '그래서 위로 가야 해.' },
+    { speaker: '감시기', text: '아래층 기계가 다시 돌아가던데.' },
+    { speaker: '수리공', text: '고장 난 채로 둘 순 없잖아.' },
+    { speaker: '감시기', text: '그러다 탑이 무너지면 어쩌려고?' },
+    { speaker: '수리공', text: '위에 가서 뭐가 문젠지 봐야겠어.' },
   ] },
 };
 room('engine').cinematics = {
   bossIntro: { id: 'engine-intro', lines: [
-    { speaker: '중앙기관', text: '탑이 멈춘 뒤로 사고는 한 건도 없었다.' },
-    { speaker: '수리공', text: '아무도 움직일 수 없으니까.' },
-    { speaker: '중앙기관', text: '그 상태를 유지한다.' },
-    { speaker: '수리공', text: '이제 그만해. 밖에 사람이 기다려.' },
+    { speaker: '중앙기관', text: '탑을 멈춘 뒤로 사고가 한 건도 안 났다.' },
+    { speaker: '수리공', text: '아무도 꼼짝 못 하게 해 놨잖아.' },
+    { speaker: '중앙기관', text: '다시 움직이게 둘 수는 없다.' },
+    { speaker: '수리공', text: '밖에서 사람들이 기다려. 이제 그만 막아.' },
   ] },
   bossPhase2: { id: 'engine-phase-2', lines: [
-    { speaker: '초침', text: '네가 부순 건 도시의 보호 장치다.' },
-    { speaker: '수리공', text: '사람을 가둬 놓는 장치는 필요 없어.' },
+    { speaker: '초침', text: '그건 도시를 지키려고 만든 거야.' },
+    { speaker: '수리공', text: '사람들 가두는 데 쓰고 있었잖아.' },
   ] },
   bossPhase3: { id: 'engine-phase-3', lines: [
-    { speaker: '초침', text: '이제 내려갈 길은 없다.' },
-    { speaker: '수리공', text: '내려갈 생각 없어.' },
+    { speaker: '초침', text: '이제 내려갈 길도 없어.' },
+    { speaker: '수리공', text: '끝내고 내려갈 거야.' },
   ] },
 };
 export default LEVELS;

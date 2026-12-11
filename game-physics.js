@@ -11,6 +11,7 @@ const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, Number.isFinite(v) ? 
 const finite = (v, fallback = 0) => Number.isFinite(v) ? v : fallback;
 const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 const cycle = value => ((value % 1) + 1) % 1;
+const PLAYER_COLLISION_CATEGORY = 0x0002;
 const overlaps = (a, b) => a.min.x < b.max.x && a.max.x > b.min.x && a.min.y < b.max.y && a.max.y > b.min.y;
 const boxBounds = s => ({ min: { x: s.x - s.w / 2, y: s.y - s.h / 2 }, max: { x: s.x + s.w / 2, y: s.y + s.h / 2 } });
 // Matter's broad-phase bounds include a velocity margin. Contact support and
@@ -99,6 +100,8 @@ export class PhysicsWorld {
     this.bodies = [];
     this.bodyById = new Map();
     this.collidables = [];
+    this.oneWayDecks = [];
+    this.playerFeetBeforeStep = null;
     this.props = [];
     this.plates = [];
     this.doors = [];
@@ -146,6 +149,7 @@ export class PhysicsWorld {
     (this.level.solids || []).forEach((s, i) => {
       const body = M.Bodies.rectangle(s.x, s.y, s.w, s.h, { isStatic: true, angle: finite(s.angle), friction: .48, restitution: .02 });
       this._add(body, { ...s, id: s.id || `solid-${i}`, kind: s.kind || 'stone', w: s.w, h: s.h, magnetic: !!s.magnetic });
+      if (s.oneWay) this.oneWayDecks.push({ body, solidMask: body.collisionFilter.mask });
     });
     for (const portal of this.portals.filter(item => item.kind === 'pipe' && item.pipe)) {
       const { rimY, baseY, width } = portal.pipe;
@@ -212,13 +216,14 @@ export class PhysicsWorld {
     this.player = M.Body.create({
       label: 'player', parts: [shape, this.foot], friction: 0, frictionStatic: 0,
       frictionAir: .013, restitution: 0, slop: .015,
+      collisionFilter: { category: PLAYER_COLLISION_CATEGORY },
     });
     M.Body.setMass(this.player, 1);
     M.Body.setInertia(this.player, Infinity);
     this.player.plugin.brassbound = { id: 'player', kind: 'player', w: PHYSICS.playerWidth, h: PHYSICS.playerHeight };
     M.Composite.add(this.world, this.player);
     this._onCollision = event => this._collisions(event);
-    this._beforeSolve = () => this._updateRope();
+    this._beforeSolve = () => { this._updateRope(); this._updateOneWayDecks(); };
     M.Events.on(this.engine, 'collisionStart', this._onCollision);
     M.Events.on(this.engine, 'beforeSolve', this._beforeSolve);
     this.combat = new CombatSystem(this);
@@ -323,10 +328,29 @@ export class PhysicsWorld {
 
   _standsOn(body, surface) {
     if (body === surface || body.isStatic || surface.isSensor || body.velocity.y < -1.5) return false;
+    if (body === this.player && !this._playerCollidesWith(surface)) return false;
     if (body === this.player && this.time < this.ignoreGroundUntil) return false;
     const a = materialBounds(body), b = materialBounds(surface);
     const overlap = Math.min(a.max.x, b.max.x) - Math.max(a.min.x, b.min.x);
     return overlap > Math.min(8, (a.max.x - a.min.x) * .2) && a.max.y >= b.min.y - 6 && a.max.y <= b.min.y + 7 && a.min.y < b.min.y - 4;
+  }
+
+  _playerCollidesWith(body) {
+    return !body.plugin.brassbound?.oneWay || !!(body.collisionFilter.mask & PLAYER_COLLISION_CATEGORY);
+  }
+
+  _updateOneWayDecks() {
+    // Only the repairer can rise through the authored service decks. Other
+    // bodies retain normal contact with both faces of the same solid body.
+    const previousFeet = this.playerFeetBeforeStep ?? materialBounds(this.player).max.y;
+    for (const { body, solidMask } of this.oneWayDecks) {
+      const top = materialBounds(body).min.y;
+      // Test the sole before integration so a descending step that crosses
+      // the surface still lands. A body turning downward while embedded from
+      // below must finish passing through instead of being pushed onto the top.
+      const landFromAbove = this.player.velocity.y >= 0 && previousFeet <= top + 1;
+      body.collisionFilter.mask = landFromAbove ? solidMask : solidMask & ~PLAYER_COLLISION_CATEGORY;
+    }
   }
 
   _liftPassengers(lift) {
@@ -846,6 +870,7 @@ export class PhysicsWorld {
     }
     const oldGrounded = this.grounded;
     const fallingSpeed = body.velocity.y;
+    this.playerFeetBeforeStep = materialBounds(body).max.y;
     M.Engine.update(this.engine, dt * 1000);
     this.boss?.afterStep(dt, reelInput);
     this.enemies.afterStep(dt);
@@ -860,7 +885,8 @@ export class PhysicsWorld {
   }
 
   _isGrounded() {
-    const collisions = this.M.Query.collides(this.foot, this.collidables.filter(b => !b.isSensor));
+    // Query.collides does not apply Matter collision filters itself.
+    const collisions = this.M.Query.collides(this.foot, this.collidables.filter(b => !b.isSensor && this._playerCollidesWith(b)));
     return collisions.some(c => {
       const other = c.bodyA.parent === this.player ? c.bodyB.parent : c.bodyA.parent;
       return other !== this.player && Math.abs(c.normal.y) > .46 && other.bounds.max.y > this.player.position.y + 12;
