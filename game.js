@@ -1,5 +1,5 @@
-import { PhysicsWorld, PHYSICS } from './game-physics.js?v=5.5.1';
-import { GameRenderer } from './game-renderer.js?v=5.5.0';
+import { PhysicsWorld, PHYSICS } from './game-physics.js?v=5.5.2';
+import { GameRenderer } from './game-renderer.js?v=5.5.2';
 import { GameAudio } from './game-audio.js?v=5.5.0';
 import { GameMusic } from './game-music.js?v=5.1.0';
 import { LEVELS } from './levels.js?v=5.3.1';
@@ -7,8 +7,8 @@ import { BONUS_ROOMS } from './bonus-rooms.js?v=5.3.1';
 import { normaliseRunState } from './game-run.js?v=5.1.0';
 import { normaliseDifficulty } from './game-difficulty.js?v=5.1.0';
 import { sampleDoorTransit } from './game-transitions.js?v=5.3.1';
-import { getEndingFrame, ENDING_CREDITS_START, ENDING_DURATION, ENDING_REPAIR_START, ENDING_REPAIR_CUES, ENDING_EXTERIOR_CUES } from './game-ending.js?v=5.5.0';
-import { createEscapeLevel } from './game-escape.js?v=5.5.1';
+import { getEndingFrame, ENDING_DURATION, ENDING_REPAIR_START, ENDING_REPAIR_CUES, ENDING_EXTERIOR_CUES } from './game-ending.js?v=5.5.0';
+import { createEscapeLevel } from './game-escape.js?v=5.5.2';
 
 const $ = id => document.getElementById(id);
 const canvas = $('game');
@@ -508,7 +508,7 @@ function resume() {
   previousFrame = performance.now();
   const next = pausedMode === 'passage' && pipeTransit ? 'passage' : pausedMode === 'travel' && doorTransit ? 'travel' : pausedMode === 'collapse' && collapsePrelude ? 'collapse' : pausedMode === 'ending' ? 'ending' : 'playing';
   setMode(next);
-  (next === 'ending' ? $(endingFrame?.complete ? 'ending-home' : 'ending-skip') : canvas).focus({ preventScroll: true });
+  (next === 'ending' ? $(endingFrame?.complete ? 'ending-home' : 'ending-screen') : canvas).focus({ preventScroll: true });
 }
 
 function checkpointReset() {
@@ -599,7 +599,9 @@ function ending({ afterEscape = false } = {}) {
   music.unlock();
   setMode('ending');
   updateEnding();
-  $('ending-skip').focus({ preventScroll: true });
+  // The escape can finish with movement/jump still held. Keep focus off any
+  // action button so a carried key cannot activate a menu control on release.
+  $('ending-screen').focus({ preventScroll: true });
 }
 
 function updateEnding() {
@@ -613,7 +615,6 @@ function updateEnding() {
   hudData($('ending-screen'), 'scene', endingFrame.scene);
   const scroll = Number((endingFrame.creditsProgress * 100).toFixed(3));
   hudTransform('ending-roll', reducedMotion ? 'none' : `translate3d(0, calc(-${scroll}svh - ${scroll}%), 0)`);
-  hudAttribute('ending-skip', 'aria-label', credits ? '크레딧 건너뛰기' : '이야기 건너뛰고 크레딧 보기');
   if (endingScene !== endingFrame.scene) {
     endingScene = endingFrame.scene;
     const descriptions = {
@@ -643,20 +644,13 @@ function advanceEnding(dt) {
   }
   if (before < ENDING_EXTERIOR_CUES.depart && endingElapsed >= ENDING_EXTERIOR_CUES.depart) syncMusic();
   // These cues follow the same clock as the repairer's wrench and the repaired
-  // clock. Skipping a scene never plays all of its sounds at once.
+  // clock. The whole epilogue plays in order, including after a pause.
   for (const turn of ENDING_REPAIR_CUES.turns) {
     const at = ENDING_REPAIR_START + turn;
     if (before < at && endingElapsed >= at) audio.metalHit();
   }
   const restart = ENDING_REPAIR_START + ENDING_REPAIR_CUES.restart;
   if (before < restart && endingElapsed >= restart) audio.checkpoint();
-  updateEnding();
-}
-
-function skipEnding() {
-  if (mode !== 'ending' || endingFrame?.complete) return;
-  endingElapsed = endingElapsed < ENDING_CREDITS_START ? ENDING_CREDITS_START : ENDING_DURATION;
-  syncMusic();
   updateEnding();
 }
 
@@ -905,6 +899,7 @@ function updateHud() {
     level: level.id, campaignChapter: LEVELS[chapterIndex].id, sideRoom: !!roomParent, practice: practiceMode,
     playerX: Math.round(state.player.x), playerY: Math.round(state.player.y),
     playerVx: Math.round(state.player.vx || 0), playerVy: Math.round(state.player.vy || 0),
+    cameraY: Math.round(renderer?.camera?.y || 0), cameraZoom: Number((renderer?.camera?.zoom || 1).toFixed(3)),
     grounded: state.player.grounded, rope: !!state.rope,
     ropeTarget: state.rope?.targetId || '', ropeLength: state.rope ? Math.round(state.rope.length) : '',
     pushing: state.player.pushing?.bodyId || '',
@@ -1244,9 +1239,11 @@ addEventListener('keydown', event => {
     return;
   }
   if (mode === 'ending') {
-    if (event.code === 'Escape') { event.preventDefault(); if (!event.repeat) skipEnding(); }
-    else if (event.code === 'Space' && document.activeElement?.tagName !== 'BUTTON') { event.preventDefault(); if (!event.repeat) pause(); }
-    else if (gameKeys.has(event.code) && document.activeElement?.tagName !== 'BUTTON') event.preventDefault();
+    if (event.code === 'Escape') {
+      event.preventDefault();
+      if (!event.repeat && !endingFrame?.complete) pause();
+    } else if ((gameKeys.has(event.code) || event.code === 'Enter') &&
+      (document.activeElement?.tagName !== 'BUTTON' || event.repeat)) event.preventDefault();
     return;
   }
   if (event.code === 'Escape') {
@@ -1426,7 +1423,6 @@ $('repair-button').addEventListener('click', () => { if (mode === 'playing') { r
 $('home-button').addEventListener('click', title);
 $('ending-replay').addEventListener('click', ending);
 $('ending-home').addEventListener('click', title);
-$('ending-skip').addEventListener('click', skipEnding);
 $('ending-pause').addEventListener('click', pause);
 $('reload-button').addEventListener('click', () => location.reload());
 function toggleSound() {

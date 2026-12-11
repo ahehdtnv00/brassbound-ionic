@@ -9,15 +9,15 @@ const pixel = value => Math.round(value / 2) * 2;
 const mix = (a, b, t) => a + (b - a) * t;
 const smooth = value => { const t = clamp(value); return t * t * (3 - 2 * t); };
 
-// Ordinary steps retain a steady floor line. A collapsing room, lift plume or
-// cable crossing instead contributes an authored vertical composition. The
-// camera controller eases toward this guide; it never teleports the actor.
+// Ordinary steps retain a steady floor line. Cave-ins keep that framing until
+// the actor actually falls; a hidden catch floor cannot pull the view down.
+// The camera controller eases toward this guide, following physical travel.
 export function getEscapeCameraTarget(escape, definition, player, width, height) {
   const baseZoom = Math.min(1, width / 780), floor = escape?.floorY ?? 620;
   const phase = escape?.routePhase || 'run';
   const caves = escape?.caveIns || definition?.caveIns || [];
   const cave = caves.find(item => item.id === escape?.caveInId)
-    || caves.find(item => player.x > item.triggerX - 650 && player.x < item.to + 100
+    || caves.find(item => !item.landed && player.x > item.triggerX - 650 && player.x < item.to + 100
       && player.y < item.landingY - 60);
   const columns = escape?.airColumns || definition?.airColumns || [];
   const column = columns.find(item => item.id === escape?.airColumnId)
@@ -26,18 +26,20 @@ export function getEscapeCameraTarget(escape, definition, player, width, height)
   const guide = escape?.cameraTarget || player;
   let zoom = baseZoom, focusY = floor - height * .34 / zoom;
   let focusX = (Number.isFinite(guide.x) ? guide.x : player.x) + (player.vx || 0) * .04 + width / zoom * .02;
-  const beforeBreak = cave && player.y < cave.top + 55 && !['air', 'grapple'].includes(phase);
-  const caveWeight = cave && phase !== 'air' && phase !== 'grapple'
-    ? beforeBreak ? smooth((player.x - cave.triggerX + 650) / 570) : clamp((cave.landingY - player.y - 10) / 155) : 0;
-  if (caveWeight > 0) {
-    const bounds = escape?.cameraBounds;
-    const top = Math.min(player.y - 100, bounds?.top ?? cave.top - 95);
-    const bottom = Math.max(player.y + 70, bounds?.bottom ?? cave.landingY + 70);
-    const wideZoom = Math.min(baseZoom, height * .8 / Math.max(300, bottom - top));
-    zoom = mix(baseZoom, Math.max(baseZoom * .48, wideZoom), caveWeight);
-    // The landing is visible below the character before any floor gives way.
-    // On the way down, it remains the composition's lower edge.
-    focusY = mix(floor - height * .34 / zoom, (top + bottom) / 2 + height * .015 / zoom, caveWeight);
+  // A completed fall stays completed when the repairer jumps over lower-room
+  // rubble. The grounded guard also covers the first landing snapshot before
+  // the next fixed step records the cave's landed flag.
+  const caveLanded = cave && (cave.landed || (player.grounded && player.y > cave.top + 55));
+  const caveFraming = cave && !caveLanded && phase !== 'air' && phase !== 'grapple';
+  const caveFalling = caveFraming && ['collapsing', 'open'].includes(cave.state)
+    && !player.grounded && player.y > cave.top - 23;
+  if (caveFraming) {
+    // The overlapping lower support already exists in the physical world.
+    // Ignore its floor guide until the player reaches it: following the actual
+    // soles keeps the old view through warnings and jumps, then tracks the drop
+    // continuously with the same scale and no pre-emptive landing reveal.
+    const travelledFloor = caveFalling ? clamp(player.y + 23, cave.top, cave.landingY) : cave.top;
+    focusY = travelledFloor - height * .34 / zoom;
   }
   if (phase === 'air' || column && column.active && !player.grounded && player.vy < -250) {
     zoom = Math.min(baseZoom, Math.max(baseZoom * .66, height / 1040));
@@ -47,7 +49,7 @@ export function getEscapeCameraTarget(escape, definition, player, width, height)
       const settle = smooth((column.landingY + 360 - player.y) / 420);
       focusX = mix(focusX, (player.x + column.landingX) / 2 + width / zoom * .06, settle * .45);
     }
-  } else if (phase === 'fall' && caveWeight === 0) {
+  } else if (phase === 'fall' && !cave) {
     focusY = player.y + clamp((player.vy || 0) * .15, 0, 230) + height * .10 / zoom;
   } else if (phase === 'grapple') {
     const crossing = (definition?.grappleCrossings || []).find(item => player.x >= item.from - 80 && player.x <= item.to + 160) || definition?.finalCrossing;
@@ -61,7 +63,7 @@ export function getEscapeCameraTarget(escape, definition, player, width, height)
   const halfWidth = width / zoom / 2;
   focusX = clamp(focusX, player.x - halfWidth * .36, player.x + halfWidth * .38);
   return { x: focusX - halfWidth, y: focusY - height / zoom / 2, zoom,
-    vertical: phase === 'fall' || phase === 'air' || phase === 'grapple' || caveWeight > 0 };
+    vertical: caveFalling || (phase === 'fall' && !cave) || phase === 'air' || phase === 'grapple' };
 }
 
 function rainBand(escape, x) {

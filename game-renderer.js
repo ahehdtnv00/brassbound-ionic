@@ -4,7 +4,7 @@
 import { getPlayerPose, solveLimb, PLAYER_BOOT, PLAYER_SOLE_OFFSET } from './game-player-motion.js?v=5.2.0';
 import { sampleDoorTransit } from './game-transitions.js?v=5.3.1';
 import { getEndingFrame, renderEnding } from './game-ending.js?v=5.5.0';
-import { getEscapeCameraTarget, getEscapeShake, getEscapePrelude, renderEscapeBackdrop, renderEscapeHazards, renderEscapePrelude, renderEscapeExit } from './game-escape-renderer.js?v=5.5.0';
+import { getEscapeCameraTarget, getEscapeShake, getEscapePrelude, renderEscapeBackdrop, renderEscapeHazards, renderEscapePrelude, renderEscapeExit } from './game-escape-renderer.js?v=5.5.2';
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const TAU = Math.PI * 2;
 const GOLD = '#d7b778';
