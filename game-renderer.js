@@ -4,7 +4,7 @@
 import { getPlayerPose, solveLimb, PLAYER_BOOT, PLAYER_SOLE_OFFSET } from './game-player-motion.js?v=5.2.0';
 import { sampleDoorTransit } from './game-transitions.js?v=5.3.1';
 import { getEndingFrame, renderEnding } from './game-ending.js?v=5.4.0';
-import { getEscapeShake, getEscapePrelude, renderEscapeBackdrop, renderEscapeHazards, renderEscapePrelude } from './game-escape-renderer.js?v=5.4.0';
+import { getEscapeShake, getEscapePrelude, renderEscapeBackdrop, renderEscapeHazards, renderEscapePrelude } from './game-escape-renderer.js?v=5.4.1';
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const TAU = Math.PI * 2;
 const GOLD = '#d7b778';
@@ -523,7 +523,7 @@ export class GameRenderer {
     if (this.doorShot?.key !== key) this.doorShot = { key, from: { ...this.camera } };
     const zoom = this.level.escape ? Math.min(1, this.width / 780) : 1;
     const targetX = clamp((transit.fromX + transit.door.x) / 2 - this.width / zoom * .46, 0, Math.max(0, this.level.width - this.width / zoom));
-    const targetY = this.level.escape ? transit.floorY - this.height * .84 / zoom : clamp(transit.floorY - 620, 0, 180);
+    const targetY = this.level.escape ? (this.lastState?.escape?.floorY ?? transit.floorY) - this.height * .84 / zoom : clamp(transit.floorY - 620, 0, 180);
     const blend = this.reducedMotion ? 0 : smooth(transit.progress / .42);
     this.camera.x = mix(this.doorShot.from.x, targetX, blend);
     this.camera.y = mix(this.doorShot.from.y, targetY, blend);
@@ -552,9 +552,9 @@ export class GameRenderer {
     const zoom = this.camera.zoom || 1;
     this.camera.x = clamp(this.camera.x, 0, Math.max(0, (this.level?.width || 2400) - this.width / zoom));
     if (this.level?.escape) {
-      // Portrait keeps a readable stretch of the fast route in view. Anchor
-      // its real floor in the frame rather than shrinking it toward the top.
-      this.camera.y = 620 - this.height * .84 / zoom;
+      // The authored guide rises with the upper catwalk but stays independent
+      // of jumping, so both its landing edge and the jump apex remain visible.
+      this.camera.y = (this.lastState?.escape?.floorY ?? 620) - this.height * .84 / zoom;
       return;
     }
     // The portrait establishing shot can see above the authored room. The
@@ -568,7 +568,7 @@ export class GameRenderer {
     if (this.level.escape) {
       const zoom = Math.min(1, this.width / 780), visibleWidth = this.width / zoom;
       return { x: clamp(player.x - visibleWidth * .48 + (player.vx || 0) * .04, 0, Math.max(0, this.level.width - visibleWidth)),
-        y: 620 - this.height * .84 / zoom, zoom };
+        y: (this.lastState?.escape?.floorY ?? 620) - this.height * .84 / zoom, zoom };
     }
     if (this.level.boss) {
       const boss = this.lastState?.boss || this.level.boss;
