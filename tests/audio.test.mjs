@@ -378,3 +378,28 @@ test('24 original combat files are unique bounded mono PCM with quiet boundaries
   }
   assert.equal(hashes.size, 24);
 });
+
+test('collapse ambience escalates within six voices and clears on victory, pause and ordinary rooms', async () => {
+  const audio = await prepare();
+  try {
+    const plain = { player: { x: 2000, y: 597, vx: 0, grounded: true }, bodies: [], time: 12 };
+    audio.update(plain);
+    const ordinaryWind = audio.loops.get('wind').gain.gain.value;
+    audio.update({ ...plain, escape: { active: true, intensity: .35, surge: 0 } });
+    const firstWind = audio.loops.get('wind').gain.gain.value;
+    audio.update({ ...plain, escape: { active: true, intensity: 1, surge: 1 } });
+    const finalWind = audio.loops.get('wind').gain.gain.value;
+    assert.ok(firstWind > ordinaryWind && finalWind > firstWind);
+    assert.ok(finalWind <= .03 && audio.loops.get('scrape').gain.gain.value <= .014);
+    assert.equal(audio.loops.size, 6, 'a rain of components does not allocate extra ambience voices');
+    audio.setPaused(true);
+    assert.ok([...audio.loops.values()].every(loop => loop.gain.gain.value === 0));
+    audio.setPaused(false);
+    await Promise.resolve();
+    audio.update({ ...plain, won: true, escape: { active: true, intensity: 1, surge: 1 } });
+    assert.equal(audio.loops.get('scrape').gain.gain.value, 0);
+    assert.equal(audio.loops.get('wind').gain.gain.value, ordinaryWind);
+    audio.update(plain);
+    assert.equal(audio.loops.get('scrape').gain.gain.value, 0);
+  } finally { audio.destroy(); }
+});

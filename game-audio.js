@@ -703,7 +703,13 @@ export class GameAudio {
     if (this.ambiencePaused) { this.stepDistance = 0; this.lastPlayer = null; return; }
     const tension = clamp(state.tension ?? state.rope?.tension ?? 0), reel = options.reel ?? state.reeling ?? state.reel ?? 0;
     this._bed('rope', state.rope ? (reel ? .019 + tension * .027 : tension > .2 ? .006 + tension * .01 : 0) : 0, 260 + tension * 310 + Math.abs(reel) * 90);
-    this._bed('wind', state.dead ? .002 : state.sideRoom ? .004 : .007, state.sideRoom ? 120 : 155);
+    // Reuse the existing bounded ambience voices for the collapse. Its low
+    // roar fills the spaces between real impacts, without adding one loop per
+    // falling part or leaving a rumble behind after the escape ends.
+    const collapse = state.escape?.active && !state.dead && !state.won
+      ? clamp((state.escape.intensity || 0) * .75 + (state.escape.surge || 0) * .25) : 0;
+    this._bed('wind', state.dead ? .002 : collapse ? .014 + collapse * .015 : state.sideRoom ? .004 : .007,
+      collapse ? 105 + collapse * 85 : state.sideRoom ? 120 : 155);
     const nearest = (items, volume) => items.map(item => ({ item, gain: volume(item) })).filter(row => row.gain > 0).sort((a, b) => b.gain * this.spatial(b.item).gain - a.gain * this.spatial(a.item).gain)[0];
     const lift = nearest([...(state.lifts || []), ...(state.boss?.arena?.lifts || [])], item => item.active ? clamp(Math.hypot(item.velocity?.x || 0, item.velocity?.y || 0) / 110, 0, 1) * .028 : 0);
     const belt = nearest(state.conveyors || [], item => item.active === false ? 0 : clamp(Math.abs(item.speed || 0) / 180) * .019);
@@ -712,7 +718,9 @@ export class GameAudio {
     this._bed('lift', lift?.gain || 0, 180 + Math.hypot(lift?.item.velocity?.x || 0, lift?.item.velocity?.y || 0), lift?.item);
     this._bed('belt', belt?.gain || 0, 220 + Math.abs(belt?.item.speed || 0) * .7, belt?.item);
     this._bed('steam', jet?.gain || 0, 1100 + (jet?.item.pressure || 0) * 800, jet?.item);
-    this._bed('scrape', crate?.gain || 0, 500 + Math.abs(crate?.item.vx || 0) * 1.8, crate?.item);
+    this._bed('scrape', collapse ? .005 + collapse * .009 : crate?.gain || 0,
+      collapse ? 310 + collapse * 170 : 500 + Math.abs(crate?.item.vx || 0) * 1.8,
+      collapse ? { x: player?.x ?? this.listener.x, y: player?.y ?? this.listener.y } : crate?.item);
     if (!player) return;
     this.groundKind = String(player.groundKind || 'stone');
     const elapsed = clamp(dt, 0, .1);

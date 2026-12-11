@@ -1,6 +1,6 @@
-import { PhysicsWorld, PHYSICS } from './game-physics.js?v=5.4.0';
-import { GameRenderer } from './game-renderer.js?v=5.4.0';
-import { GameAudio } from './game-audio.js?v=5.1.0';
+import { PhysicsWorld, PHYSICS } from './game-physics.js?v=5.4.1';
+import { GameRenderer } from './game-renderer.js?v=5.4.1';
+import { GameAudio } from './game-audio.js?v=5.4.1';
 import { GameMusic } from './game-music.js?v=5.1.0';
 import { LEVELS } from './levels.js?v=5.3.1';
 import { BONUS_ROOMS } from './bonus-rooms.js?v=5.3.1';
@@ -8,7 +8,7 @@ import { normaliseRunState } from './game-run.js?v=5.1.0';
 import { normaliseDifficulty } from './game-difficulty.js?v=5.1.0';
 import { sampleDoorTransit } from './game-transitions.js?v=5.3.1';
 import { getEndingFrame, ENDING_CREDITS_START, ENDING_DURATION, ENDING_REPAIR_CUES } from './game-ending.js?v=5.4.0';
-import { createEscapeLevel } from './game-escape.js?v=5.4.0';
+import { createEscapeLevel } from './game-escape.js?v=5.4.1';
 
 const $ = id => document.getElementById(id);
 const canvas = $('game');
@@ -900,6 +900,7 @@ function updateHud() {
     rewards: (state.rewardPickups || []).map(item => `${item.id}:${item.collected ? 'collected' : item.available ? 'ready' : 'locked'}`).join(','),
     inputLocked: !!state.inputLocked,
     bossArena: state.boss?.arena?.mode || '',
+    bossLifts: (state.boss?.arena?.lifts || []).map(lift => `${lift.id}:${Math.round(lift.x)},${Math.round(lift.y)},${Math.round(lift.velocity?.y || 0)}`).join(';'),
     bossMechanisms: (state.boss?.mechanisms || []).map(item => `${item.id}:${item.latched || item.charged || item.active ? 'active' : 'idle'}`).join(','),
     bossFeedLocks: (state.boss?.mechanisms || []).filter(item => item.kind === 'feedLock' && item.charged).length,
     bossWeightLatched: (state.boss?.mechanisms || []).some(item => item.kind === 'counterweight' && item.latched),
@@ -915,6 +916,8 @@ function updateHud() {
     doorStage: doorTransit?.stage || '', doorProgress: doorTransit ? Number(doorTransit.progress.toFixed(3)) : '',
     pipeReady: (state.portals || []).find(portal => portal.inRange)?.id || '',
     escapeStage: state.escape?.stage || '', escapeElapsed: state.escape ? Number(state.escape.elapsed.toFixed(3)) : '',
+    escapeIntensity: state.escape ? Number((state.escape.intensity || 0).toFixed(3)) : '',
+    escapeSurge: state.escape ? Number((state.escape.surge || 0).toFixed(3)) : '',
     escapeFront: state.escape ? Math.round(state.escape.frontX) : '', escapeRemaining: state.escape ? Number(state.escape.remaining.toFixed(2)) : '',
     escapeWarnings: (state.escape?.warnings || []).map(piece => `${piece.id}:${Math.round(piece.x)}:${Number(piece.remaining.toFixed(2))}`).join(','),
     escapeDebris: (state.escape?.debris || []).map(piece => `${piece.id}:${Math.round(piece.x)},${Math.round(piece.y)}`).join(','),
@@ -1053,15 +1056,18 @@ function processEvents(now) {
         if (!reducedMotion) { $('hit-flash').classList.add('show'); hurtUntil = now + 150; }
         break;
       case 'bossDefeated': audio.win(true); beginCollapse(); break;
-      case 'escapeWarning': audio.metalHit(); break;
+      case 'escapeWarning': if (close) audio.bossDebris({ ...event, action: 'warning' }); break;
+      case 'escapeDrop': if (close) audio.bossDebris({ ...event, action: 'drop' }); break;
       case 'escapeRumble':
-        audio.bossImpact(); music.duck(.22);
+        audio.bossOverload({ ...event, action: 'collapse' }); music.duck(.22);
         if (!reducedMotion) renderer.shake(2.2);
         break;
       case 'escapeImpact':
-        audio.bossImpact();
-        renderer.burst(event.x, event.y, '#aa9874', 10, .65);
-        if (!reducedMotion) renderer.shake(1.8);
+        if (close) {
+          audio.bossDebris({ ...event, action: 'impact' });
+          renderer.burst(event.x, event.y, '#aa9874', 7, .5);
+          if (!reducedMotion) renderer.shake(1.3);
+        }
         break;
       case 'escapeSection': storeJourney(); break;
       case 'death':
