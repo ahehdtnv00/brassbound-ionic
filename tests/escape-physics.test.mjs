@@ -310,3 +310,76 @@ test('a missed ordinary gap remains lethal and elapsed duration alone never kill
     assert.equal(state.combat.hp, 2.5);
   } finally { world.destroy(); }
 });
+
+for (const pumpId of ['deep-pump', 'relay-pump', 'balcony-pump', 'last-pump']) test(`${pumpId}: neutral input arrests run-in drift, then steering reaches the real upper landing`, () => {
+  const level = createEscapeLevel(), pump = level.escape.airColumns.find(item => item.id === pumpId);
+  level.spawn = { x: pump.x - 360, y: pump.bottom - 26 };
+  const world = makeWorld('normal', level);
+  let state = world.getState(), entry, cleared, landed = false, maxNeutralDrift = 0;
+  try {
+    // Run into the real burst from its lower floor, release horizontal input
+    // while airborne, and steer right only after clearing the destination.
+    // No body position, velocity, health or pump clock is changed in this run.
+    for (let frame = 0; frame < 6 * 60 && !state.dead && !landed; frame++) {
+      if (!entry && state.player.x >= pump.x) entry = { ...state.player };
+      if (entry && !cleared && state.player.y < pump.landingY - 103) cleared = { ...state.player };
+      state = world.update(1 / 60, { move: !entry || cleared ? 1 : 0, dash: true });
+      if (entry && !cleared) {
+        maxNeutralDrift = Math.max(maxNeutralDrift, Math.abs(state.player.x - entry.x));
+        assert.equal(state.player.grounded, false, 'the column does not force a ground contact');
+      }
+      landed = !!(cleared && state.player.grounded && state.player.x > pump.landingX - 30 && Math.abs(state.player.y + 23 - pump.landingY) < 2);
+      assert.equal(world.combat.invulnerableUntil, 0);
+      assert.equal(state.combat.dash.active, false);
+    }
+    assert.ok(entry && entry.vx > 400 && entry.vy < -700, 'the entry carries genuine running and upward momentum');
+    assert.ok(cleared && Math.abs(cleared.vx) < 3, 'neutral input lets the column hold the horizontal position naturally');
+    assert.ok(maxNeutralDrift < 70, `neutral drift was ${maxNeutralDrift.toFixed(1)} px`);
+    assert.equal(landed, true);
+    assert.equal(state.dead, false);
+    assert.equal(state.combat.hp, 2.5);
+  } finally { world.destroy(); }
+});
+
+test('the public deep-pump airborne release keeps its upward force and drifts less than seventy pixels', () => {
+  const level = createEscapeLevel();
+  level.spawn = { x: 9401, y: 1461 };
+  const world = makeWorld('normal', level);
+  // Reproduce the observed public-browser state exactly. This focused fixture
+  // starts airborne; the four tests above produce their entry through input.
+  Matter.Body.setVelocity(world.player, { x: 403 / 60, y: -1184 / 60 });
+  world.escape.airColumns[0].started = -.85;
+  let state = world.getState();
+  try {
+    for (let frame = 0; frame < 131; frame++) state = world.update(1 / 120, { move: 0, dash: true });
+    assert.ok(state.player.x - 9401 > 0 && state.player.x - 9401 < 70);
+    assert.ok(Math.abs(state.player.vx) < 1);
+    assert.ok(state.player.y < 620 && state.player.vy < -350, 'the player is still rising inside the column after 1.09 seconds');
+    assert.equal(state.player.grounded, false);
+    assert.equal(state.dead, false);
+    assert.equal(state.combat.hp, 2.5);
+    assert.equal(world.combat.invulnerableUntil, 0);
+  } finally { world.destroy(); }
+});
+
+test('air-column neutral drag does not change deliberate steering, inactive air or ordinary airborne motion', () => {
+  for (const scenario of [{ move: -1, active: true }, { move: 1, active: true }, { move: 0, active: false }, { move: 0, active: true, outside: true }]) {
+    const level = createEscapeLevel();
+    level.spawn = { x: scenario.outside ? 9000 : 9401, y: 1461 };
+    const ordinaryLevel = { ...level }; delete ordinaryLevel.escape;
+    const escape = makeWorld('normal', level), ordinary = makeWorld('normal', ordinaryLevel);
+    try {
+      for (const world of [escape, ordinary]) Matter.Body.setVelocity(world.player, { x: 403 / 60, y: -1184 / 60 });
+      escape.escape.airColumns[0].started = scenario.active ? -.85 : 0;
+      let escaped, normal;
+      for (let frame = 0; frame < 30; frame++) {
+        escaped = escape.update(1 / 120, { move: scenario.move });
+        normal = ordinary.update(1 / 120, { move: scenario.move });
+      }
+      assert.ok(Math.abs(escaped.player.x - normal.player.x) < 1e-7);
+      assert.ok(Math.abs(escaped.player.vx - normal.player.vx) < 1e-7);
+      assert.equal(escaped.dead, false);
+      assert.equal(normal.dead, false);
+    } finally { escape.destroy(); ordinary.destroy(); }
+  }
+});

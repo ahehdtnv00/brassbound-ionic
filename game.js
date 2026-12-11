@@ -1,4 +1,4 @@
-import { PhysicsWorld, PHYSICS } from './game-physics.js?v=5.5.0';
+import { PhysicsWorld, PHYSICS } from './game-physics.js?v=5.5.1';
 import { GameRenderer } from './game-renderer.js?v=5.5.0';
 import { GameAudio } from './game-audio.js?v=5.5.0';
 import { GameMusic } from './game-music.js?v=5.1.0';
@@ -8,7 +8,7 @@ import { normaliseRunState } from './game-run.js?v=5.1.0';
 import { normaliseDifficulty } from './game-difficulty.js?v=5.1.0';
 import { sampleDoorTransit } from './game-transitions.js?v=5.3.1';
 import { getEndingFrame, ENDING_CREDITS_START, ENDING_DURATION, ENDING_REPAIR_START, ENDING_REPAIR_CUES, ENDING_EXTERIOR_CUES } from './game-ending.js?v=5.5.0';
-import { createEscapeLevel } from './game-escape.js?v=5.5.0';
+import { createEscapeLevel } from './game-escape.js?v=5.5.1';
 
 const $ = id => document.getElementById(id);
 const canvas = $('game');
