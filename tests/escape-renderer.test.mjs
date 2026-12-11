@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getEscapeShake, getEscapePrelude, sampleEscapeRain, renderEscapeBackdrop, renderEscapeHazards, renderEscapePrelude } from '../game-escape-renderer.js';
+import { getEscapeCameraTarget, getEscapeShake, getEscapePrelude, sampleEscapeRain, renderEscapeBackdrop, renderEscapeHazards, renderEscapePrelude, renderEscapeComponent, renderEscapeExit } from '../game-escape-renderer.js';
 import { GameRenderer } from '../game-renderer.js';
+import { createEscapeLevel } from '../game-escape.js';
 
 const snapshot = () => ({ active: true, elapsed: 7.4, stage: 2, frontX: 310, shake: .8,
   warnings: [{ id: 'loose-gear', kind: 'gear', x: 700, y: 153, groundY: 620, w: 66, h: 66, progress: .7, remaining: .4 }],
@@ -15,7 +16,9 @@ function make(reducedMotion = false) {
     calls.push(['gradient', ...args]); return { addColorStop: (...stops) => calls.push(['stop', ...stops]) };
   } }, { get(target, key) { return key in target ? target[key] : (...args) => calls.push([key, ...args]); } });
   const renderer = { ctx, width: 1280, height: 720, camera: { x: 0, y: 0, zoom: 1 }, reducedMotion,
-    _visible: () => true, _object: (...args) => calls.push(['object', ...args]), _chain: (...args) => calls.push(['chain', ...args]) };
+    _visible: () => true, _object: (...args) => calls.push(['object', ...args]), _chain: (...args) => calls.push(['chain', ...args]),
+    _bossSprite: (...args) => calls.push(['boss', ...args]), _atlasSprite: (...args) => calls.push(['atlas', ...args]),
+    _mechanism: (...args) => calls.push(['mechanism', ...args]), _stone: (...args) => calls.push(['stone', ...args]), _glow: (...args) => calls.push(['glow', ...args]) };
   return { renderer, calls };
 }
 
@@ -151,4 +154,141 @@ test('raised-catwalk framing follows its authored floor while jump height cannot
     assert.ok(Math.abs((620 - renderer.camera.y) * renderer.camera.zoom - renderer.height * .84) < 1e-8);
     assert.ok(Math.abs(renderer.camera.y - heldY - 120) < 1e-8, 'returning to the lower walkway restores its authored framing');
   }
+});
+
+function verticalRenderer(width = 1280, height = 720, reducedMotion = false) {
+  const { renderer: fake } = make();
+  const canvas = { width, height, getContext: () => fake.ctx, getBoundingClientRect: () => ({ left: 0, top: 0, width, height }) };
+  const renderer = new GameRenderer(canvas), level = createEscapeLevel();
+  renderer.setLevel(level); renderer.reducedMotion = reducedMotion;
+  return { renderer, level };
+}
+
+test('each broad cave-in reveals the real lower catch before the floor breaks, across screen shapes', () => {
+  const level = createEscapeLevel();
+  for (const [width, height] of [[1280, 720], [568, 320], [390, 844]]) {
+    const { renderer } = verticalRenderer(width, height);
+    for (const cave of level.escape.caveIns) {
+      const player = { x: cave.triggerX - 40, y: cave.top - 23, vx: 400, vy: 0, grounded: true };
+      const escape = { active: true, floorY: cave.top, routePhase: 'run', caveInId: cave.id, caveIns: [{ ...cave, state: 'intact' }],
+        cameraBounds: { top: cave.top - 120, bottom: cave.landingY + 70 } };
+      const target = getEscapeCameraTarget(escape, level.escape, player, renderer.width, renderer.height);
+      assert.ok((player.y - 70 - target.y) * target.zoom >= 60, `${cave.id} ${width}: full character clears the upper frame`);
+      assert.ok((cave.landingY + 24 - target.y) * target.zoom < renderer.height - 15, `${cave.id} ${width}: landing is visible before the first break`);
+      assert.ok((cave.landingY - target.y) * target.zoom > renderer.height * .55, 'the catch remains below the player in the same continuous room');
+    }
+  }
+});
+
+test('continuous fall and pump travel keep the full rig visible, ease zoom and hold completely when paused', () => {
+  for (const [width, height] of [[1280, 720], [568, 320], [390, 844]]) for (const reducedMotion of [false, true]) {
+    const { renderer, level } = verticalRenderer(width, height, reducedMotion), cave = level.escape.caveIns[0], pump = level.escape.airColumns[0];
+    let player = { x: cave.triggerX - 650, y: cave.top - 23, vx: 400, vy: 0, grounded: true };
+    let escape = { active: true, elapsed: 0, routePhase: 'run', floorY: cave.top, caveIns: [{ ...cave, state: 'intact' }], caveInId: cave.id };
+    renderer.lastState = { player, escape }; renderer.snapTo(player);
+    const advance = next => {
+      player = next; renderer.lastState = { player, escape };
+      const before = { ...renderer.camera };
+      renderer._follow(player, 1 / 60);
+      const zoom = renderer.camera.zoom;
+      assert.ok(Number.isFinite(renderer.camera.x) && Number.isFinite(renderer.camera.y) && Number.isFinite(zoom));
+      assert.ok((player.y - 70 - renderer.camera.y) * zoom >= 60, `${width}: no clipped head on vertical motion`);
+      assert.ok((player.y + 24 - renderer.camera.y) * zoom <= renderer.height - 60, `${width}: landing boots remain visible`);
+      assert.ok(Math.abs(zoom - before.zoom) < .035, 'zoom recovers through interpolation rather than cutting to a floor guide');
+      assert.ok(Math.abs((renderer.camera.y - before.y) * zoom) < 55, 'no one-frame vertical camera cut');
+      const held = { ...renderer.camera };
+      renderer._follow(player, 0); renderer._follow(player, 0);
+      assert.deepEqual(renderer.camera, held, 'paused follow cannot coast toward a target');
+    };
+    for (let i = 0; i < 110; i++) advance({ ...player, x: player.x + 400 / 60 });
+    escape = { ...escape, routePhase: 'fall', caveIns: [{ ...cave, state: 'open', elapsed: 1.2 }], cameraBounds: { top: cave.top - 120, bottom: cave.landingY + 70 } };
+    for (let i = 1; i <= 78; i++) {
+      const t = i / 78, y = cave.top - 23 + (cave.landingY - cave.top) * t * t;
+      advance({ ...player, x: player.x + 400 / 60, y, vy: 930 * t, grounded: false });
+    }
+    player = { x: pump.x - 200, y: pump.bottom - 23, vx: 100, vy: 0, grounded: true };
+    escape = { active: true, elapsed: 20, routePhase: 'air', floorY: pump.bottom, airColumnId: pump.id, airColumns: [{ ...pump, active: true, pressure: 1 }] };
+    renderer.lastState = { player, escape }; renderer.snapTo(player);
+    for (let i = 1; i <= 100; i++) {
+      const t = i / 100;
+      advance({ ...player, x: pump.x - 200 + t * 350, y: pump.bottom - 23 - (pump.bottom - pump.top + 60) * t, vy: -850, grounded: false });
+    }
+  }
+});
+
+test('floorless crossing frames the active cable, its next anchor and the far landing direction', () => {
+  const { renderer, level } = verticalRenderer(390, 844, true);
+  for (const crossing of level.escape.grappleCrossings) {
+    const player = { x: crossing.from + Math.min(1150, (crossing.to - crossing.from) * .45), y: crossing.top + 150, vx: 320, vy: 140, grounded: false };
+    const escape = { active: true, routePhase: 'grapple', floorY: crossing.top, cameraTarget: { x: player.x + 70, y: player.y } };
+    const target = getEscapeCameraTarget(escape, level.escape, player, renderer.width, renderer.height);
+    const ring = level.anchors.find(anchor => crossing.anchorIds.includes(anchor.id) && anchor.x > player.x);
+    assert.ok((ring.y - 35 - target.y) * target.zoom > 55);
+    assert.ok((player.y + 24 - target.y) * target.zoom < renderer.height - 60);
+    assert.ok(ring.x > target.x && ring.x < target.x + renderer.width / target.zoom, 'next reachable ring stays in frame at either elevation');
+  }
+});
+
+test('seven physical component silhouettes retain their assigned dimensions and lower-room rain stays in that room', () => {
+  const { renderer, calls } = make(true);
+  for (const [i, kind] of ['gear', 'beam', 'slab', 'pipe', 'piston', 'clockHand', 'counterweight'].entries()) {
+    const piece = { id: `piece-${i}`, kind, x: 100 + i * 120, y: 1400.25, w: 46, h: 90, angle: .3 };
+    renderEscapeComponent(renderer, piece);
+  }
+  assert.ok(calls.some(call => call[0] === 'object' && call[1] === 9 && call[3] === 1400.25));
+  assert.ok(calls.some(call => call[0] === 'object' && call[1] === 7 && call[3] === 1400.25));
+  assert.ok(calls.some(call => call[0] === 'stone' && call[1].w === 46 && call[1].h === 90));
+  for (const index of [3, 4, 5]) assert.ok(calls.some(call => call[0] === 'boss' && call[1] === index && call[4] === 46 && call[5] === 90 && call[6] === .3));
+  assert.ok(calls.some(call => call[0] === 'atlas' && call[1] === 'heart' && call[2] === 5 && call[5] === 46 && call[6] === 90 && call[7] === .3));
+  const rain = sampleEscapeRain({ active: true, elapsed: 22, intensity: .8, floorY: 1820 }, 5000, 6280);
+  assert.ok(rain.rivets.length > 20 && rain.rivets.every(item => item.y >= 1150 && item.y < 1820), 'lower room has its own bounded shower rather than rain stranded over the upper floor');
+});
+
+test('air pressure, cave dust and exterior masonry are deterministic and preserve a clear upward column in reduced motion', () => {
+  const { renderer, calls } = make(true), level = createEscapeLevel(); renderer.level = level;
+  const pump = level.escape.airColumns[0];
+  const state = { active: true, elapsed: 25.3, stage: 1, floorY: pump.bottom, frontX: -500,
+    airColumns: [{ ...pump, active: true, pressure: 1, phase: 'burst' }],
+    caveIns: [{ ...level.escape.caveIns[0], state: 'open', elapsed: 1.25, progress: 1 }], hangings: [], warnings: [], debris: [] };
+  const draw = () => { renderEscapeHazards(renderer, state); renderEscapeExit(renderer, { escape: state }); };
+  renderer.clock = 1; draw(); const before = structuredClone(calls);
+  calls.length = 0; renderer.clock = 500; draw(); assert.deepEqual(calls, before);
+  assert.ok(calls.some(call => call[0] === 'fillRect' && call[1] === pump.x - pump.w / 2 && call[2] === pump.top && call[3] === pump.w && call[4] === pump.bottom - pump.top), 'the pale flow footprint is exactly the physical force column');
+  assert.equal(calls.some(call => call[0] === 'fillText'), false);
+  assert.equal(calls.some(call => call[0] === 'object' && call[1] === 5), false, 'exterior has a torn opening rather than a service-door panel');
+});
+
+test('fast fall and pressure launch have distinct body reactions without displacing a cable grip or grounded soles', () => {
+  const { renderer } = verticalRenderer();
+  const player = { x: 6500, y: 1100, vx: 120, vy: 950, w: 36, h: 50, facing: 1, grounded: false };
+  renderer.lastState = { player, escape: { active: true, elapsed: 23, routePhase: 'fall' } };
+  const falling = renderer._playerJointPose(player, null, null);
+  renderer.lastState.escape.routePhase = 'air';
+  const rising = renderer._playerJointPose({ ...player, vy: -950 }, null, null);
+  assert.ok(falling.scarfAngle < -.9 && rising.scarfAngle > .9, 'scarf reacts opposite the physical vertical travel');
+  assert.ok(falling.arms[0].end.y < rising.arms[0].end.y - 10, 'the falling repairer spreads a bracing arm while launch arms trail');
+  for (const pose of [falling, rising]) for (const limb of [...pose.arms, ...pose.legs]) {
+    assert.ok(Math.hypot(limb.joint.x - limb.start.x, limb.joint.y - limb.start.y) < 16.001);
+    assert.ok(Math.hypot(limb.end.x - limb.joint.x, limb.end.y - limb.joint.y) < 15.001, 'painted limbs do not stretch under the special pose');
+  }
+  const rope = { a: { x: player.x + 12, y: player.y - 48 }, b: { x: player.x + 200, y: 315 }, facing: 1 };
+  const swinging = renderer._playerJointPose(player, rope, null);
+  renderer.lastState.escape = null;
+  const ordinarySwing = renderer._playerJointPose(player, rope, null);
+  assert.deepEqual(swinging.arms, ordinarySwing.arms);
+  assert.deepEqual(swinging.launcher, ordinarySwing.launcher, 'the cable still starts at the same physical muzzle');
+  const grounded = { ...player, grounded: true, vy: 0 };
+  const stance = renderer._playerJointPose(grounded, null, null);
+  renderer.lastState.escape = { active: true, elapsed: 24, routePhase: 'run' };
+  assert.deepEqual(renderer._playerJointPose(grounded, null, null).feet, stance.feet, 'escape presentation leaves ground contact unchanged');
+});
+
+test('the lower cable cut has no floating floor shadow despite belonging to a wider catch-room surface', () => {
+  const { renderer, calls } = make(true), level = createEscapeLevel(); renderer.level = level;
+  const crossing = level.escape.grappleCrossings[0], x = (crossing.from + crossing.to) / 2;
+  assert.ok(level.escape.surfaces.some(surface => x > surface.from && x < surface.to && surface.top === crossing.top));
+  renderEscapeHazards(renderer, { active: true, elapsed: 1, warnings: [{ id: 'void-beam', kind: 'beam', x, y: crossing.top - 500,
+    groundY: crossing.top, w: 132, h: 24, progress: .75 }], debris: [] });
+  assert.equal(calls.some(call => call[0] === 'fillRect' && call[2] === crossing.top - 4 && call[3] === 132), false);
+  assert.ok(calls.some(call => call[0] === 'object' && call[1] === 7 && call[2] === x && call[3] === crossing.top - 500), 'loosening component remains visible over the void');
 });

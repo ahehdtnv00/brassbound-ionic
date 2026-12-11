@@ -403,3 +403,26 @@ test('collapse ambience escalates within six voices and clears on victory, pause
     assert.equal(audio.loops.get('scrape').gain.gain.value, 0);
   } finally { audio.destroy(); }
 });
+
+test('an escape pressure column follows its vertical space in the existing steam voice and stops at exit', async () => {
+  const audio = await prepare();
+  try {
+    const column = { id: 'test-air', x: 6000, w: 250, top: 420, bottom: 1820, phase: 'charging', active: false, pressure: 0 };
+    const state = { player: { x: 6000, y: 1740, vx: 0, vy: 0, grounded: true }, bodies: [], time: 10,
+      escape: { active: true, intensity: .5, surge: 0, airColumns: [column] } };
+    audio.update(state);
+    const charging = audio.loops.get('steam').gain.gain.value;
+    assert.ok(charging > 0 && charging <= .009);
+    column.phase = 'burst'; column.active = true; column.pressure = 1;
+    state.player.y = 650; state.player.grounded = false; state.player.vy = -1200;
+    audio.update(state);
+    assert.ok(audio.loops.get('steam').gain.gain.value > charging, 'a player rising through the shaft can still hear the burst');
+    assert.equal(audio.loops.size, 6);
+    audio.update({ ...state, won: true });
+    assert.equal(audio.loops.get('steam').gain.gain.value, 0);
+    audio.update({ player: state.player, bodies: [], time: 11 });
+    assert.equal(audio.loops.get('steam').gain.gain.value, 0);
+    audio.setPaused(true);
+    assert.ok([...audio.loops.values()].every(loop => loop.gain.gain.value === 0));
+  } finally { audio.destroy(); }
+});

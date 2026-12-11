@@ -9,7 +9,7 @@ import { PhysicsWorld, PHYSICS } from '../game-physics.js';
 import { LEVELS } from '../levels.js';
 import { normaliseRunState } from '../game-run.js';
 import { sampleDoorTransit, DOOR_DURATIONS } from '../game-transitions.js';
-import { getEndingFrame, ENDING_CREDITS_START, ENDING_DURATION, ENDING_REPAIR_CUES } from '../game-ending.js';
+import { getEndingFrame, ENDING_CREDITS_START, ENDING_DURATION, ENDING_REPAIR_START, ENDING_REPAIR_CUES, ENDING_EXTERIOR_CUES } from '../game-ending.js';
 import { createEscapeLevel } from '../game-escape.js';
 
 const source = readFileSync(new URL('../game.js', import.meta.url), 'utf8');
@@ -58,12 +58,12 @@ function fixture({ index = 0, practice = false, withoutWorld = false } = {}) {
     reducedMotion: false, screens: ['loading', 'title', 'play', 'pause', 'ending'],
     PHYSICS, LEVELS, LAST_CHAPTER: LEVELS.length - 1, PhysicsWorld, normaliseRunState,
     createEscapeLevel, bound: (value, low, high) => Math.max(low, Math.min(high, value)),
-    sampleDoorTransit, getEndingFrame, ENDING_CREDITS_START, ENDING_DURATION, ENDING_REPAIR_CUES,
+    sampleDoorTransit, getEndingFrame, ENDING_CREDITS_START, ENDING_DURATION, ENDING_REPAIR_START, ENDING_REPAIR_CUES, ENDING_EXTERIOR_CUES,
     document: { body: { dataset: {} }, hidden: false, activeElement: null, querySelectorAll: () => [] },
     window: { Matter }, canvas: get('game'), $: get,
     requestAnimationFrame() {}, performance: { now: () => 1500 },
     renderer: { resize() {}, resetGuidance() {}, setLevel() {}, snapTo() {}, draw: (state, dt, options) => rendered.push({ state, dt, options }) },
-    audio: { setAmbiencePaused() {}, setPaused() {}, unlock() {}, metalHit: () => calls.push('wrench'), checkpoint: () => calls.push('clock') },
+    audio: { setAmbiencePaused() {}, setPaused() {}, setEmitter() {}, unlock() {}, metalHit: () => calls.push('wrench'), checkpoint: () => calls.push('clock'), landing: () => calls.push('landing'), bossOverload: () => calls.push('collapse'), steam: () => calls.push('air') },
     music: { setScene() {}, setPaused() {}, unlock() {}, update() {}, restart: scene => calls.push(`music:${scene}`) },
     updateHud() {}, refreshDifficulty() {}, persist: () => calls.push('save'), calls, rendered,
   };
@@ -147,15 +147,20 @@ test('a practice departure leaves the campaign checkpoint and resources unchange
   } finally { c.destroy(); }
 });
 
-test('a completed escape opens the dawn epilogue and replay cannot restore a completed campaign', () => {
+test('a completed escape jumps directly to the exterior fall and replay cannot restore a completed campaign', () => {
   const c = fixture({ index: LEVELS.length - 1 });
   try {
     c.startEscape({ runState: resourceRun, inheritedElapsed: 120, completionCores: 2 });
+    const escapeRestarts = c.calls.filter(call => call === 'music:tension').length;
     c.world.won = true; c.finishChapter();
     assert.equal(c.save.journey, null);
+    assert.equal(c.mode, 'ending', 'no quiet doorway walk between collapse and the exterior fall');
+    assert.equal(c.endingElapsed, 0);
+    assert.equal(c.calls.filter(call => call === 'music:tension').length, escapeRestarts, 'the escape music continues across the exterior cut');
+    assert.equal(c.calls.filter(call => call === 'music:title').length, 1, 'the later epilogue is prepared from the beginning, not a menu offset');
     c.advanceDoorTravel(2);
     assert.equal(c.mode, 'ending'); assert.equal(c.doorTransit, null);
-    assert.equal(c.endingFrame.scene, 'dawn');
+    assert.equal(c.endingFrame.scene, 'exterior');
     assert.equal(c.$('ending-credits').hidden, true); assert.equal(c.$('ending-card').hidden, true);
     const finishedSave = plain(c.save);
     c.skipEnding(); assert.equal(c.endingElapsed, ENDING_CREDITS_START);
@@ -164,7 +169,7 @@ test('a completed escape opens the dawn epilogue and replay cannot restore a com
     assert.equal(c.$('ending-card').hidden, false); assert.equal(c.$('ending-controls').hidden, true);
     assert.equal(c.document.activeElement.id, 'ending-home');
     assert.equal(c.calls.filter(call => call === 'wrench' || call === 'clock').length, 0, 'skipping does not pile up sound cues');
-    c.ending(); assert.equal(c.endingFrame.scene, 'tower');
+    c.ending(); assert.equal(c.endingFrame.scene, 'exterior');
     assert.deepEqual(plain(c.save), finishedSave);
   } finally { c.destroy(); }
 });
@@ -173,13 +178,13 @@ test('ending pause freezes animation and repair sounds, then resumes at the same
   const c = fixture({ index: LEVELS.length - 1, practice: true });
   try {
     const saveBefore = plain(c.save);
-    c.ending(); c.advanceEnding(14);
+    c.ending(); c.advanceEnding(ENDING_REPAIR_START + 3);
     assert.equal(c.endingFrame.scene, 'repair');
     c.pause(); c.advanceEnding(30);
-    assert.equal(c.endingElapsed, 14);
+    assert.equal(c.endingElapsed, ENDING_REPAIR_START + 3);
     c.resume(); assert.equal(c.mode, 'ending');
     c.advanceEnding(.3); assert.equal(c.calls.filter(call => call === 'wrench').length, 1);
-    c.document.hidden = true; c.advanceEnding(30); assert.equal(c.endingElapsed, 14.3);
+    c.document.hidden = true; c.advanceEnding(30); assert.equal(c.endingElapsed, ENDING_REPAIR_START + 3.3);
     c.document.hidden = false; c.advanceEnding(4);
     assert.equal(c.calls.filter(call => call === 'wrench').length, 3);
     assert.equal(c.calls.filter(call => call === 'clock').length, 1);
@@ -223,9 +228,9 @@ test('saved completion exposes an epilogue replay without a world or any save mu
     c.frame(100);
     assert.equal(c.rendered.length, 1, 'the real frame loop draws the ending without a simulation');
     assert.equal(c.rendered[0].state, null);
-    assert.equal(c.rendered[0].options.ending.scene, 'tower');
+    assert.equal(c.rendered[0].options.ending.scene, 'exterior');
     assert.equal(c.canvas.dataset.phase, 'ending');
-    assert.equal(c.canvas.dataset.endingScene, 'tower');
+    assert.equal(c.canvas.dataset.endingScene, 'exterior');
     assert.equal(c.canvas.dataset.endingElapsed, '0.1');
 
     c.pause(); c.frame(300);
@@ -240,7 +245,7 @@ test('saved completion exposes an epilogue replay without a world or any save mu
     assert.equal(c.endingFrame.complete, true);
     c.ending();
     assert.equal(c.endingElapsed, 0);
-    assert.equal(c.canvas.dataset.endingScene, 'tower');
+    assert.equal(c.canvas.dataset.endingScene, 'exterior');
     c.title();
     assert.equal(c.world, null); assert.equal(c.state, null);
     assert.equal(c.canvas.dataset.phase, 'title');
@@ -336,7 +341,7 @@ test('standalone escape practice cannot replace a boss record or campaign save',
     c.startEscape({ practice: true });
     c.world.won = true; c.elapsed = 36; c.finishChapter();
     c.advanceDoorTravel(2);
-    assert.equal(c.mode, 'ending'); assert.equal(c.endingFrame.scene, 'dawn');
+    assert.equal(c.mode, 'ending'); assert.equal(c.endingFrame.scene, 'exterior');
     assert.deepEqual(plain(c.save), saved);
   } finally { c.destroy(); }
 });

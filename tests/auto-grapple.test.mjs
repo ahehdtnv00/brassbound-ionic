@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import Matter from 'matter-js';
 import { PhysicsWorld, PHYSICS } from '../game-physics.js';
 import { LEVELS } from '../levels.js';
+import { createEscapeLevel } from '../game-escape.js';
 
 // Exercise the real UI selector, its 120 ms held-E retry, and its input mapping
 // against Matter. These are simulations, not browser playtest sessions.
@@ -65,6 +66,32 @@ function controller(world) {
 const floorRoom = extra => ({
   id: 'auto-grapple', width: 1600, height: 900, spawn: { x: 500, y: 590 },
   solids: [{ id: 'floor', x: 800, y: 670, w: 1600, h: 100 }], ...extra,
+});
+
+for (const touch of [false, true]) for (const crossingIndex of [0, 1]) test(`escape cable crossing ${crossingIndex + 1}: ${touch ? 'touch' : 'keyboard'} hold transfers only to reachable rings and releases onto the far bank`, () => {
+  const level = createEscapeLevel(), crossing = level.escape.grappleCrossings[crossingIndex];
+  // A focused start on the unchanged final approach. Full escape tests start
+  // at the real entrance; this check specifically exercises game.js controls.
+  level.spawn = { x: crossing.from - 300, y: crossing.top - 30 };
+  const world = new PhysicsWorld(Matter, level, { difficulty: 'normal' });
+  try {
+    const c = controller(world); c.advance(.3);
+    c.press(touch ? [] : ['KeyD'], touch ? ['right'] : []);
+    while (c.state.player.x < crossing.from - 115 && !c.state.dead) c.step();
+    c.press(touch ? [] : ['KeyD', 'Space', 'KeyE', 'KeyW'], touch ? ['right', 'jump', 'grapple', 'reel'] : []);
+    for (let i = 0; i < 60 * 15 && c.state.player.x < crossing.to + 70 && !c.state.dead; i++) c.step();
+    const ringIds = new Set(c.events.filter(event => event.type === 'grapple').map(event => event.id));
+    assert.ok(ringIds.size >= crossing.anchorIds.length - 1, `several real handovers, saw ${[...ringIds]}`);
+    assert.equal(c.state.dead, false);
+    assert.ok(c.state.player.x >= crossing.to + 70, `crossed with the real selector, x=${c.state.player.x}`);
+    c.press(touch ? [] : ['KeyD'], touch ? ['right'] : []);
+    for (let i = 0; i < 90 && !c.state.player.grounded && !c.state.dead; i++) c.step();
+    assert.equal(c.state.rope, null);
+    assert.equal(c.state.player.grounded, true);
+    assert.equal(c.state.dead, false);
+    assert.ok(c.state.player.x >= crossing.to);
+    assert.equal(c.events.some(event => event.type === 'playerDash'), false);
+  } finally { world.destroy(); }
 });
 
 for (const running of [false, true]) test(`heart final island: a ${running ? 'running' : 'stationary'} approach permits a deliberate correction after release`, () => {
