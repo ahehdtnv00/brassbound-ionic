@@ -130,7 +130,7 @@ export class CollapseEscape {
     this.armed = new Set();
     this.activeClusters = new Set();
     this.chains = (definition.chains || []).map(chain => ({ ...chain, started: null, frontX: chain.from, progress: 0, active: false }));
-    this.caveIns = (definition.caveIns || []).map(cave => ({ ...cave, state: 'intact', started: null, elapsed: 0, progress: 0 }));
+    this.caveIns = (definition.caveIns || []).map(cave => ({ ...cave, state: 'intact', started: null, elapsed: 0, progress: 0, landed: false }));
     this.airColumns = (definition.airColumns || []).map(pump => ({ ...pump, started: null, phase: 'idle', active: false, charge: 0, pressure: 0, cycle: -1, launchedCycle: -1 }));
     this.shake = 0;
     this.surge = 0;
@@ -244,6 +244,7 @@ export class CollapseEscape {
         world._emit('escapeCaveWarning', { id: cave.id, x: (cave.from + cave.to) / 2, y: cave.top, landingY: cave.landingY });
       }
       if (cave.started === null) continue;
+      if (world.grounded && p.y >= cave.landingY - 140 && p.x > cave.from - 200 && p.x < cave.to + 500) cave.landed = true;
       cave.elapsed = this.elapsed - cave.started;
       cave.progress = clamp(cave.elapsed / cave.warning);
       if (cave.elapsed < cave.warning) continue;
@@ -266,20 +267,28 @@ export class CollapseEscape {
       if (pump.started === null && Math.abs(p.x - pump.x) < pump.w / 2 + 90 && p.y > pump.bottom - 250 && p.y < pump.bottom + 50) pump.started = this.elapsed;
       if (pump.started === null) continue;
       const age = this.elapsed - pump.started, cycle = Math.floor(age / 4), phase = age % 4;
-      if (cycle !== pump.cycle) { pump.cycle = cycle; world._emit('escapeAirCharge', { id: pump.id, x: pump.x, y: pump.bottom }); }
+      const inColumn = Math.abs(p.x - pump.x) <= pump.w / 2 && p.y >= pump.top && p.y <= pump.bottom + 28;
+      // Once the current is carrying a body, stored pressure lasts until the
+      // body leaves the plume. Arriving late in a burst is not a timing trap.
+      const carrying = pump.active && inColumn;
+      if (cycle !== pump.cycle) { pump.cycle = cycle; if (!carrying) world._emit('escapeAirCharge', { id: pump.id, x: pump.x, y: pump.bottom }); }
       const wasActive = pump.active;
-      pump.phase = phase < .65 ? 'charging' : phase < 3.45 ? 'burst' : 'recover';
+      pump.phase = carrying ? 'burst' : phase < .65 ? 'charging' : phase < 3.45 ? 'burst' : 'recover';
       pump.active = pump.phase === 'burst'; pump.charge = pump.phase === 'charging' ? phase / .65 : pump.active ? 1 : 0;
       pump.pressure = pump.active ? 1 : pump.charge * .35;
       if (pump.active && !wasActive) { this.surge = Math.max(this.surge, .65); world._emit('escapeAirBurst', { id: pump.id, x: pump.x, y: pump.bottom, top: pump.top }); }
-      if (!pump.active || Math.abs(p.x - pump.x) > pump.w / 2 || p.y < pump.top || p.y > pump.bottom + 28) continue;
+      if (!pump.active || !inColumn) continue;
       const edge = clamp((pump.w / 2 - Math.abs(p.x - pump.x)) / 45);
       const target = -clamp((p.y - pump.landingY + 150) * .035, 7, 20);
       const force = (-.0015 + clamp((target - world.player.velocity.y) * .0016, -.008, .008)) * edge;
-      // Releasing horizontal input in a strong column should arrest the run-in
-      // drift. This is local wind drag, not centering: deliberate steering
-      // remains unchanged and the player still rises under the same force.
-      const drag = move === 0 ? clamp(-world.player.velocity.x * .00055, -.006, .006) * edge : 0;
+      // The upward current carries a runner around the upper lip. Below it,
+      // strong cross-flow drag keeps a held direction inside the rising plume;
+      // above it, an outward gust carries the body onto the real landing.
+      // This force only exists inside a live column; position is never set.
+      const belowLip = p.y > pump.landingY - 65;
+      const flowSpeed = belowLip ? clamp((pump.x + pump.w / 2 - 100 - p.x) * .025, -3, 5.5) : 6.5;
+      const drag = (move > 0 ? clamp((flowSpeed - world.player.velocity.x) * .0016 - .00064 * move, -.008, .008)
+        : move === 0 ? clamp(-world.player.velocity.x * .00055, -.006, .006) : 0) * edge;
       M.Body.applyForce(world.player, p, { x: drag * world.player.mass, y: force * world.player.mass });
       if (pump.launchedCycle !== cycle && world.player.velocity.y < -5) { pump.launchedCycle = cycle; world._emit('escapeAirLaunch', { id: pump.id, x: p.x, y: p.y, landingX: pump.landingX, landingY: pump.landingY }); }
     }
@@ -346,15 +355,14 @@ export class CollapseEscape {
   getState() {
     const p = this.world.player.position;
     const air = this.airColumns.find(item => Math.abs(p.x - item.x) < item.w / 2 + 45 && p.y > item.top - 100 && p.y < item.bottom + 50);
-    const cave = this.caveIns.find(item => p.x > item.from - 600 && p.x < item.to + 500 && p.y < item.landingY - 35 && (item.state !== 'intact' || p.y < item.top + 100));
+    const cave = this.caveIns.find(item => !item.landed && p.x > item.from - 600 && p.x < item.to + 500 && p.y < item.landingY - 35 && (item.state !== 'intact' || p.y < item.top + 100));
     const supporting = this.definition.surfaces.filter(s => p.x >= s.from && p.x <= s.to).sort((a,b)=>Math.abs(a.top-p.y-23)-Math.abs(b.top-p.y-23))[0];
     const floorY = air && p.y < air.bottom - 160 ? air.landingY : supporting?.top ?? expectedFloor(p.x);
     const routePhase = this.definition.grappleCrossings.some(crossing => p.x >= crossing.from && p.x < crossing.to) ? 'grapple' : air ? 'air' : cave && cave.state !== 'intact' && !this.world.grounded ? 'fall' : 'run';
-    const preview = cave && (cave.state === 'intact' || cave.state === 'warning' || routePhase === 'fall');
     return { active: true, elapsed: this.elapsed, stage: this.stage, progress: clamp(this.world.player.position.x / (this.world.level.exit.x || ESCAPE_WIDTH)),
       remaining: Math.max(0, this.duration - this.elapsed), frontX: this.frontX, shake: this.shake, intensity: this.intensity, surge: this.surge,
       floorY, routePhase, roomId: air?.id || cave?.id || supporting?.id || 'ring-shaft', caveInId: cave?.id || null, airColumnId: air?.id || null,
-      cameraTarget: { x: p.x, y: p.y }, cameraBounds: { top: preview ? Math.min(p.y - 100, cave.top - 120) : p.y - 160, bottom: preview ? Math.max(p.y + 100, cave.landingY + 70) : p.y + 160 },
+      cameraTarget: { x: p.x, y: p.y }, cameraBounds: { top: p.y - 160, bottom: p.y + 160 },
       caveIns: this.caveIns.map(item => ({ ...item })), airColumns: this.airColumns.map(item => ({ ...item })),
       hangings: (this.definition.drops || []).filter(item => !this.armed.has(item.id)).map(item => ({ ...item })),
       warnings: this.warnings.map(({ started, ...item }) => ({ ...item })),

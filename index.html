@@ -21,7 +21,7 @@
     </nav>
     <p id="continue-detail" class="continue-detail"></p>
   </div>
-  <footer class="title-footer"><span>Ionic Studio</span><span>5.5.1</span></footer>
+  <footer class="title-footer"><span>Ionic Studio</span><span>5.5.2</span></footer>
 </section>
 <section id="play-screen" class="play-screen" hidden aria-label="플레이 화면"><div id="game-frame" class="game-frame">
   <canvas id="game" width="1280" height="720" tabindex="0" aria-label="시계탑 게임 화면. A와 D로 이동, Space로 점프, J 또는 Z로 렌치 타격과 탄 반사, Shift 또는 K로 회피, E로 가까운 고리 잡기, W와 S로 줄 길이 조절, F로 가까운 장치 조작, 토관 위에서 S나 아래 방향키로 내려가기. 마우스 왼쪽은 타격, 오른쪽은 갈고리입니다. 볼트 윗판은 밟아 제압하고 가시와 회전날은 피하세요."></canvas>
@@ -68,7 +68,7 @@
   <p id="new-game-warning" class="quiet-note" hidden>진행 중인 게임을 새로 시작합니다. 구간 기록은 남습니다.</p>
   <button id="begin-button" class="confirm-button">시작</button>
 </dialog>
-<section id="ending-screen" class="ending-screen" hidden aria-label="에필로그와 제작진">
+<section id="ending-screen" class="ending-screen" tabindex="-1" hidden aria-label="에필로그와 제작진">
   <p id="ending-description" class="sr-only" aria-live="polite" aria-atomic="true"></p>
   <div id="ending-credits" class="ending-credits" hidden>
     <div id="ending-roll" class="ending-roll">
@@ -84,7 +84,7 @@
     <p>Ionic Studio에서 제작</p><p>강서준/Joy K 제작</p>
     <div class="ending-actions"><button id="ending-home" class="text-button" type="button">메인 메뉴</button><button id="ending-replay" class="text-button" type="button">다시 보기</button></div>
   </div>
-  <div id="ending-controls" class="ending-controls"><button id="ending-pause" type="button">일시 정지</button><button id="ending-skip" type="button">건너뛰기 <kbd>Esc</kbd></button></div>
+  <div id="ending-controls" class="ending-controls"><button id="ending-pause" type="button">일시 정지</button></div>
 </section>
 <dialog id="help-dialog" aria-labelledby="help-title"><form method="dialog"><button class="back-button">← 돌아가기</button></form><h2 id="help-title">조작</h2>
 <p class="mobile-help">왼쪽으로 이동하고, 오른쪽으로 점프·공격합니다. 고리를 누른 채 감기를 누르면 줄이 짧아집니다.</p>
@@ -116,4 +116,4 @@
 <p id="music-status" class="sr-only" role="status"></p>
 </dialog>
 <noscript>이 게임을 플레이하려면 JavaScript를 켜 주세요.</noscript>
-</main><script src="./vendor/matter.min.js"></script><script type="module" src="./game.js?v=5.5.1"></script></body></html>
+</main><script src="./vendor/matter.min.js"></script><script type="module" src="./game.js?v=5.5.2"></script></body></html>

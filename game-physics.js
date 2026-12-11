@@ -6,7 +6,7 @@ import { EnemyDirector } from './game-enemies.js?v=5.2.0';
 import { normaliseRunState } from './game-run.js?v=5.1.0';
 import { getGrappleGrip } from './game-player-motion.js?v=5.2.0';
 import { getDifficulty, WORKSHOP_ITEMS } from './game-difficulty.js?v=5.1.0';
-import { CollapseEscape } from './game-escape.js?v=5.5.1';
+import { CollapseEscape } from './game-escape.js?v=5.5.2';
 
 const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, Number.isFinite(v) ? v : a));
 const finite = (v, fallback = 0) => Number.isFinite(v) ? v : fallback;
