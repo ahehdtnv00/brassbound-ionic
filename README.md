@@ -6,7 +6,7 @@
 
 ![BRASSBOUND](assets/cover.png)
 
-**강서준/Joy K · Ionic Studio**
+**[강서준/Joy K](https://ahehdtnv00.github.io/ionicstudio/people/seojun/) · [Ionic Studio](https://ahehdtnv00.github.io/ionicstudio/)**
 
 **[플레이](https://ahehdtnv00.github.io/brassbound-ionic/) · [소스](https://github.com/ahehdtnv00/brassbound-ionic)**
 
